@@ -8,7 +8,9 @@ import {
   resolveOfflineSqliteDriver,
   type OfflineCacheBackend,
   type OfflineCacheKey,
+  type OfflineCacheKind,
   type OfflineCacheRow,
+  type OfflineCacheRowId,
   type OfflineCacheStore,
   type OfflineSqliteDriver,
 } from "../storage/offlineCache";
@@ -59,11 +61,63 @@ const indexKey = (host: string, session: string, tab: string) => indexPrefix + J
 const chunkKey = (host: string, session: string, tab: string, id: string) => chunkPrefix + JSON.stringify([host, session, tab, id]);
 interface ChunkRef { id: string; count: number; checksum: string }
 interface TranscriptIndex { cursor?: SyncCursor; hasEarlier: boolean; chunks: ChunkRef[]; savedAt: number }
+/** Maximum number of transcript layouts kept hot in memory for incremental appends. */
+export const MAX_LAYOUT_CACHE_ENTRIES = 64;
 /** What was last written or read of each transcript: an append starts from it. */
 interface Layout { index: TranscriptIndex; last: AgentEvent[]; lastId: string | null }
 const layouts = new Map<string, Layout>();
 /** Bumped by each write, so a read that raced one does not leave its older layout behind. */
 const generations = new Map<string, number>();
+
+function getLayout(k: string): Layout | undefined {
+  const layout = layouts.get(k);
+  if (layout === undefined) return undefined;
+  // Promote to most-recently-used so active transcripts stay warm.
+  layouts.delete(k);
+  layouts.set(k, layout);
+  return layout;
+}
+
+function setLayout(k: string, layout: Layout): void {
+  if (layouts.has(k)) layouts.delete(k);
+  layouts.set(k, layout);
+  while (layouts.size > MAX_LAYOUT_CACHE_ENTRIES) {
+    const oldest = layouts.keys().next().value;
+    if (oldest === undefined) break;
+    layouts.delete(oldest);
+  }
+}
+
+/** Exposes current in-memory layout cache size for unit tests verifying LRU bounds. */
+export function getLayoutCacheSizeForTests(): number {
+  return layouts.size;
+}
+
+/**
+ * Lists row IDs for `host` and `kinds` without loading encrypted payloads.
+ * Prefers `readIds` (covering-index scan on SQLite / metadata-only on AsyncStorage),
+ * falling back to `readIndex` or `read` for minimal test mocks.
+ */
+async function readRowIds(
+  store: OfflineCacheStore,
+  host: string,
+  kinds: readonly OfflineCacheKind[],
+): Promise<OfflineCacheRowId[]> {
+  if (typeof store.readIds === "function") {
+    return store.readIds(host, kinds);
+  }
+  if (typeof store.readIndex === "function") {
+    const kindSet = new Set(kinds);
+    const hosts = await store.readIndex();
+    const entry = hosts.find((item) => item.hostId === host);
+    if (!entry) return [];
+    return entry.rows
+      .filter((row) => kindSet.has(row.kind))
+      .map((row) => ({ kind: row.kind, id: row.id }));
+  }
+  const rows = await store.read(host, kinds);
+  return rows.map((row) => ({ kind: row.kind, id: row.id }));
+}
 let chunkCounter = 0;
 const newChunkId = () => `${Date.now().toString(36)}-${(chunkCounter++).toString(36)}`;
 
@@ -93,6 +147,7 @@ function resetOfflineRuntimeCaches(): void {
   migratedHosts.clear();
   migratingHosts.clear();
   layouts.clear();
+  generations.clear();
   savedSerialized.clear();
 }
 
@@ -269,8 +324,8 @@ async function ensureHostMigrated(store: OfflineCacheStore, host: string, expect
       if (allLegacyKeys.length > 0) {
         const legacyPairs = await AsyncStorage.multiGet(allLegacyKeys);
         const legacyMap = new Map<string, string | null>(legacyPairs);
-        const existingCheckpoints = new Set((await store.read(host, ["checkpoint"])).map((r) => r.id));
-        const existingSaved = new Set((await store.read(host, ["session"])).map((r) => r.id));
+        const existingCheckpoints = new Set((await readRowIds(store, host, ["checkpoint"])).map((r) => r.id));
+        const existingSaved = new Set((await readRowIds(store, host, ["session"])).map((r) => r.id));
         const migratedTranscripts = new Set<string>();
 
         const pushTranscript = (session: string, tab: string, events: AgentEvent[], cursor: SyncCursor | undefined, hasEarlier: boolean, savedAt: number) => {
@@ -503,7 +558,7 @@ async function readCacheInternal(host: string, session: string, tab: string, exp
       if (decoded.some((chunk) => chunk === null)) return emptyTranscript();
       const chunks = decoded as AgentEvent[][];
       const events = chunks.flat();
-      if ((generations.get(k) ?? 0) === generation) layouts.set(k, { index, last: chunks.at(-1) ?? [], lastId: events.at(-1)?.id ?? null });
+      if ((generations.get(k) ?? 0) === generation) setLayout(k, { index, last: chunks.at(-1) ?? [], lastId: events.at(-1)?.id ?? null });
       return { events: events.slice(-LIMIT), ...(index.cursor ? { cursor: index.cursor } : {}), hasEarlier: index.hasEarlier || events.length > LIMIT };
     }
 
@@ -530,7 +585,7 @@ async function readCacheInternal(host: string, session: string, tab: string, exp
     if (decoded.some((chunk) => chunk === null)) return emptyTranscript();
     const chunks = decoded as AgentEvent[][];
     const events = chunks.flat();
-    if ((generations.get(k) ?? 0) === generation) layouts.set(k, { index, last: chunks.at(-1) ?? [], lastId: events.at(-1)?.id ?? null });
+    if ((generations.get(k) ?? 0) === generation) setLayout(k, { index, last: chunks.at(-1) ?? [], lastId: events.at(-1)?.id ?? null });
     return { events: events.slice(-LIMIT), ...(index.cursor ? { cursor: index.cursor } : {}), hasEarlier: index.hasEarlier || events.length > LIMIT };
   } catch { return expectedCursor ? null : emptyTranscript(); }
 }
@@ -602,6 +657,55 @@ export async function savedCursors(host: string, limit: number, first: { session
   } catch { return []; }
 }
 
+/**
+ * Re-hydrates a transcript's `Layout` after LRU eviction by reading only its
+ * index and its last chunk (never the full chunk list), so incremental appends
+ * still avoid rewriting untouched chunks.
+ */
+async function rehydrateLayout(
+  store: OfflineCacheStore | null,
+  host: string,
+  session: string,
+  tab: string,
+): Promise<Layout | undefined> {
+  const k = indexKey(host, session, tab);
+  try {
+    if (store) {
+      const idxRows = await store.read(host, ["checkpoint"], [indexRowId(session, tab)]);
+      if (idxRows.length === 0) return undefined;
+      const localKey = await getLocalStorageKey();
+      const index = openIndexEnvelope(localKey, host, session, tab, idxRows[0].payload);
+      if (!index) return undefined;
+      const lastRef = index.chunks.at(-1);
+      if (!lastRef) {
+        return { index, last: [], lastId: null };
+      }
+      const chunkRows = await store.read(host, ["transcript"], [chunkRowId(session, tab, lastRef.id)]);
+      const raw = chunkRows[0]?.payload;
+      if (typeof raw !== "string") return undefined;
+      const decoded = await decodeChunk(raw, lastRef, chunkKey(host, session, tab, lastRef.id), localKey, session, tab, true);
+      if (!decoded) return undefined;
+      return { index, last: decoded, lastId: decoded.at(-1)?.id ?? null };
+    }
+
+    const index = readIndex(await AsyncStorage.getItem(k));
+    if (!index) return undefined;
+    const lastRef = index.chunks.at(-1);
+    if (!lastRef) {
+      return { index, last: [], lastId: null };
+    }
+    const cKey = chunkKey(host, session, tab, lastRef.id);
+    const raw = await AsyncStorage.getItem(cKey);
+    if (typeof raw !== "string") return undefined;
+    const localKey = isSealedLocalEnvelope(raw) ? await getLocalStorageKey() : null;
+    const decoded = await decodeChunk(raw, lastRef, cKey, localKey, session, tab, false);
+    if (!decoded) return undefined;
+    return { index, last: decoded, lastId: decoded.at(-1)?.id ?? null };
+  } catch {
+    return undefined;
+  }
+}
+
 // Serialize writes and deletion, so an in-flight save cannot resurrect an
 // unpaired host. An index names its chunks and checkpoint together.
 let writes: Promise<unknown> = Promise.resolve();
@@ -622,11 +726,20 @@ export function writeCache(host: string, session: string, tab: string, value: Tr
       await ensureHostMigrated(store, host, epoch);
       if (epoch !== cacheEpoch(host)) return;
     }
-    const layout = layouts.get(k);
     const before = appended === undefined ? -1 : value.events.length - appended;
+    let layout = getLayout(k);
+    let rehydrated = false;
+    if (!layout && appended !== undefined && appended < LIMIT && before >= 0) {
+      layout = await rehydrateLayout(store, host, session, tab);
+      if (epoch !== cacheEpoch(host)) return;
+      rehydrated = layout !== undefined;
+    }
     if (layout && appended !== undefined && appended < LIMIT && before >= 0 && (value.events[before - 1]?.id ?? null) === layout.lastId
       && (before > 0 || layout.index.chunks.length === 0)) {
-      if (appended === 0 && sameCursor(layout.index.cursor, value.cursor) && layout.index.hasEarlier === hasEarlier) return;
+      if (appended === 0 && sameCursor(layout.index.cursor, value.cursor) && layout.index.hasEarlier === hasEarlier) {
+        if (rehydrated) setLayout(k, layout);
+        return;
+      }
       if (store) await appendChunksOffline(store, host, session, tab, layout, value.events.slice(before), value.cursor, hasEarlier);
       else await appendChunks(host, session, tab, layout, value.events.slice(before), value.cursor, hasEarlier);
       return;
@@ -643,7 +756,7 @@ async function saveIndex(host: string, session: string, tab: string, index: Tran
   if (written.length) await AsyncStorage.multiSet(written);
   const data = JSON.stringify(index);
   await AsyncStorage.setItem(k, JSON.stringify({ schema: 3, data, checksum: checksum(data) }));
-  layouts.set(k, { index, last, lastId });
+  setLayout(k, { index, last, lastId });
   if (dropped.length) await AsyncStorage.multiRemove(dropped.map((id) => chunkKey(host, session, tab, id)));
 }
 
@@ -676,7 +789,7 @@ async function saveIndexOffline(
     upserts: [...written, indexRow],
     deletes,
   });
-  layouts.set(k, { index, last, lastId });
+  setLayout(k, { index, last, lastId });
 }
 
 async function buildChunk(localKey: Uint8Array, events: AgentEvent[], host: string, session: string, tab: string): Promise<{ ref: ChunkRef; pair: [string, string] }> {
@@ -835,7 +948,7 @@ async function replaceChunksOffline(store: OfflineCacheStore, host: string, sess
   const last = events.length ? events.slice(Math.floor((events.length - 1) / CHUNK) * CHUNK) : [];
   if (unreadable) {
     const kept = new Set(chunks.map((c) => c.id));
-    const allChunks = await store.read(host, ["transcript"]);
+    const allChunks = await readRowIds(store, host, ["transcript"]);
     previous = allChunks.flatMap((row) => {
       const parsed = parseChunkRowId(row.id);
       return parsed && parsed.session === session && parsed.tab === tab && !kept.has(parsed.id) ? [parsed.id] : [];
@@ -880,7 +993,7 @@ export function reclaimOrphanChunks(host: string, epoch = cacheEpoch(host), budg
     if (store) {
       await ensureHostMigrated(store, host, epoch);
       if (epoch !== cacheEpoch(host)) return 0;
-      const chunkRows = await store.read(host, ["transcript"]);
+      const chunkRows = await readRowIds(store, host, ["transcript"]);
       const byTranscript = new Map<string, { session: string; tab: string; rowId: string; chunks: { id: string; rowId: string }[] }>();
       for (const row of chunkRows) {
         const parsed = parseChunkRowId(row.id);
@@ -891,6 +1004,7 @@ export function reclaimOrphanChunks(host: string, epoch = cacheEpoch(host), budg
         byTranscript.set(idxRowId, entry);
       }
       const all = [...byTranscript.keys()].sort();
+      if (!all.length) return 0;
       const localKey = await getLocalStorageKey();
       let after: string | undefined;
       try {
@@ -994,6 +1108,9 @@ export function clearTranscriptCaches(host?: string): Promise<void> {
   }
   for (const k of [...layouts.keys()]) {
     try { if (!host || JSON.parse(k.slice(indexPrefix.length))[0] === host) layouts.delete(k); } catch { layouts.delete(k); }
+  }
+  for (const k of [...generations.keys()]) {
+    try { if (!host || JSON.parse(k.slice(indexPrefix.length))[0] === host) generations.delete(k); } catch { generations.delete(k); }
   }
   for (const k of [...savedSerialized.keys()]) {
     try { if (!host || JSON.parse(k.slice(savedPrefix.length))[0] === host) savedSerialized.delete(k); } catch { savedSerialized.delete(k); }

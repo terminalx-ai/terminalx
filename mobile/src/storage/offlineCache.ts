@@ -21,6 +21,11 @@ export interface OfflineCacheKey {
   id: string;
 }
 
+export interface OfflineCacheRowId {
+  kind: OfflineCacheKind;
+  id: string;
+}
+
 export interface OfflineCacheRow extends OfflineCacheKey {
   payload: string;
   updatedAtMs?: number;
@@ -51,6 +56,10 @@ export interface OfflineCacheStore {
     kinds: readonly OfflineCacheKind[],
     ids?: readonly string[],
   ): Promise<OfflineCacheRow[]>;
+  readIds?(
+    hostId: string,
+    kinds?: readonly OfflineCacheKind[],
+  ): Promise<OfflineCacheRowId[]>;
   readIndex(): Promise<OfflineCacheHostIndex[]>;
   apply(changes: OfflineCacheChanges): Promise<void>;
   deleteHost(hostId: string): Promise<void>;
@@ -230,6 +239,30 @@ export function createSqliteOfflineCache(
     }));
   }
 
+  async function readIds(
+    hostId: string,
+    kinds?: readonly OfflineCacheKind[],
+  ): Promise<OfflineCacheRowId[]> {
+    if (kinds && kinds.length === 0) return [];
+    const kindClause = kinds
+      ? ` AND kind IN (${kinds.map(() => "?").join(", ")})`
+      : "";
+    // Covering-index query on PRIMARY KEY (host_id, kind, id): never reads payload pages.
+    const stored = await requireConnection().all<{
+      kind: OfflineCacheKind;
+      id: string;
+    }>(
+      `SELECT kind, id FROM rows
+       WHERE host_id = ?${kindClause}
+       ORDER BY kind, id`,
+      [hostId, ...(kinds ?? [])],
+    );
+    return stored.map((row) => ({
+      kind: row.kind,
+      id: row.id,
+    }));
+  }
+
   async function apply(changes: OfflineCacheChanges): Promise<void> {
     if (changes.deletes.length === 0 && changes.upserts.length === 0) return;
     await requireConnection().transaction(async (tx) => {
@@ -303,6 +336,7 @@ export function createSqliteOfflineCache(
     backend: "sqlite",
     open,
     read,
+    readIds,
     readIndex,
     apply,
     deleteHost,
@@ -394,6 +428,11 @@ async function storageMultiRemove(
   await Promise.all(keys.map((key) => storage.removeItem(key)));
 }
 
+/** Default entry cap for the in-memory payload LRU in front of sharded AsyncStorage. */
+export const DEFAULT_MAX_CACHED_PAYLOAD_ENTRIES = 128;
+/** Default UTF-16 byte cap (8 MiB) for the in-memory payload LRU in front of sharded AsyncStorage. */
+export const DEFAULT_MAX_CACHED_PAYLOAD_BYTES = 8 * 1024 * 1024;
+
 /**
  * In-memory or sharded AsyncStorage-backed offline cache implementing the exact
  * same `OfflineCacheStore` contract as SQLite.
@@ -409,19 +448,83 @@ function createMapOfflineCache(options: {
   storageKey?: string;
   schemaVersion?: number;
   now?: () => number;
+  maxCachedPayloadEntries?: number;
+  maxCachedPayloadBytes?: number;
 }): OfflineCacheStore {
   const schemaVersion = options.schemaVersion ?? OFFLINE_CACHE_SCHEMA_VERSION;
   const storageKey = options.storageKey ?? DEFAULT_STORAGE_PREFIX;
   const idxKey = indexStorageKey(storageKey);
   const now = options.now ?? (() => Date.now());
   const storage = options.storage;
+  const maxCachedPayloadEntries = Math.max(
+    0,
+    options.maxCachedPayloadEntries ?? DEFAULT_MAX_CACHED_PAYLOAD_ENTRIES,
+  );
+  const maxCachedPayloadBytes = Math.max(
+    0,
+    options.maxCachedPayloadBytes ?? DEFAULT_MAX_CACHED_PAYLOAD_BYTES,
+  );
   const index = new Map<string, OfflineCacheRowSize>();
   const payloads = new Map<string, string>();
   const generations = new Map<string, number>();
+  let cachedPayloadBytes = 0;
   let storeEpoch = 0;
   let opened = false;
   let opening: Promise<void> | null = null;
   let writeChain: Promise<void> = Promise.resolve();
+
+  function payloadUtf16Bytes(value: string): number {
+    return value.length * 2;
+  }
+
+  function getCachedPayload(compositeKey: string): string | undefined {
+    const existing = payloads.get(compositeKey);
+    if (existing === undefined) return undefined;
+    if (storage) {
+      // Promote to most-recently-used so hot rows stay resident under eviction pressure.
+      payloads.delete(compositeKey);
+      payloads.set(compositeKey, existing);
+    }
+    return existing;
+  }
+
+  function deleteCachedPayload(compositeKey: string): void {
+    const existing = payloads.get(compositeKey);
+    if (existing === undefined) return;
+    payloads.delete(compositeKey);
+    if (storage) {
+      cachedPayloadBytes = Math.max(0, cachedPayloadBytes - payloadUtf16Bytes(existing));
+    }
+  }
+
+  function clearCachedPayloads(): void {
+    payloads.clear();
+    cachedPayloadBytes = 0;
+  }
+
+  function setCachedPayload(compositeKey: string, value: string): void {
+    if (!storage) {
+      // Without backing storage, `payloads` is the authoritative store and must not evict entries.
+      payloads.set(compositeKey, value);
+      return;
+    }
+    deleteCachedPayload(compositeKey);
+    const bytes = payloadUtf16Bytes(value);
+    if (
+      maxCachedPayloadEntries === 0 ||
+      maxCachedPayloadBytes === 0 ||
+      bytes > maxCachedPayloadBytes
+    ) {
+      return;
+    }
+    payloads.set(compositeKey, value);
+    cachedPayloadBytes += bytes;
+    while (payloads.size > maxCachedPayloadEntries || cachedPayloadBytes > maxCachedPayloadBytes) {
+      const oldestKey = payloads.keys().next().value;
+      if (oldestKey === undefined) break;
+      deleteCachedPayload(oldestKey);
+    }
+  }
 
   function bumpGeneration(compositeKey: string): void {
     generations.set(compositeKey, (generations.get(compositeKey) ?? 0) + 1);
@@ -470,14 +573,14 @@ function createMapOfflineCache(options: {
       parsed = JSON.parse(rawLegacy) as Partial<SerializedFallbackStore>;
     } catch {
       index.clear();
-      payloads.clear();
+      clearCachedPayloads();
       await bestEffortRemove([storageKey]);
       return;
     }
 
     if (parsed.schemaVersion !== schemaVersion || !Array.isArray(parsed.rows)) {
       index.clear();
-      payloads.clear();
+      clearCachedPayloads();
       await bestEffortRemove([storageKey]);
       try {
         await persistIndex([]);
@@ -488,9 +591,10 @@ function createMapOfflineCache(options: {
     }
 
     const migratedEntries: OfflineCacheRowSize[] = [];
+    const migratedPayloads = new Map<string, string>();
     const shardPairs: [string, string][] = [];
     index.clear();
-    payloads.clear();
+    clearCachedPayloads();
     for (const row of parsed.rows) {
       if (
         row &&
@@ -511,12 +615,13 @@ function createMapOfflineCache(options: {
         };
         const compositeKey = rowCompositeKey(entry);
         index.set(compositeKey, entry);
-        payloads.set(compositeKey, row.payload);
+        migratedPayloads.set(compositeKey, row.payload);
+        setCachedPayload(compositeKey, row.payload);
       }
     }
     for (const [compositeKey, entry] of index.entries()) {
       migratedEntries.push(entry);
-      shardPairs.push([rowStorageKey(storageKey, entry), payloads.get(compositeKey)!]);
+      shardPairs.push([rowStorageKey(storageKey, entry), migratedPayloads.get(compositeKey)!]);
     }
 
     try {
@@ -542,7 +647,7 @@ function createMapOfflineCache(options: {
               loadedFromShardedIndex = true;
               if (parsed.schemaVersion === schemaVersion) {
                 index.clear();
-                payloads.clear();
+                clearCachedPayloads();
                 for (const entry of parsed.entries) {
                   if (isValidIndexEntry(entry)) {
                     index.set(rowCompositeKey(entry), {
@@ -568,7 +673,7 @@ function createMapOfflineCache(options: {
                 }
                 staleShardKeys.push(storageKey);
                 index.clear();
-                payloads.clear();
+                clearCachedPayloads();
                 await bestEffortRemove(staleShardKeys);
                 try {
                   await persistIndex([]);
@@ -578,13 +683,13 @@ function createMapOfflineCache(options: {
               }
             } else {
               index.clear();
-              payloads.clear();
+              clearCachedPayloads();
               await bestEffortRemove([idxKey]);
             }
           }
         } catch {
           index.clear();
-          payloads.clear();
+          clearCachedPayloads();
           await bestEffortRemove([idxKey]);
         }
 
@@ -625,7 +730,7 @@ function createMapOfflineCache(options: {
       if (entry.hostId !== hostId) continue;
       if (!kindSet.has(entry.kind)) continue;
       if (idSet && !idSet.has(entry.id)) continue;
-      const cachedPayload = payloads.get(compositeKey);
+      const cachedPayload = getCachedPayload(compositeKey);
       if (cachedPayload !== undefined) {
         matched.push({
           hostId: entry.hostId,
@@ -661,12 +766,12 @@ function createMapOfflineCache(options: {
         if (value === null) {
           if (stillCurrent) {
             index.delete(item.compositeKey);
-            payloads.delete(item.compositeKey);
+            deleteCachedPayload(item.compositeKey);
           }
           continue;
         }
         if (stillCurrent) {
-          payloads.set(item.compositeKey, value);
+          setCachedPayload(item.compositeKey, value);
         }
         matched.push({
           hostId: item.entry.hostId,
@@ -679,6 +784,25 @@ function createMapOfflineCache(options: {
     }
 
     return matched.sort((a, b) => a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id));
+  }
+
+  async function readIds(
+    hostId: string,
+    kinds?: readonly OfflineCacheKind[],
+  ): Promise<OfflineCacheRowId[]> {
+    ensureOpen();
+    if (kinds && kinds.length === 0) return [];
+    const kindSet = kinds ? new Set(kinds) : null;
+    const matched: OfflineCacheRowId[] = [];
+    // Iterate metadata index directly without touching storage shards or `payloads`.
+    for (const entry of index.values()) {
+      if (entry.hostId !== hostId) continue;
+      if (kindSet && !kindSet.has(entry.kind)) continue;
+      matched.push({ kind: entry.kind, id: entry.id });
+    }
+    return matched.sort((a, b) =>
+      a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+    );
   }
 
   async function readIndex(): Promise<OfflineCacheHostIndex[]> {
@@ -756,12 +880,12 @@ function createMapOfflineCache(options: {
 
       for (const compositeKey of deletesByKey.keys()) {
         index.delete(compositeKey);
-        payloads.delete(compositeKey);
+        deleteCachedPayload(compositeKey);
         bumpGeneration(compositeKey);
       }
       for (const [compositeKey, { entry, payload }] of upsertsByKey.entries()) {
         index.set(compositeKey, entry);
-        payloads.set(compositeKey, payload);
+        setCachedPayload(compositeKey, payload);
         bumpGeneration(compositeKey);
       }
 
@@ -793,7 +917,7 @@ function createMapOfflineCache(options: {
       }
       for (const { compositeKey } of removed) {
         index.delete(compositeKey);
-        payloads.delete(compositeKey);
+        deleteCachedPayload(compositeKey);
         bumpGeneration(compositeKey);
       }
       if (storage) {
@@ -887,12 +1011,12 @@ function createMapOfflineCache(options: {
 
       for (const oldCompositeKey of oldKeysToRemove) {
         index.delete(oldCompositeKey);
-        payloads.delete(oldCompositeKey);
+        deleteCachedPayload(oldCompositeKey);
         bumpGeneration(oldCompositeKey);
       }
       for (const { newCompositeKey, newEntry, payload } of moved) {
         index.set(newCompositeKey, newEntry);
-        payloads.set(newCompositeKey, payload);
+        setCachedPayload(newCompositeKey, payload);
         bumpGeneration(newCompositeKey);
       }
 
@@ -938,7 +1062,7 @@ function createMapOfflineCache(options: {
       }
       keysToRemove.push(idxKey, storageKey);
       index.clear();
-      payloads.clear();
+      clearCachedPayloads();
       generations.clear();
       storeEpoch++;
       if (storage) {
@@ -951,6 +1075,7 @@ function createMapOfflineCache(options: {
     backend: options.backend,
     open,
     read,
+    readIds,
     readIndex,
     apply,
     deleteHost,
@@ -962,7 +1087,13 @@ function createMapOfflineCache(options: {
 
 export function createAsyncStorageOfflineCache(
   storage: KeyValueStorageAdapter = AsyncStorage,
-  options: { storageKey?: string; schemaVersion?: number; now?: () => number } = {},
+  options: {
+    storageKey?: string;
+    schemaVersion?: number;
+    now?: () => number;
+    maxCachedPayloadEntries?: number;
+    maxCachedPayloadBytes?: number;
+  } = {},
 ): OfflineCacheStore {
   return createMapOfflineCache({
     backend: "async-storage",
@@ -992,6 +1123,8 @@ export function createOfflineCache(options: {
   storageKey?: string;
   schemaVersion?: number;
   now?: () => number;
+  maxCachedPayloadEntries?: number;
+  maxCachedPayloadBytes?: number;
 } = {}): OfflineCacheStore {
   if (options.sqliteDriver) {
     return createSqliteOfflineCache(options.sqliteDriver, {
@@ -1006,6 +1139,8 @@ export function createOfflineCache(options: {
         storageKey: options.storageKey,
         schemaVersion: options.schemaVersion,
         now: options.now,
+        maxCachedPayloadEntries: options.maxCachedPayloadEntries,
+        maxCachedPayloadBytes: options.maxCachedPayloadBytes,
       });
     }
   }
