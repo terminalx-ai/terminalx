@@ -91,7 +91,9 @@ export function waitFact(session: OverviewSession): string {
 export function sessionLine(session: OverviewSession, summary?: SessionSummary): string | null {
   const column = sessionColumn(session);
   const waits = session.tabs.some((tab) => tab.status === "waiting");
-  if (!waits && session.pipeline?.note) return session.pipeline.note;
+  const working = !waits && session.tabs.some((tab) => tab.status === "in_progress");
+  const pipelineNote = session.pipeline?.note && !(working && session.pipeline.group === "needs") ? session.pipeline.note : null;
+  if (!waits && pipelineNote) return pipelineNote;
   if (isCloud(session) || isMachine(session)) return column === "needs" ? remoteWait(session) : null;
   if (column === "needs") return summary?.waitingOn ?? summary?.lastReply ?? null;
   return summary?.lastReply ?? summary?.lastPrompt ?? null;

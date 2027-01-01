@@ -19293,12 +19293,14 @@ impl SessionManager {
                         if !was_open || p.turn_tail.is_closed() {
                             p.turn_tail.opened_by_hook();
                         }
-                        // A prompt accepted by the CLI clears any stale terminal-prompt wait.
                         if !was_open {
-                            p.input.prompt.shown = None;
-                            p.input.prompt.was = None;
                             p.input.made_waiting = false;
                         }
+                    }
+                    // A prompt accepted by the CLI clears any stale terminal-prompt wait,
+                    // evicting `self.screen_prompts` and emitting `TerminalPrompt { prompt: None }`.
+                    if !was_open {
+                        self.screen_prompt_is(&mut rt, None);
                     }
                 } else {
                     if !rt.turn_open {

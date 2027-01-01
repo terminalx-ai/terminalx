@@ -528,9 +528,10 @@ define_class!(
                         return Retained::as_ptr(&view).cast_mut();
                     }
                     if let Some(scroll) = view.downcast_ref::<NSScrollView>() {
-                        // Let the user grab the vertical scrollbar directly when visible.
+                        // Let the user grab the vertical scrollbar only when visibly shown;
+                        // AppKit overlay scrollers fade via alphaValue rather than isHidden.
                         if let Some(scroller) = scroll.verticalScroller() {
-                            if !scroller.isHidden() {
+                            if !scroller.isHidden() && scroller.alphaValue() > 0.05 {
                                 let in_scroll = scroll.convertPoint_fromView(point, Some(self));
                                 let sf = scroller.frame();
                                 if in_scroll.x >= sf.origin.x && in_scroll.x < sf.origin.x + sf.size.width && in_scroll.y >= sf.origin.y && in_scroll.y < sf.origin.y + sf.size.height {

@@ -1410,3 +1410,61 @@ fn phase2_collaboration_v2_actual_shell_adoption_and_safe_reports_never_authoriz
     assert!(permit.with(|| rig.manager.send(SESSION, &tab.id, "must not wake shell".into(), vec![])).is_err());
     assert!(!rig.typed(&pane).contains("must not"));
 }
+
+#[test]
+fn user_prompt_submit_clears_screen_prompt_state_and_emits_terminal_prompt_none() {
+    let rig = Rig::new(json!([agent_tab("t1", "claude", CLAUDE_ID)]));
+    let transcript = rig.dir.path().join("claude.jsonl");
+    let _pane = rig.launched("t1", CliKind::Claude, &transcript);
+    let rt_arc = rig.runtime("t1");
+    let prompt = tui::ScreenPrompt {
+        id: "trust-1".into(),
+        title: Some("Trust this folder?".into()),
+        text: None,
+        options: Vec::new(),
+        selected: None,
+        dismiss: None,
+        hint: None,
+    };
+    let (token, key) = {
+        let mut rt = rt_arc.lock().unwrap();
+        rt.turn_open = false;
+        rig.manager.screen_prompt_is(&mut rt, Some(prompt.clone()));
+        let token = match &mut rt.engine {
+            Engine::Cli(p) => {
+                p.input.prompt.candidate = Some(prompt);
+                p.input.prompt.unread_passes = 2;
+                p.input.made_waiting = true;
+                p.origin.token.clone()
+            }
+            _ => panic!("expected CLI engine"),
+        };
+        (token, rt.key())
+    };
+    assert!(rig.manager.screen_prompts.lock().unwrap().contains(&key));
+    assert_eq!(rig.status("t1"), TabStatus::Waiting);
+
+    rig.manager.on_hook(HookFrame {
+        session: SESSION.into(),
+        tab: "t1".into(),
+        token,
+        event: "UserPromptSubmit".into(),
+        payload: json!({ "prompt": "continue" }),
+    });
+
+    assert!(!rig.manager.screen_prompts.lock().unwrap().contains(&key));
+    assert_eq!(rig.status("t1"), TabStatus::InProgress);
+    {
+        let rt = rt_arc.lock().unwrap();
+        let Engine::Cli(p) = &rt.engine else { panic!("expected CLI engine") };
+        assert!(p.input.prompt.shown.is_none());
+        assert!(p.input.prompt.was.is_none());
+        assert!(p.input.prompt.candidate.is_none());
+        assert_eq!(p.input.prompt.unread_passes, 0);
+        assert!(!p.input.made_waiting);
+    }
+    let cleared = rig.events("t1").into_iter().rev().any(|event| {
+        matches!(event.payload, Payload::TerminalPrompt { prompt: None })
+    });
+    assert!(cleared, "UserPromptSubmit must emit TerminalPrompt {{ prompt: None }}");
+}

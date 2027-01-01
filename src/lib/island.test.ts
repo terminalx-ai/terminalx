@@ -70,11 +70,20 @@ describe("what the island says", () => {
 
   it("shows no more than the reader chose", () => {
     const secret = command("deploy --token hunter2");
-    const name = islandView(waiting(secret, { shows: "sessionName" })).view;
+    const others = [
+      { id: "remote:1", agent: "claude", title: "Remote task", project: "api · dev-server", since: 1, failed: false, state: "Needs approval" },
+      { id: "auto:1", agent: "claude", title: "Auto PR", project: "api · Autopilot", since: 2, failed: true, state: "Ready to merge" },
+    ];
+    const name = islandView(waiting(secret, { shows: "sessionName", others })).view;
     expect(text(name)).toContain("Session s");
-    expect(text(name)).not.toMatch(/hunter2|Run a command/);
-    const nothing = islandView(waiting(secret, { shows: "nothing" })).view;
-    expect(text(nothing)).not.toMatch(/hunter2|Session s\b|storefront/);
+    expect(text(name)).not.toMatch(/hunter2|Run a command|Needs approval|Ready to merge/);
+    expect(name.list?.rows.find((row) => row.id === "desk:remote:1")?.state).toBe("Needs you");
+    expect(name.list?.rows.find((row) => row.id === "desk:auto:1")?.state).toBe("Stopped");
+    const full = islandView(waiting(secret, { shows: "everything", others })).view;
+    expect(full.list?.rows.find((row) => row.id === "desk:remote:1")?.state).toBe("Needs approval");
+    expect(full.list?.rows.find((row) => row.id === "desk:auto:1")?.state).toBe("Ready to merge");
+    const nothing = islandView(waiting(secret, { shows: "nothing", others })).view;
+    expect(text(nothing)).not.toMatch(/hunter2|Session s\b|storefront|Ready to merge/);
     expect(nothing.list).toBeUndefined();
     const news = { sessionId: "s", tabId: "t", at: 5, tookMs: null };
     expect(text(islandView(input({ shows: "nothing", sessions: [session("s", "completed")], news })).view)).not.toMatch(/Session s\b|storefront/);

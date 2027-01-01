@@ -211,3 +211,15 @@ it("shows where a multi-tab session or SSH host session needs you, and distingui
   expect(needs().getByText("dev-server, not connected")).toBeTruthy();
   expect(needs().getByText("Last seen waiting for your decision")).toBeTruthy();
 });
+
+it("suppresses stale Autopilot needs notes in sessionLine while the session is actively working", async () => {
+  const { sessionLine } = await import("./sessionFacts");
+  const summary = { lastReply: "Continuing with the fix", lastPrompt: "Please fix it", waitingOn: null } as never;
+  const needsPipeline = { group: "needs" as const, headline: { label: "Needs you", tone: "warning" as const }, note: "Checks failed on previous commit.", stages: [], pr: null, checks: null, issue: null, readAt: null };
+  const workingPipeline = { ...needsPipeline, group: "working" as const, headline: { label: "In review", tone: "info" as const }, note: "Reviewer is checking the pull request." };
+  // Actively working supersedes a stale needs note, falling back to the session's own summary.
+  expect(sessionLine({ ...session("Resumed", "in_progress"), pipeline: needsPipeline }, summary)).toBe("Continuing with the fix");
+  // Idle still shows the pipeline stop note, and an active working pipeline still shows its note.
+  expect(sessionLine({ ...session("IdleStop", "completed"), pipeline: needsPipeline }, summary)).toBe("Checks failed on previous commit.");
+  expect(sessionLine({ ...session("Reviewing", "in_progress"), pipeline: workingPipeline }, summary)).toBe("Reviewer is checking the pull request.");
+});

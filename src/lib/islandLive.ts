@@ -104,12 +104,12 @@ function refresh() {
 }
 
 function otherState(thing: DeskThing): string | undefined {
-  if (thing.kind === "allow") return "Needs approval";
-  if (thing.kind === "plan") return "Plan needs you";
-  if (thing.kind === "stopped") return "Stopped";
   if (thing.source === "chat" && thing.session.pipeline?.group === "needs" && !thing.session.tabs.some((tab) => tab.status === "waiting")) {
     return thing.session.pipeline.headline.label;
   }
+  if (thing.kind === "allow") return "Needs approval";
+  if (thing.kind === "plan") return "Plan needs you";
+  if (thing.kind === "stopped") return "Stopped";
   return "Needs you";
 }
 

@@ -167,7 +167,15 @@ function list(input: IslandInput, waiting: readonly Waiting[], working: readonly
     ...waiting.map(({ session, tabs, waits, failed }) => failed
       ? row(session, tabs[0], "Setup failed", "failed", waits[0]?.since ?? null)
       : row(session, tabs[0], input.shows === "everything" && waits.some((wait) => wait.ask) ? "Needs approval" : "Needs you", "waiting", waits[0]?.since ?? null)),
-    ...others.map(({ failed, id, agent, title, project, since, state }): IslandRow => ({ id: otherRowId(id), agent, title, project, state: state ?? (failed ? "Stopped" : "Needs you"), tone: failed ? "failed" : "waiting", since })),
+    ...others.map(({ failed, id, agent, title, project, since, state }): IslandRow => ({
+      id: otherRowId(id),
+      agent,
+      title,
+      project,
+      state: input.shows === "everything" ? (state ?? (failed ? "Stopped" : "Needs you")) : (failed ? "Stopped" : "Needs you"),
+      tone: failed ? "failed" : "waiting",
+      since,
+    })),
     ...working.map((session) => row(session, session.tabs.find((tab) => tab.status === "in_progress"), "Working", "working", input.workingSince.get(session.id) ?? null)),
   ].slice(0, MOST_ROWS);
   const works = `${working.length} working`;
