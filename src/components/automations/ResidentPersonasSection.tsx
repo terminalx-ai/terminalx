@@ -160,7 +160,7 @@ export function ResidentPersonasSection({
       note="Built-in patterns to look at; nothing here runs"
       data-testid="resident-personas-section"
     >
-      <p className="max-w-[70ch] text-sm text-muted-foreground">
+      <p className="max-w-[70ch] text-body text-muted-foreground">
         How a resident agent could be set up: when it wakes, what it may touch, and when it starts a fresh conversation. You can try the numbers here.
         {botsOn && <> For teammates that really run, with memory and duties, <button type="button" data-testid="resident-personas-open-bots" onClick={() => showBotsTeam()} className="text-link underline-offset-4 hover:underline">open Bots</button>.</>}
       </p>
@@ -169,8 +169,8 @@ export function ResidentPersonasSection({
           <Notice tone="failed" className="mt-3" action={<Button size="sm" variant="secondary" busy={loading} onClick={() => void refresh()}>Try again</Button>}>{error}</Notice>
         </div>
       )}
-      {loading && personas.length === 0 && !error && <p role="status" className="mt-3 text-sm text-muted-foreground" data-testid="resident-personas-loading">Reading the templates…</p>}
-      {expanded && !loading && personas.length === 0 && !error && <p className="mt-3 text-sm text-muted-foreground" data-testid="resident-personas-empty">There are no templates.</p>}
+      {loading && personas.length === 0 && !error && <p role="status" className="mt-3 text-body text-muted-foreground" data-testid="resident-personas-loading">Reading the templates…</p>}
+      {expanded && !loading && personas.length === 0 && !error && <p className="mt-3 text-body text-muted-foreground" data-testid="resident-personas-empty">There are no templates.</p>}
       {personas.length > 0 && (
         <div className="mt-2 divide-y divide-hairline">
           {personas.map((persona) => <PersonaCard key={persona.id} persona={persona} habitOccurrences={habitOccurrences} />)}
@@ -256,7 +256,7 @@ function PersonaCard({
 
   const { operatorScope: scope, heartbeat } = persona;
   const field = (key: "usedTokens" | "maxContextTokens" | "thresholdPercent", label: string, spoken: string, inputMode: "numeric" | "decimal" = "numeric") => (
-    <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+    <label className="flex flex-col gap-1 text-body text-muted-foreground">
       {label}
       <input
         type="text"
@@ -264,17 +264,17 @@ function PersonaCard({
         aria-label={`${spoken} for ${persona.name}`}
         value={rotation[key]}
         onChange={(event) => setRotation((prev) => ({ ...prev, [key]: event.target.value }))}
-        className="tx-field h-8 w-full rounded-[10px] bg-transparent px-2.5 font-mono text-xs text-foreground outline-none"
+        className="tx-field h-8 w-full rounded-lg bg-transparent px-2.5 font-mono text-code text-foreground outline-none"
       />
     </label>
   );
 
   return (
     <article data-testid="resident-persona-card" data-persona-id={persona.id} className="py-5">
-      <h3 className="text-sm font-medium text-foreground">{persona.name}</h3>
-      <p className="mt-0.5 max-w-[70ch] text-xs text-muted-foreground">{persona.role}</p>
+      <h3 className="text-body font-medium text-foreground">{persona.name}</h3>
+      <p className="mt-0.5 max-w-[70ch] text-support text-muted-foreground">{persona.role}</p>
       <Facts
-        className="mt-3 text-xs"
+        className="mt-3 text-body"
         facts={[
           { label: "Model", value: <span className="font-mono">{persona.model}</span> },
           { label: "Wakes", value: heartbeat.enabled ? `Every ${heartbeat.intervalMinutes} minutes. Late by up to ${heartbeat.missedBeatGraceMinutes} is fine; after failures it waits up to ${heartbeat.maxBackoffMinutes}.` : "Only for its habits" },
@@ -298,9 +298,9 @@ function PersonaCard({
             const occ = habitOccurrences[`${persona.id}:${habit.id}`];
             return (
               <li key={habit.id} data-testid={`habit-row-${habit.id}`} className="border-s border-hairline-strong ps-3">
-                <p className="text-xs font-medium text-foreground">{habit.name}{!habit.enabled && <span className="font-normal text-faint"> · off at first</span>}</p>
-                <p className="mt-0.5 text-xs text-muted-foreground">{habit.prompt}</p>
-                <p className="mt-0.5 text-xs text-faint" data-testid={`habit-occurrences-${habit.id}`}>
+                <p className="text-body font-medium text-foreground">{habit.name}{!habit.enabled && <span className="font-normal text-faint"> · off at first</span>}</p>
+                <p className="mt-0.5 text-support text-muted-foreground">{habit.prompt}</p>
+                <p className="mt-0.5 text-support text-faint" data-testid={`habit-occurrences-${habit.id}`}>
                   <span className="font-mono">{habit.cronExpression}</span> {habit.timezone}
                   {occ?.loading ? " · working out when" : occ?.error ? <span className="text-destructive"> · {occ.error}</span> : occ?.items.length ? ` · would run ${occ.items.map(formatHabitOccurrence).join(", then ")}` : " · no run ahead"}
                 </p>
@@ -320,11 +320,11 @@ function PersonaCard({
             {field("maxContextTokens", "Context limit", "Context limit")}
             {field("thresholdPercent", "Starts afresh at (%)", "Rotation threshold percent", "decimal")}
           </div>
-          {rotation.error && <p role="alert" className="text-xs text-destructive">{rotation.error}</p>}
+          {rotation.error && <p role="alert" className="text-body text-destructive">{rotation.error}</p>}
           <div className="flex flex-wrap items-center gap-3">
             <Button type="submit" size="sm" variant="secondary" busy={rotation.evaluating}>Work it out</Button>
             {rotation.decision && (
-              <div data-testid={`rotation-result-${persona.id}`} className="min-w-0 flex-1 basis-60 text-xs text-muted-foreground">
+              <div data-testid={`rotation-result-${persona.id}`} className="min-w-0 flex-1 basis-60 text-support text-muted-foreground">
                 <span className="font-medium text-foreground">{rotation.decision.shouldRotate ? `Rotate to Gen ${rotation.decision.nextGeneration}` : `Stay on Gen ${rotation.decision.currentGeneration}`}</span>
                 {" · "}{formatRotationPercent(rotation.decision.utilization)} used of a {formatRotationPercent(rotation.decision.thresholdRatio)} limit, {rotation.decision.remainingTokens.toLocaleString()} tokens left. {rotation.decision.reason}
               </div>

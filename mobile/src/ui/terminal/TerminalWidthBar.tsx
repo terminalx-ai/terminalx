@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { Eye, Monitor, Smartphone } from "lucide-react-native";
 import { formatTerminalSize, type TerminalSize, type TerminalWidthMode } from "@mobile/terminal/viewport-resize";
@@ -132,11 +133,11 @@ const styles = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
   segmented: { flexDirection: "row", borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, padding: 2 },
   segBtn: { flexDirection: "row", alignItems: "center", gap: 5, minHeight: 30, borderRadius: 8, paddingHorizontal: 9, paddingVertical: 4 },
-  segText: { fontSize: 12 },
+  segText: { ...typography.support },
   sizePill: { justifyContent: "center" },
   sizeText: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
   roleBadge: { flexDirection: "row", alignItems: "center", gap: 4, minHeight: 28, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 9, paddingVertical: 3, marginLeft: "auto" },
-  roleText: { fontSize: 12, fontWeight: "600" },
-  hint: { fontSize: 12, lineHeight: 16 },
+  roleText: { ...typography.support, fontWeight: "600" },
+  hint: { ...typography.support },
   disabled: { opacity: 0.45 },
 });

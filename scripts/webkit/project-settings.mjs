@@ -84,8 +84,8 @@ try {
         overflow: column.scrollWidth > column.clientWidth + 1 || root.scrollWidth > root.clientWidth + 1,
       };
     });
-    checks["one page title, 20px"] = layout.titleSize === "20px" && ["General", "terminalx"].includes(layout.titleText);
-    checks["card group headings are 13px and row titles are 14px"] = JSON.stringify(layout.cardHeadingSizes) === JSON.stringify(["13px"]) && JSON.stringify(layout.rowTitleSizes) === JSON.stringify(["14px"]);
+    checks["one page title, 24px"] = layout.titleSize === "24px" && ["General", "terminalx"].includes(layout.titleText);
+    checks["card group headings are 16px and row titles are 14px"] = JSON.stringify(layout.cardHeadingSizes) === JSON.stringify(["16px"]) && JSON.stringify(layout.rowTitleSizes) === JSON.stringify(["14px"]);
     checks["the title and the Open button do not overlap"] = layout.titleClear;
     checks["nothing scrolls sideways"] = !layout.overflow;
     if (shots) await page.screenshot({ path: join(shots, `general-${mode}.png`) });

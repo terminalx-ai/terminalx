@@ -85,13 +85,13 @@ export function WorkspaceRestartDialog({ item, onClose }: { item: CloudWorkspace
         disabled={pending}
         onChange={setConfirmed}
         label="I understand running work may be interrupted"
-        className="my-4 items-start gap-2 text-sm text-foreground [&>span:first-child]:mt-0.5"
+        className="my-4 items-start gap-2 text-body text-foreground [&>span:first-child]:mt-0.5"
       >
         <span>I understand running work may be interrupted</span>
       </Checkbox>
-      {pending && <p role="status" className="flex items-center gap-2 text-sm"><ProcessingMark tone="current" decorative className="size-4" /> Restart pending… You can close this dialog and keep working.</p>}
-      {!pending && unavailableReason && <p role="status" className="text-xs text-muted-foreground">{unavailableReason}</p>}
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      {pending && <p role="status" className="flex items-center gap-2 text-body"><ProcessingMark tone="current" decorative className="size-4" /> Restart pending… You can close this dialog and keep working.</p>}
+      {!pending && unavailableReason && <p role="status" className="text-support text-muted-foreground">{unavailableReason}</p>}
+      {error && <p role="alert" className="text-body text-destructive">{error}</p>}
       <DialogFooter>
         <Button variant="outline" onClick={onClose}>{pending || alreadyPending ? "Close" : "Cancel"}</Button>
         <Button disabled={!confirmed || pending || !!unavailableReason} onClick={() => void submit()}>{error ? "Try again" : "Restart VM"}</Button>

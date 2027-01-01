@@ -72,11 +72,11 @@ export function IssueListItem({
       />
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
-          <span className="shrink-0 font-mono text-xs text-faint">{issue.identifier}</span>
-          <span className={cn("min-w-0 flex-1 truncate text-sm", outOfFilter ? "text-muted-foreground" : "text-foreground")}>{issue.title}</span>
+          <span className="shrink-0 font-mono text-code text-faint">{issue.identifier}</span>
+          <span className={cn("min-w-0 flex-1 truncate text-body", outOfFilter ? "text-muted-foreground" : "text-foreground")}>{issue.title}</span>
           <AvatarStack people={assignees} avatarClassName="size-4" className="self-center" />
         </div>
-        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-faint">
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-support text-faint">
           {issue.state && <span>{issue.state}</span>}
           {issue.labels.slice(0, 4).map((label) => (
             <span key={label.name} className="flex items-center gap-1">

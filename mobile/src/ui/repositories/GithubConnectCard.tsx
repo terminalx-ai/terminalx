@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import type { ReactNode } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { GitFork } from "lucide-react-native";
@@ -65,12 +66,12 @@ function WaitingCard({ connect, state, head }: { connect: Connect; state: Extrac
 
 const styles = StyleSheet.create({
   grow: { flex: 1, minWidth: 0 },
-  detail: { fontSize: 13, lineHeight: 18 },
+  detail: { ...typography.support },
   pad: { padding: 14, gap: 12 },
   head: { flexDirection: "row", alignItems: "center", gap: 12 },
   mark: { width: 40, height: 40, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
   title: { fontSize: 16, lineHeight: 21, fontWeight: "600" },
-  text: { fontSize: 15, lineHeight: 21 },
+  text: { ...typography.body },
   number: { fontVariant: ["tabular-nums"] },
   pair: { flexDirection: "row", gap: 8 },
 });

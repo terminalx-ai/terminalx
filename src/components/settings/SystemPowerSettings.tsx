@@ -53,7 +53,7 @@ export function KeepAwakeAgentsRow() {
           />
         }
       />
-      {error && <div className="px-4 py-2.5 text-xs text-destructive" role="alert">{error}</div>}
+      {error && <div className="px-4 py-2.5 text-body text-destructive" role="alert">{error}</div>}
     </>
   );
 }
@@ -104,13 +104,13 @@ export function FullDiskAccessRow() {
           granted ? (
             <span
               data-testid="fda-granted"
-              className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+              className="inline-flex items-center gap-1.5 text-support text-muted-foreground"
             >
               <Check className="size-3.5" aria-hidden /> Allowed
             </span>
           ) : (
             <div className="flex items-center gap-2">
-              <span className="text-xs text-muted-foreground" data-testid="fda-not-granted">
+              <span className="text-support text-muted-foreground" data-testid="fda-not-granted">
                 {status ? "Not allowed yet" : "Checking…"}
               </span>
               <Button
@@ -128,7 +128,7 @@ export function FullDiskAccessRow() {
         }
       />
       {error && (
-        <div className="px-4 py-2.5 text-xs text-destructive" role="alert" data-testid="fda-error">
+        <div className="px-4 py-2.5 text-body text-destructive" role="alert" data-testid="fda-error">
           {error}
         </div>
       )}

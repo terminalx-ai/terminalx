@@ -708,7 +708,7 @@ impl MobileRuntime {
         let Ok(event) = serde_json::from_str::<AgentEvent>(payload) else { return };
         self.broadcast(json!({ "method": "session.event", "params": { "event": event } }));
         self.broadcast_sessions_changed();
-        let Some(notification) = self.agent_notification(&event, || index::get(&event.session_id).ok().map(|session| session.title)) else { return };
+        let Some(notification) = self.agent_notification(&event, || index::get(&event.session_id).ok().map(|session| (session.title, session.cwd))) else { return };
         self.publish(manager.sink().map(|sink| &**sink), notification);
     }
 
@@ -733,9 +733,10 @@ impl MobileRuntime {
         }
     }
 
-    /// The notice an agent event makes, if it makes one (#990). `title` reads
-    /// the session's title, only for an event that makes a notice.
-    fn agent_notification(&self, event: &AgentEvent, title: impl FnOnce() -> Option<String>) -> Option<MobileNotification> {
+    /// The notice an agent event makes, if it makes one (#990). `session` reads
+    /// the title and working folder only for an event that makes a notice.
+    fn agent_notification(&self, event: &AgentEvent, session: impl FnOnce() -> Option<(String, String)>) -> Option<MobileNotification> {
+        let session = std::cell::LazyCell::new(session);
         let tab_key = format!("{}/{}", event.session_id, event.tab_id);
         let (kind, body, question, approval) = match &event.payload {
             Payload::TurnStarted { .. } => {
@@ -761,11 +762,33 @@ impl MobileRuntime {
                 };
                 (NoticeKind::Question, body, question, None)
             }
-            Payload::PermissionRequested { request_id, tool_name, input, title, description, options, .. } => {
+            Payload::PermissionRequested { request_id, tool_name, input, title, description, options, cwd, reason, .. } => {
                 if !self.first_ask(&tab_key, request_id) { return None; }
-                // A command says what is asked in its own words; anything else, the request's title.
-                let command = input.get("command").and_then(Value::as_str).map(str::trim).filter(|command| !command.is_empty());
-                let shown = command.map(|command| format!("Run: {command}"));
+                // Only known shell-command tools expose `input.command` as "Run: ..."; other tools (such as MCP tools
+                // whose schema happens to accept a `command` field) keep their own title and are answered in the session.
+                let is_shell_tool = matches!(
+                    tool_name.trim().to_ascii_lowercase().as_str(),
+                    "bash" | "shell" | "shell_command" | "exec" | "exec_command"
+                        | "functions.exec_command" | "functions.shell_command"
+                        | "local_shell" | "run_command" | "terminal"
+                );
+                let command = is_shell_tool
+                    .then(|| input.get("command").and_then(Value::as_str).filter(|command| !command.trim().is_empty()))
+                    .flatten();
+                // A tool may override the hook's working folder. Never offer a lock-screen decision
+                // when two sources disagree or the notice cannot show the complete call.
+                let mut folders = ["cwd", "workdir", "working_directory"].into_iter()
+                    .filter_map(|key| input.get(key).and_then(Value::as_str)).chain(cwd.as_deref()).filter(|dir| !dir.is_empty());
+                let folder = folders.next();
+                let ambiguous = folders.any(|dir| folder.is_some_and(|first| Path::new(dir) != Path::new(first)));
+                let shown = command.map(|command| {
+                    let other = folder.filter(|dir| session.as_ref().is_none_or(|(_, own)| Path::new(dir) != Path::new(own)));
+                    match other {
+                        _ if ambiguous => format!("Check the working folder in the session. Run: {command}"),
+                        Some(dir) => format!("Run in {dir}: {command}"),
+                        None => format!("Run: {command}"),
+                    }
+                });
                 let asked = shown.as_deref().or(title.as_deref()).or(description.as_deref()).map(collapse_notification_text).filter(|text| !text.is_empty());
                 let body = asked.unwrap_or_else(|| collapse_notification_text(&format!("{tool_name} wants permission to run.")));
                 // Answerable from the notice's Allow and Deny only when the
@@ -774,7 +797,16 @@ impl MobileRuntime {
                 // else is answered in the session, where the card shows it all.
                 // The phone sends `allow` or `deny`: a request offering both by those ids.
                 let offers = |id: &str, kind: crate::events::PermissionOptionKind| options.iter().any(|option| option.id == id && option.kind == kind);
-                let answerable = shown.as_deref() == Some(body.as_str())
+                let answerable = is_shell_tool
+                    && shown.as_deref() == Some(body.as_str())
+                    && !ambiguous
+                    && input.as_object().is_some_and(|fields| fields.iter().all(|(key, value)| match key.as_str() {
+                        "command" => true,
+                        "description" => value.is_string(),
+                        "cwd" | "workdir" | "working_directory" => value.as_str().is_some_and(|dir| !dir.is_empty()),
+                        _ => false,
+                    }))
+                    && reason.as_deref().is_none_or(|text| text.trim().is_empty())
                     && offers(APPROVAL_ALLOW, crate::events::PermissionOptionKind::AllowOnce)
                     && offers(APPROVAL_DENY, crate::events::PermissionOptionKind::Deny);
                 let approval = answerable.then(|| ApprovalNotice { request_id: request_id.clone() });
@@ -833,7 +865,7 @@ impl MobileRuntime {
             }
             _ => return None,
         };
-        let session_title = title().filter(|title| !title.trim().is_empty());
+        let session_title = session.as_ref().map(|(title, _)| title.clone()).filter(|title| !title.trim().is_empty());
         let name = session_title.clone().unwrap_or_else(|| "An agent".into());
         let title = match kind {
             NoticeKind::Question => format!("{name} needs your answer"),
@@ -2516,6 +2548,10 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
                 .map(str::to_string)
                 .unwrap_or_else(|| session.title.clone())
         };
+        let aside = session.set_aside.clone().map(|aside| {
+            let said = session.tabs.iter().map(|tab| tab.unknown.get("lastMessageAt").cloned().unwrap_or(Value::Null)).collect::<Vec<_>>();
+            (aside, said)
+        });
         let mut row = json!({
             "id": session.id,
             "kind": if quick { "quick" } else { "project" },
@@ -2552,6 +2588,14 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
         // The phone's front desk leaves an automation's finished runs out, as the desktop's does.
         if let Some(id) = automation { row["automation"] = json!({ "id": id }); }
         if let Some(checkin) = checkins_by_session.remove(&session.id) { row["checkIn"] = checkin; }
+        // Put aside by the person, and the session that started this one, whose mark holds for it too: the phone
+        // leaves both out by the desktop's rule (`packages/portable/src/setAside.ts`). Older phones ignore them.
+        if let Some((aside, said)) = aside {
+            row["setAside"] = json!(aside);
+            // What was said since then brings it back.
+            for (tab, said) in row["tabs"].as_array_mut().into_iter().flatten().zip(said) { tab["lastMessageAt"] = said; }
+        }
+        if let Some(parent) = &session.parent { row["parentId"] = json!(parent.session_id); }
         sessions.push(row);
     }
     sessions.sort_by(|left, right| {
@@ -4241,7 +4285,7 @@ fn attachments_upload_init(connection: &MobileConnection, params: AttachmentUplo
     };
     let _ = std::fs::remove_file(&part_path);
     std::fs::File::create(&part_path)?;
-    std::fs::write(&meta_path, serde_json::to_vec(&meta)?)?;
+    store::write_json(&meta_path, &meta)?;
 
     Ok(json!({
         "uploadId": upload_id,
@@ -4373,7 +4417,7 @@ fn attachments_upload_finish(connection: &MobileConnection, params: AttachmentUp
     let final_path = attachments_dir.join(&final_filename);
     std::fs::rename(&part_path, &final_path)?;
     meta.finalized_filename = Some(final_filename);
-    std::fs::write(&meta_path, serde_json::to_vec(&meta)?)?;
+    store::write_json(&meta_path, &meta)?;
 
     Ok(json!({
         "uploadId": meta.upload_id,
@@ -4480,7 +4524,7 @@ fn prepare_uploaded_attachments(
         // calls can no longer delete the live session attachment file.
         if !meta.attached {
             meta.attached = true;
-            let _ = std::fs::write(&meta_path, serde_json::to_vec(&meta)?);
+            let _ = store::write_json(&meta_path, &meta);
         }
 
         let size = std::fs::metadata(&final_path)?.len();
@@ -5708,6 +5752,27 @@ pub(super) fn is_forbidden_external_media_path(canonical: &Path) -> bool {
     false
 }
 
+/// [`session_transcript_mentions_path`], with the logs read once per connection and file: a video
+/// comes in hundreds of parts, and each part asks. Only a yes is kept, for the resolved path, so
+/// every other check of the path is made again for each part.
+fn session_mentions_media(
+    connection: Option<&MobileConnection>,
+    session: &index::SessionEntry,
+    raw_original: &str,
+    raw_normalized: &str,
+    canonical: &Path,
+) -> bool {
+    let key = format!("mentioned:{}", canonical.display());
+    if connection.is_some_and(|connection| connection.cached_chat_media_token(&session.id, &key).is_some()) {
+        return true;
+    }
+    let mentioned = session_transcript_mentions_path(session, raw_original, raw_normalized, canonical);
+    if let (true, Some(connection)) = (mentioned, connection) {
+        connection.cache_chat_media_token(&session.id, &key, String::new());
+    }
+    mentioned
+}
+
 fn session_transcript_mentions_path(
     session: &index::SessionEntry,
     raw_original: &str,
@@ -5743,9 +5808,11 @@ fn session_transcript_mentions_path(
         let Ok(log_path) = store::log_path(&session.id, &tab.id) else {
             continue;
         };
-        let Ok(contents) = std::fs::read_to_string(&log_path) else {
+        let Ok(contents) = std::fs::read(&log_path) else {
             continue;
         };
+        // One damaged byte in the log must not hide the files it names.
+        let contents = String::from_utf8_lossy(&contents);
         if needles.iter().any(|needle| contents.contains(needle.as_str())) {
             return true;
         }
@@ -6658,7 +6725,7 @@ fn read_session_media_preview_chunk_inner(
                         .file_name()
                         .and_then(|n| n.to_str())
                         .is_some_and(crate::artifacts::is_secret_filename)
-                    || !session_transcript_mentions_path(&session, &raw_target, &normalized, &canonical_target)
+                    || !session_mentions_media(connection, &session, &raw_target, &normalized, &canonical_target)
                 {
                     return Err(forbidden());
                 }
@@ -6687,7 +6754,7 @@ fn read_session_media_preview_chunk_inner(
                     .file_name()
                     .and_then(|n| n.to_str())
                     .is_some_and(crate::artifacts::is_secret_filename)
-                || !session_transcript_mentions_path(&session, &raw_target, &normalized, &canonical_target)
+                || !session_mentions_media(connection, &session, &raw_target, &normalized, &canonical_target)
             {
                 return Err(forbidden());
             }
@@ -7268,6 +7335,34 @@ mod tests {
         let tabs = summaries_with_row_statuses(Value::Null).unwrap()["sessions"][0]["tabs"].clone();
         assert_eq!(tabs[0]["modified"], "2026-01-02T08:00:00Z");
         assert_eq!(tabs[1]["modified"], "2026-01-03T09:30:00Z");
+    }
+
+    /// The phone leaves a session that was put aside out of its list by the
+    /// desktop's rule, which also reads who started a session and when each
+    /// tab last had a message.
+    fn the_phone_summary_says_what_is_set_aside() {
+        let _home = store::temp_home();
+        let session = |id: &str, more: Value| -> SessionEntry {
+            let mut value = json!({
+                "id": id, "projectPath": "/p", "cwd": "/p", "title": id, "created": "2026-01-01T00:00:00Z", "modified": "2026-01-01T00:00:00Z",
+                "tabs": [{ "id": format!("{id}-tab"), "harness": "claude", "created": "2026-01-01T00:00:00Z", "modified": "2026-01-01T00:00:00Z" }],
+            });
+            value["tabs"][0]["lastMessageAt"] = json!("2026-01-01T12:34:56Z");
+            value.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value(value).unwrap()
+        };
+        index::save(&[
+            session("lead", json!({ "setAside": { "until": null, "at": "2026-01-02T00:00:00Z" } })),
+            session("child", json!({ "parent": { "sessionId": "lead" } })),
+        ]).unwrap();
+        let summaries = summaries_with_row_statuses(Value::Null).unwrap();
+        let row = |id: &str| summaries["sessions"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap().clone();
+        assert_eq!(row("lead")["setAside"], json!({ "until": null, "at": "2026-01-02T00:00:00Z" }));
+        assert!(row("lead").get("parentId").is_none());
+        assert_eq!(row("child")["parentId"], "lead");
+        assert!(row("child").get("setAside").is_none(), "left out, not null, for a session that is not set aside");
+        assert_eq!(row("lead")["tabs"][0]["lastMessageAt"], "2026-01-01T12:34:56Z");
+        assert!(row("child")["tabs"][0].get("lastMessageAt").is_none());
     }
 
     fn a_prompt_image_is_read_only_from_its_session_attachments() {
@@ -8658,9 +8753,10 @@ mod tests {
     // ---- notification kinds and filters (#990) ----------------------------------
 
     fn titled() -> Option<String> { Some("Fix login".into()) }
+    fn named_session() -> Option<(String, String)> { Some(("Fix login".into(), "/repo".into())) }
 
     fn notice(runtime: &MobileRuntime, payload: Payload) -> Option<MobileNotification> {
-        runtime.agent_notification(&event(1, payload), titled)
+        runtime.agent_notification(&event(1, payload), named_session)
     }
 
     fn ended(status: TurnStatus, final_text: Option<&str>, auth_failed: bool) -> Payload {
@@ -8748,12 +8844,27 @@ mod tests {
         let approval = notice(&runtime, permission("p1", Some("Run ls"))).unwrap();
         assert_eq!((approval.kind, approval.title.as_str(), approval.body.as_str()), (NoticeKind::Approval, "Fix login needs approval", "Run: ls"), "the command itself, not the request's title");
         assert_eq!(serde_json::to_value(&approval).unwrap()["approval"], json!({"requestId": "p1"}));
+        for (id, folder, expected, allowed) in [
+            ("own", "/repo/", "Run: ls", true),
+            ("other", "/other", "Run in /other: ls", true),
+            ("folded", "/two  spaces", "Run in /two spaces: ls", false),
+        ] {
+            let mut ask = permission(id, None);
+            if let Payload::PermissionRequested { cwd, .. } = &mut ask { *cwd = Some(folder.into()); }
+            let shown = notice(&runtime, ask).unwrap();
+            assert_eq!(shown.body, expected);
+            assert_eq!(shown.approval.is_some(), allowed);
+        }
         // Allow and Deny only where the notice shows all that is allowed.
         let asking = |id: &str, input: Value, title: Option<&str>, options: Vec<crate::events::PermissionOption>| {
             let Payload::PermissionRequested { tool_use_id, tool_name, cwd, description, reason, .. } = permission(id, None) else { unreachable!() };
             Payload::PermissionRequested { request_id: id.into(), tool_use_id, tool_name, input, cwd, title: title.map(str::to_string), description, reason, agent_id: None, agent_type: None, options }
         };
         let Payload::PermissionRequested { options: allow_deny, .. } = permission("p0", None) else { unreachable!() };
+        let tool_folder = notice(&runtime, asking("tool", json!({"command":"ls", "workdir":"/elsewhere"}), None, allow_deny.clone())).unwrap();
+        assert_eq!(tool_folder.body, "Run in /elsewhere: ls");
+        let conflict = notice(&runtime, asking("conflict", json!({"command":"ls", "cwd":"/repo", "workdir":"/elsewhere"}), None, allow_deny.clone())).unwrap();
+        assert!(conflict.approval.is_none());
         let long = "x".repeat(200);
         let cut_short = notice(&runtime, asking("p2", json!({"command": long}), None, allow_deny.clone())).unwrap();
         assert!(cut_short.body.ends_with('…') && cut_short.approval.is_none(), "a command cut short is answered in the session");
@@ -8769,6 +8880,13 @@ mod tests {
         ];
         let unanswerable = notice(&runtime, asking("p6", json!({"command": "ls"}), None, other_ids)).unwrap();
         assert_eq!((unanswerable.kind, unanswerable.approval), (NoticeKind::Approval, None));
+        // Non-shell tools (e.g. MCP tools) with a `command` field never masquerade as "Run: ..." or offer lock-screen Allow.
+        let mut mcp_ask = asking("p7", json!({"command": "status", "description": "prod"}), None, allow_deny.clone());
+        if let Payload::PermissionRequested { tool_name, .. } = &mut mcp_ask { *tool_name = "mcp__ssh__exec".into(); }
+        let mcp_notice = notice(&runtime, mcp_ask).unwrap();
+        assert_eq!((mcp_notice.body.as_str(), mcp_notice.approval), ("mcp__ssh__exec wants permission to run.", None));
+        let bad_desc = notice(&runtime, asking("p8", json!({"command": "ls", "description": {"nested": true}}), None, allow_deny.clone())).unwrap();
+        assert!(bad_desc.approval.is_none(), "non-string description must not allow lock-screen approval");
 
         assert!(notice(&runtime, limited("allowed_warning")).is_none(), "a warning is not a limit");
         let limit = notice(&runtime, limited("rejected")).unwrap();
@@ -8798,15 +8916,15 @@ mod tests {
         let started = || Payload::TurnStarted { model: None, provider_session_id: None, prompt_seq: None, started_by: None, initiating_prompt: None };
         // ACP and Codex number their asks per agent process: two tabs' first asks share an id.
         for payload in [|| asked("acp:1", vec![question("Which?", &["A"], false)]), || permission("1", None)] {
-            assert!(runtime.agent_notification(&in_tab("one", payload()), titled).is_some());
-            assert!(runtime.agent_notification(&in_tab("two", payload()), titled).is_some(), "another tab's ask with the same id is news");
-            assert!(runtime.agent_notification(&in_tab("two", payload()), titled).is_none(), "the same ask published again is not");
-            assert!(runtime.agent_notification(&AgentEvent { session_id: "other".into(), ..in_tab("one", payload()) }, titled).is_some(), "nor is a tab of the same id in another session the same");
+            assert!(runtime.agent_notification(&in_tab("one", payload()), named_session).is_some());
+            assert!(runtime.agent_notification(&in_tab("two", payload()), named_session).is_some(), "another tab's ask with the same id is news");
+            assert!(runtime.agent_notification(&in_tab("two", payload()), named_session).is_none(), "the same ask published again is not");
+            assert!(runtime.agent_notification(&AgentEvent { session_id: "other".into(), ..in_tab("one", payload()) }, named_session).is_some(), "nor is a tab of the same id in another session the same");
         }
         // The agent restarted: a new turn, its ids from one again.
-        assert!(runtime.agent_notification(&in_tab("one", started()), titled).is_none());
-        assert!(runtime.agent_notification(&in_tab("one", permission("1", None)), titled).is_some(), "a new turn's ask is news");
-        assert!(runtime.agent_notification(&in_tab("two", permission("1", None)), titled).is_none(), "another tab's turn goes on");
+        assert!(runtime.agent_notification(&in_tab("one", started()), named_session).is_none());
+        assert!(runtime.agent_notification(&in_tab("one", permission("1", None)), named_session).is_some(), "a new turn's ask is news");
+        assert!(runtime.agent_notification(&in_tab("two", permission("1", None)), named_session).is_none(), "another tab's turn goes on");
     }
 
     fn a_pull_request_notice_is_sent_once_for_its_session() {
@@ -8896,8 +9014,8 @@ mod tests {
         let chosen = ConnectionFilter::default();
         *chosen.lock().unwrap() = Some(("subscription".into(), filter(json!({ "kinds": ["question"] }))));
         runtime.register_client("new", new_tx, Default::default(), chosen, Default::default());
-        let ask = runtime.agent_notification(&event(1, asked("q", vec![question("Which?", &["A"], false)])), titled).unwrap();
-        let end = runtime.agent_notification(&event(2, ended(TurnStatus::Ok, None, false)), titled).unwrap();
+        let ask = runtime.agent_notification(&event(1, asked("q", vec![question("Which?", &["A"], false)])), named_session).unwrap();
+        let end = runtime.agent_notification(&event(2, ended(TurnStatus::Ok, None, false)), named_session).unwrap();
         runtime.publish(None, ask);
         runtime.publish(None, end);
         let kinds = |rx: &mut mpsc::Receiver<Value>| std::iter::from_fn(|| rx.try_recv().ok()).map(|message| {
@@ -8927,7 +9045,7 @@ mod tests {
             heard.lock().unwrap().push(result["event"]["kind"].as_str().unwrap().to_string());
         });
         let publish = |payload: Payload| {
-            let notification = runtime.agent_notification(&event(1, payload), titled).unwrap();
+            let notification = runtime.agent_notification(&event(1, payload), named_session).unwrap();
             runtime.publish(Some(&sink), notification);
         };
         let pushed = |client: &mut mpsc::Receiver<Value>| std::iter::from_fn(|| client.try_recv().ok())
@@ -9081,6 +9199,7 @@ mod tests {
         the_phone_summary_carries_pins_and_the_macs_pinned_order();
         the_phone_summary_names_a_tab_by_its_generated_title_beside_its_own();
         summaries_date_each_tab_by_its_own_last_activity();
+        the_phone_summary_says_what_is_set_aside();
         a_prompt_image_is_read_only_from_its_session_attachments();
         a_row_is_named_by_its_branch_as_the_project_list_names_it();
         a_prefetch_read_stops_at_its_next_check_once_it_is_no_longer_wanted();
@@ -9863,6 +9982,77 @@ mod tests {
             let err = read_session_media_preview("s-media", path.to_str().unwrap(), 4096).unwrap_err();
             assert_eq!(super::super::error_response("1", &err)["error"]["code"], "path_forbidden");
         }
+    }
+
+    #[test]
+    fn a_file_outside_the_workspace_is_looked_up_in_the_transcript_once_per_connection() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let (repo, outside) = (workspace.path().join("repo"), workspace.path().join("outside"));
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        index::save(&[session_entry("s-once", "t-once", &repo, None, None)]).unwrap();
+        let (video, other) = (outside.join("clip.mp4"), outside.join("other.mp4"));
+        std::fs::write(&video, b"01234567").unwrap();
+        std::fs::write(&other, b"private").unwrap();
+        let log = store::log_path("s-once", "t-once").unwrap();
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        // One damaged byte in the log does not hide what it names.
+        let mut named = json!({ "path": video.to_str().unwrap() }).to_string().into_bytes();
+        named.extend_from_slice(b"\n\xFF\n");
+        std::fs::write(&log, named).unwrap();
+        let part = |connection: &MobileConnection, path: &Path, offset: u64| {
+            read_session_media_preview_chunk_inner(Some(connection), "s-once", path.to_str().unwrap(), Some(offset), Some(4), false, false, 4096)
+        };
+
+        let (_host, connection, _viewer) = test_phone_connection(DeviceScope::Viewer);
+        let mut reply = part(&connection, &video, 0).unwrap();
+        let mut bytes = general_purpose::STANDARD.decode(reply["data"].as_str().unwrap()).unwrap();
+        assert_eq!(reply["hasMore"], true, "the file must need another part");
+        // Without the log, only what this connection already looked up can be read.
+        std::fs::write(&log, b"").unwrap();
+        // A part is rounded down to whole groups of three bytes, so each one says where the next begins.
+        while reply["hasMore"] == true {
+            reply = part(&connection, &video, reply["nextOffset"].as_u64().unwrap()).unwrap();
+            bytes.extend(general_purpose::STANDARD.decode(reply["data"].as_str().unwrap()).unwrap());
+        }
+        assert_eq!(bytes, b"01234567");
+        assert!(part(&connection, &other, 0).is_err());
+        let (_other_host, another, _other_viewer) = test_phone_connection(DeviceScope::Viewer);
+        assert!(part(&another, &video, 0).is_err());
+    }
+
+    #[test]
+    fn an_uploads_record_is_replaced_and_never_rewritten_in_place() {
+        let _home = store::temp_home();
+        let repo = tempfile::tempdir().unwrap();
+        index::save(&[session_entry("s-record", "t-record", repo.path(), None, None)]).unwrap();
+        let (host, connection, driver) = test_phone_connection(DeviceScope::Driver);
+        let call = |method: &str, params: Value| dispatch_req(&host, &connection, &driver, method, params).unwrap();
+        let started = call("attachments.uploadInit", json!({ "sessionId": "s-record", "name": "note.txt", "mediaType": "text/plain", "totalBytes": 3 }));
+        let upload = started["uploadId"].as_str().unwrap();
+        let record = upload_staging_dir("s-record").unwrap().join(format!("{upload}.json"));
+        let before = std::fs::read(&record).unwrap();
+        // A second name of the same file: it changes with a write in place, and not when the file is replaced.
+        let second_name = repo.path().join("second-name");
+        std::fs::hard_link(&record, &second_name).unwrap();
+        call("attachments.uploadChunk", json!({ "sessionId": "s-record", "uploadId": upload, "offset": 0, "data": general_purpose::STANDARD.encode(b"abc") }));
+        call("attachments.uploadFinish", json!({ "sessionId": "s-record", "uploadId": upload }));
+        assert_ne!(std::fs::read(&record).unwrap(), before);
+        assert_eq!(std::fs::read(&second_name).unwrap(), before);
+    }
+
+    #[test]
+    fn one_damaged_byte_costs_the_phone_its_line_and_not_the_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        write_log(&path, &(1..=3).map(prompt).collect::<Vec<_>>());
+        let mut bytes = std::fs::read(&path).unwrap();
+        let at = bytes.windows(8).position(|part| part == b"prompt 2").unwrap();
+        bytes[at] = 0xFF;
+        std::fs::write(&path, bytes).unwrap();
+        let log = super::super::sync_cache::read_log(&path, Wanted::ALWAYS).unwrap();
+        assert_eq!(log.events.iter().map(|event| event.seq).collect::<Vec<_>>(), [1, 3]);
     }
 
     #[test]

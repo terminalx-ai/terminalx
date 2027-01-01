@@ -619,7 +619,7 @@ export function PrPanel({
     const cli = gitlab ? "glab" : "gh";
     if (inline) return held ? null : <div><NextLine tone="muted" text={<>Install <span className="font-mono">{cli}</span> and run <span className="font-mono">{cli} auth login</span> to open a {noun}</>} /></div>;
     return (
-      <div className="px-3 py-4 text-xs text-muted-foreground">
+      <div className="px-3 py-4 text-support text-muted-foreground">
         {site} is unavailable. Check the workspace’s {site} connection and refresh.
       </div>
     );
@@ -661,18 +661,18 @@ export function PrPanel({
       {/* Inline, the tab's own refresh reads it again, and it is read every 30 seconds besides. */}
       {!inline && (
         <div className="flex items-center justify-end px-3 pt-2">
-          <Button size="xs" className="text-xs" variant="ghost" disabled={loading || !!working} onClick={() => { setTick((t) => t + 1); setConversationRefresh((value) => value + 1); }} aria-label={`Refresh ${noun}s`}>
+          <Button size="xs" className="text-dense" variant="ghost" disabled={loading || !!working} onClick={() => { setTick((t) => t + 1); setConversationRefresh((value) => value + 1); }} aria-label={`Refresh ${noun}s`}>
             {loading ? <ProcessingMark tone="current" decorative className="size-3.5" /> : <RefreshCw className="size-3.5" />} Refresh
           </Button>
         </div>
       )}
       {error && inline && errorFrom === "load" && !prErrorKind(error) ? (
         // Not reaching GitHub is no fault of the reader's: said once, quietly, the detail on hover.
-        <p className="px-4 text-xs text-faint" title={error} data-testid="pr-unreachable">Can't reach {site} right now. {Noun}s will show when it answers.</p>
-      ) : error && (source.cloud ? <div role="alert" className="mx-3 mt-2 rounded-md bg-destructive/10 px-2 py-1 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={() => setTick((value) => value + 1)}>Retry</Button></div> : <GitError details={error} onRetry={() => setTick((value) => value + 1)} onConnect={() => setConnection({ state: "signed_out", details: null, hostname: connection?.hostname })} />)}
-      {notice && <div role="status" className="mx-3 mt-2 rounded-md bg-well px-2 py-1 text-xs text-muted-foreground">{notice}</div>}
+        <p className="px-4 text-support text-faint" title={error} data-testid="pr-unreachable">Can't reach {site} right now. {Noun}s will show when it answers.</p>
+      ) : error && (source.cloud ? <div role="alert" className="mx-3 mt-2 rounded-md bg-destructive/10 px-2 py-1 text-dense text-destructive">{error} <Button size="xs" variant="outline" onClick={() => setTick((value) => value + 1)}>Retry</Button></div> : <GitError details={error} onRetry={() => setTick((value) => value + 1)} onConnect={() => setConnection({ state: "signed_out", details: null, hostname: connection?.hostname })} />)}
+      {notice && <div role="status" className="mx-3 mt-2 rounded-md bg-well px-2 py-1 text-support text-muted-foreground">{notice}</div>}
       {loadedSelection === selection && pendingCreation && (
-        <div className="space-y-1 px-4 text-xs text-muted-foreground" data-testid="pr-pending-creation">
+        <div className="space-y-1 px-4 text-support text-muted-foreground" data-testid="pr-pending-creation">
           <p>{source.reconcilePrCreation
             ? `A recently created ${noun} is awaiting verification. Once it is merged or closed, verify it to allow removing this workspace.`
             : `A recently created ${noun} is awaiting verification. Retry creation from its branch before removing this workspace.`}</p>
@@ -687,7 +687,7 @@ export function PrPanel({
       {canLinkBranchPr && (linkUrl === null ? (
         <Button size="xs" variant="outline" className="mx-3 self-start" disabled={!!working} onClick={() => setLinkUrl("")}>Link existing branch {short}</Button>
       ) : (
-        <form className="mx-3 space-y-2 rounded-md bg-well p-2 text-xs" onSubmit={(event) => {
+        <form className="mx-3 space-y-2 rounded-md bg-well p-2 text-dense" onSubmit={(event) => {
           event.preventDefault();
           const url = linkUrl.trim();
           if (url) void act("link", () => linkBranchPr(sessionId, url, currentBranch)).then((saved) => { if (saved) setLinkUrl(null); });
@@ -704,7 +704,7 @@ export function PrPanel({
       ))}
       {/* In the Branch tab, the merged card's WHAT NEXT says this (design 05.12). */}
       {!inline && (workspace || onSettle) && merged && (
-        <div className="mx-3 mt-2 flex items-center gap-2 rounded-md bg-merged/10 px-2 py-1.5 text-xs">
+        <div className="mx-3 mt-2 flex items-center gap-2 rounded-md bg-merged/10 px-2 py-1.5 text-dense">
           <GitMerge className="size-3.5 shrink-0 text-merged" />
           <span className="flex-1 text-foreground">This branch has been merged.</span>
           {canDelete ? (
@@ -712,7 +712,7 @@ export function PrPanel({
               Archive the session
             </Button>
           ) : onSettle && !workspace ? (
-            <Button size="xs" className="text-xs" variant="outline" onClick={onSettle}>
+            <Button size="xs" className="text-dense" variant="outline" onClick={onSettle}>
               Settle worktree
             </Button>
           ) : null}
@@ -721,19 +721,19 @@ export function PrPanel({
       {/* Clean-up's word on a merged workspace goes under the merged pull request's WHAT NEXT; with no such row shown
           (GitHub unreachable, say), it stands on its own here. */}
       {inline && cwd && !source.cloud && !visibleRows.some((row) => row.current && row.pr?.state === "MERGED") && <div className="px-3 empty:hidden"><MergedWorkspaceStep cwd={cwd} /></div>}
-      {loading && prs.length === 0 && !inline && <div className="tx-late px-3 py-3 text-xs text-faint">Loading…</div>}
+      {loading && prs.length === 0 && !inline && <div className="tx-late px-3 py-3 text-support text-faint">Loading…</div>}
       {graphiteEnabled && graphiteState?.status === "missing_cli" && (
         <section
           data-testid="graphite-missing-cli"
           aria-label="Graphite CLI required"
-          className="flex flex-col gap-1.5 border-b border-hairline bg-well/40 px-3 py-2.5 text-xs"
+          className="flex flex-col gap-1.5 border-b border-hairline bg-well/40 px-3 py-2.5 text-dense"
         >
           <div className="flex items-center gap-2">
             <span className="font-medium text-foreground">Graphite CLI (<span className="font-mono">gt</span>) not found</span>
             <Button size="xs" variant="outline" className="ml-auto" onClick={() => setTick((t) => t + 1)}>Retry</Button>
           </div>
           <p className="text-muted-foreground">{graphiteState.instructions}</p>
-          <code className="tx-quiet rounded px-2 py-1 font-mono text-xs text-foreground">
+          <code className="tx-quiet rounded px-2 py-1 font-mono text-dense text-foreground">
             {graphiteState.installCommand}
           </code>
         </section>
@@ -780,7 +780,7 @@ export function PrPanel({
       {visibleRows.map((row) => {
         const pr = row.pr;
         const onUnlink = unlink(row);
-        if (!pr) return <div key={row.identity} role="alert" className="border-b border-hairline px-3 py-3 text-xs">
+        if (!pr) return <div key={row.identity} role="alert" className="border-b border-hairline px-3 py-3 text-dense">
           <button type="button" onClick={() => void openExternalWebUrl(row.identity).catch((e) => showError(`Open ${noun}`, e))} className="hover:underline">{row.identity}</button>
           <div className="text-destructive">Could not refresh this {noun}.</div>
           <CommandDetails details={row.error} />
@@ -901,11 +901,11 @@ export function PrPanel({
               {openInTab && <WithTooltip label={`Open PR #${pr.number} in its own tab`}><Button size="icon-xs" variant="ghost" aria-label={`Open PR #${pr.number} in its own tab`} onClick={() => openInTab(row)}><Maximize2 /></Button></WithTooltip>}
               {onUnlink && <WithTooltip label={`Unlink #${pr.number}`}><Button size="icon-xs" variant="ghost" aria-label={`Unlink #${pr.number}`} disabled={!!working} onClick={onUnlink}><Unplug /></Button></WithTooltip>}
               <div className="min-w-0 flex-1">
-                <button type="button" onClick={() => void openPrExternally(pr.url).catch((e) => showError(`Open ${noun}`, e))} className="group flex items-center gap-1 text-left text-xs font-medium hover:underline">
+                <button type="button" onClick={() => void openPrExternally(pr.url).catch((e) => showError(`Open ${noun}`, e))} className="group flex items-center gap-1 text-left text-dense font-medium hover:underline">
                   <span className="truncate">{pr.title}</span>
                   <ExternalLink className="size-3 shrink-0 text-faint opacity-0 group-hover:opacity-100" />
                 </button>
-                <div className="text-xs text-faint">
+                <div className="text-support text-faint">
                   {row.association?.linked && <LinkedTag />}
                   #{pr.number} · {pr.state === "OPEN" ? (pr.isDraft ? "Draft" : "Open") : pr.state === "MERGED" ? "Merged" : "Closed"} · {pr.url.replace(/^https:\/\//, "").replace(/\/pull\/\d+\/?$/, "").replace(/\/-\/merge_requests\/\d+\/?$/, "")}
                   <br /><span className="font-mono">{pr.head}</span> into <span className="font-mono">{pr.base}</span> · <span className="text-add">+{pr.additions}</span>{" "}
@@ -913,13 +913,13 @@ export function PrPanel({
                 </div>
               </div>
             </div>
-            {pr.state === "OPEN" && pr.mergeQueueEntry && <p className="mt-2 text-xs text-faint">Queue position {pr.mergeQueueEntry.position}</p>}
+            {pr.state === "OPEN" && pr.mergeQueueEntry && <p className="mt-2 text-support text-faint">Queue position {pr.mergeQueueEntry.position}</p>}
             {pr.checks.length > 0 && <div className="mt-2">{checks}</div>}
             <Deployments pr={pr} />
-            {pr.detailsError && <p role="alert" className="mt-2 text-xs text-destructive">Could not refresh merge details: {pr.detailsError}</p>}
+            {pr.detailsError && <p role="alert" className="mt-2 text-dense text-destructive">Could not refresh merge details: {pr.detailsError}</p>}
             {pr.state === "OPEN" && (
               <div className="mt-3 flex items-center gap-2">
-                <span className={cn("text-xs", ready.ok && pr.mergeState !== "UNSTABLE" ? "text-add" : "text-muted-foreground")}>{ready.label}</span>
+                <span className={cn("text-dense", ready.ok && pr.mergeState !== "UNSTABLE" ? "text-add" : "text-muted-foreground")}>{ready.label}</span>
                 <div className="ml-auto flex items-center gap-1">
                   {pr.isDraft && !gitlab && source.canWrite && (
                     <Button size="sm" variant="secondary" disabled={!!working || loading || !fresh} onClick={() => void act("ready", () => row.association && source.prAccess ? source.prAccess(row.association).ready() : source.readyPr(pr.number))}>
@@ -940,7 +940,7 @@ export function PrPanel({
                     variant={verifyOpen ? "secondary" : "outline"}
                     aria-expanded={verifyOpen}
                     data-testid="pr-verify-toggle"
-                    className="text-xs"
+                    className="text-dense"
                     onClick={toggleVerify}
                   >
                     <VideoCamera className="size-3" />
@@ -1028,10 +1028,10 @@ export function PrPanel({
           })}
         />
       )}
-      {showDraft && creating && basesError && <div role="alert" className="mx-3 mb-2 text-xs text-destructive">Couldn’t read the branches to choose from. {basesError} <Button size="xs" variant="outline" onClick={() => { setBasesError(null); setBasesAttempt((n) => n + 1); }}>Retry</Button></div>}
+      {showDraft && creating && basesError && <div role="alert" className="mx-3 mb-2 text-dense text-destructive">Couldn’t read the branches to choose from. {basesError} <Button size="xs" variant="outline" onClick={() => { setBasesError(null); setBasesAttempt((n) => n + 1); }}>Retry</Button></div>}
       {!inline && canCreate && !creating && source.canWrite && (
         <div className="px-3 py-3">
-          <div className="mb-2 text-xs text-muted-foreground">
+          <div className="mb-2 text-support text-muted-foreground">
             No {noun} for <span className="font-mono">{currentBranch}</span>.
             {status?.aheadOfBase != null && ` ${status.aheadOfBase} commit${status.aheadOfBase === 1 ? "" : "s"} ahead of ${status.defaultBranch}.`}
           </div>
@@ -1067,7 +1067,7 @@ export function PrPanel({
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="Title"
-            className="h-8 rounded-md border border-hairline bg-transparent px-2 text-xs outline-none focus:border-ring focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="h-8 rounded-md border border-hairline bg-transparent px-2 text-dense outline-none focus:border-ring focus-visible:ring-2 focus-visible:ring-ring/40"
           />
           <textarea
             aria-label={`${Noun} description`}
@@ -1075,15 +1075,15 @@ export function PrPanel({
             onChange={(e) => setBody(e.target.value)}
             rows={4}
             placeholder="Description (markdown)"
-            className="rounded-md border border-hairline bg-transparent px-2 py-1.5 text-xs outline-none focus:border-ring focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="rounded-md border border-hairline bg-transparent px-2 py-1.5 text-dense outline-none focus:border-ring focus-visible:ring-2 focus-visible:ring-ring/40"
           />
-          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+          <label className="flex items-center gap-2 text-dense text-muted-foreground">
             Into
             <select
               aria-label="Base branch"
               value={base ?? ""}
               onChange={(e) => setBase(e.target.value || null)}
-              className="h-7 min-w-0 flex-1 rounded-md border border-hairline bg-transparent px-1 font-mono text-xs outline-none focus:border-ring"
+              className="h-7 min-w-0 flex-1 rounded-md border border-hairline bg-transparent px-1 font-mono text-dense outline-none focus:border-ring"
             >
               {[...new Set([base ?? status?.defaultBranch ?? "", ...bases])].filter(Boolean).map((name) => (
                 <option key={name} value={name}>
@@ -1092,8 +1092,8 @@ export function PrPanel({
               ))}
             </select>
           </label>
-          {basesError && <div role="alert" className="text-xs text-destructive">Couldn’t read the branches to choose from. {basesError} <Button size="xs" variant="outline" onClick={() => { setBasesError(null); setBasesAttempt((n) => n + 1); }}>Retry</Button></div>}
-          {!gitlab && <label className="flex items-center gap-2 text-xs text-muted-foreground">
+          {basesError && <div role="alert" className="text-dense text-destructive">Couldn’t read the branches to choose from. {basesError} <Button size="xs" variant="outline" onClick={() => { setBasesError(null); setBasesAttempt((n) => n + 1); }}>Retry</Button></div>}
+          {!gitlab && <label className="flex items-center gap-2 text-dense text-muted-foreground">
             <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} /> Draft
           </label>}
           <div className="flex items-center gap-1">
@@ -1107,7 +1107,7 @@ export function PrPanel({
         </form>
       )}
       {!inline && !loading && !error && prs.length === 0 && !canCreate && status && (
-        <div className="px-3 py-4 text-xs text-muted-foreground">
+        <div className="px-3 py-4 text-support text-muted-foreground">
           {status.branch === status.defaultBranch ? `On the default branch; nothing to open a ${noun} from.` : "Nothing here yet."}
         </div>
       )}
@@ -1122,7 +1122,7 @@ function reviewLabel(decision: string): string {
 /** Said of a pull request linked by hand from another branch (PRO-294). */
 function LinkedTag() {
   return (
-    <span className="shrink-0 rounded bg-muted px-1.5 text-xs text-muted-foreground" title="Linked to this session. Its checks and review show here; Push still goes to this session's branch." data-testid="pr-linked">
+    <span className="shrink-0 rounded bg-muted px-1.5 text-support text-muted-foreground" title="Linked to this session. Its checks and review show here; Push still goes to this session's branch." data-testid="pr-linked">
       Linked
     </span>
   );
@@ -1136,7 +1136,7 @@ function StatePill({ pr }: { pr: PullRequest }) {
     : pr.state === "CLOSED" ? ["Closed", GitPullRequestClosed, "text-destructive"] as const
     : pr.isDraft ? ["Draft", GitPullRequestDraft, "text-muted-foreground"] as const
     : ["Open", GitPullRequest, "text-info"] as const;
-  return <span className={cn("flex shrink-0 items-center gap-1 text-xs", tone)} data-testid="pr-state"><Icon className="size-3.5" aria-hidden />{label}</span>;
+  return <span className={cn("flex shrink-0 items-center gap-1 text-dense", tone)} data-testid="pr-state"><Icon className="size-3.5" aria-hidden />{label}</span>;
 }
 
 const initials = (login: string) => login.replace(/\[bot\]$/i, "").split(/[-_.\s/]+/).filter(Boolean).slice(0, 2).map((part) => part[0]!.toUpperCase()).join("") || login.slice(0, 2).toUpperCase();
@@ -1167,8 +1167,8 @@ function PrHeader({ pr, commits, summary, linked, onOpen, onOpenExternal, openPr
     <div className="flex min-w-0 flex-col gap-1.5 border-b border-hairline p-3" data-testid="pr-header">
       <div className="flex min-w-0 items-center gap-2">
         <StatePill pr={pr} />
-        <button type="button" onClick={externalAction} className="min-w-0 truncate text-left text-xs font-medium text-foreground hover:underline" title={pr.title}>{pr.title}</button>
-        <span className="shrink-0 font-mono text-xs text-faint">#{pr.number}</span>
+        <button type="button" onClick={externalAction} className="min-w-0 truncate text-left text-dense font-medium text-foreground hover:underline" title={pr.title}>{pr.title}</button>
+        <span className="shrink-0 font-mono text-dense text-faint">#{pr.number}</span>
         {linked && <LinkedTag />}
         <span className="ml-auto flex shrink-0 items-center">
           <WithTooltip label={externalLabel}><Button size="icon-xs" variant="ghost" aria-label={`${externalLabel.replace(/^Open/, `Open #${pr.number}`)}`} onClick={externalAction}><ExternalLink /></Button></WithTooltip>
@@ -1183,13 +1183,13 @@ function PrHeader({ pr, commits, summary, linked, onOpen, onOpenExternal, openPr
           </DropdownMenu>}
         </span>
       </div>
-      <div className="min-w-0 truncate text-xs text-muted-foreground" data-testid="pr-branch-line">
+      <div className="min-w-0 truncate text-support text-muted-foreground" data-testid="pr-branch-line">
         <span className="font-mono">{pr.head}</span> → <span className="font-mono">{pr.base}</span>
         {commits != null && commits > 0 && <> · {commits} {commits === 1 ? "commit" : "commits"}</>}
         {" · "}<span className="font-mono text-add">+{pr.additions}</span> <span className="font-mono text-destructive">−{pr.deletions}</span>
       </div>
       {(review || threads > 0) && (
-        <div className="flex min-w-0 items-center gap-3 text-xs text-muted-foreground" data-testid="pr-review-line">
+        <div className="flex min-w-0 items-center gap-3 text-support text-muted-foreground" data-testid="pr-review-line">
           {review && <span className="flex min-w-0 items-center gap-1 truncate"><Users className="size-3 shrink-0" aria-hidden />{review}</span>}
           {threads > 0 && <span className="flex shrink-0 items-center gap-1"><MessageSquare className="size-3" aria-hidden />{threads} {threads === 1 ? "thread" : "threads"}</span>}
         </div>
@@ -1214,8 +1214,8 @@ function StatusCard({ pr, ready, actions }: { pr: PullRequest; ready: ReturnType
     <div className="flex min-h-12 min-w-0 items-center gap-2.5 border-b border-hairline px-3 py-2" data-testid="next-step" data-tone={tone}>
       <Icon className={cn("size-[15px] shrink-0", tone === "good" && "text-add", tone === "warn" && "text-warning", tone === "bad" && "text-destructive", tone === "muted" && "text-muted-foreground")} aria-hidden />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-xs text-foreground" data-testid="pr-status">{title}</div>
-        {detail && <div className="truncate text-xs text-faint">{detail}</div>}
+        <div className="truncate text-dense text-foreground" data-testid="pr-status">{title}</div>
+        {detail && <div className="truncate text-support text-faint">{detail}</div>}
       </div>
       {actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
     </div>
@@ -1229,9 +1229,9 @@ function InlinePr({ pr, ready, held, actions, checks, reviews, linked, onOpen, o
       <PrHeader pr={pr} commits={commits} summary={summary} linked={linked} onOpen={onOpen} onOpenExternal={onOpenExternal} openPrTarget={openPrTarget} forge={forge} onUnlink={onUnlink} unlinkDisabled={unlinkDisabled} verifyOpen={verifyOpen} onToggleVerify={onToggleVerify} />
       {/* With a check failing, the red band under it is the status; the card stays only for what can be done besides (Mark ready). */}
       {pr.state === "OPEN" && !held && (!failing || actions) && <StatusCard pr={pr} ready={ready} actions={actions || undefined} />}
-      {pr.state === "OPEN" && held && pr.mergeQueueEntry && <p className="px-3 pt-2 text-xs text-muted-foreground">{ready.label}</p>}
-      {pr.state === "OPEN" && pr.mergeQueueEntry && pr.mergeQueueEntry.state !== "QUEUED" && pr.mergeQueueEntry.state !== "MERGEABLE" && <p className="px-3 pt-2 text-xs text-faint">Queue position {pr.mergeQueueEntry.position}</p>}
-      {pr.detailsError && <p role="alert" className="px-3 pt-2 text-xs text-destructive">Could not refresh merge details: {pr.detailsError}</p>}
+      {pr.state === "OPEN" && held && pr.mergeQueueEntry && <p className="px-3 pt-2 text-support text-muted-foreground">{ready.label}</p>}
+      {pr.state === "OPEN" && pr.mergeQueueEntry && pr.mergeQueueEntry.state !== "QUEUED" && pr.mergeQueueEntry.state !== "MERGEABLE" && <p className="px-3 pt-2 text-support text-faint">Queue position {pr.mergeQueueEntry.position}</p>}
+      {pr.detailsError && <p role="alert" className="px-3 pt-2 text-dense text-destructive">Could not refresh merge details: {pr.detailsError}</p>}
       {verifyCard && <div className="border-b border-hairline px-3 py-2">{verifyCard}</div>}
       {checks}
       <div className="flex min-w-0 flex-col gap-2 px-3 pt-2">
@@ -1270,34 +1270,34 @@ function PrDraft({ cwd, forge, head, base, bases, onBase, onOpenBases, ahead, pu
     <form className="flex min-w-0 flex-col gap-3 p-3" data-testid="pr-draft" onSubmit={(event) => { event.preventDefault(); if (canCreate && title.trim()) onCreate(); }}>
       <div className="flex min-w-0 items-center gap-2">
         <Circle className="size-3.5 shrink-0 text-faint" aria-hidden />
-        <span className="shrink-0 text-xs font-medium">No {short} open</span>
-        <span className="min-w-0 truncate font-mono text-xs text-faint">{head} → {base}</span>
+        <span className="shrink-0 text-dense font-medium">No {short} open</span>
+        <span className="min-w-0 truncate font-mono text-dense text-faint">{head} → {base}</span>
       </div>
       {canCreate && <>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+        <label className="flex flex-col gap-1 text-dense text-muted-foreground">
           Title
           <input value={title} onChange={(event) => onTitle(event.target.value)} placeholder={onCreateWithAgent ? "Left empty, the agent writes one under 80 characters" : `What this ${noun} does`} disabled={disabled}
-            className="h-8 rounded-md border border-border bg-transparent px-2.5 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring" />
+            className="h-8 rounded-md border border-border bg-transparent px-2.5 text-dense text-foreground outline-none placeholder:text-faint focus:border-ring" />
         </label>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+        <label className="flex flex-col gap-1 text-dense text-muted-foreground">
           <span className="flex items-center gap-2">Description{template && <span className="ml-auto truncate font-mono text-faint" title={template}>{template}</span>}</span>
           <textarea value={body} onChange={(event) => onBody(event.target.value)} rows={8} placeholder={onCreateWithAgent ? "Anything you type here is used as-is" : "Description (Markdown)"} disabled={disabled}
-            className="min-h-32 rounded-md border border-border bg-card px-2.5 py-2 font-mono text-xs leading-[18px] text-foreground outline-none placeholder:text-faint focus:border-ring" />
+            className="min-h-32 rounded-md border border-border bg-card px-2.5 py-2 font-mono text-dense leading-[1.4] text-foreground outline-none placeholder:text-faint focus:border-ring" />
         </label>
       </>}
       <div className="flex flex-col gap-1.5">
-        <h4 className="text-xs font-medium text-faint">Branch</h4>
-        <div className="flex items-center gap-2 text-xs text-muted-foreground" data-testid="pr-draft-ahead">
+        <h4 className="text-dense font-medium text-faint">Branch</h4>
+        <div className="flex items-center gap-2 text-support text-muted-foreground" data-testid="pr-draft-ahead">
           <GitCommitHorizontal className="size-3.5 shrink-0" aria-hidden />
           {ahead} {ahead === 1 ? "commit" : "commits"} ahead of {base}
           <span className="text-faint">· {pushed ? "pushed" : "not pushed"}</span>
         </div>
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <div className="flex items-center gap-2 text-support text-muted-foreground">
           <GitBranch className="size-3.5 shrink-0" aria-hidden />
           Base
           {changingBase ? (
             <select aria-label="Base branch" autoFocus value={base} onChange={(event) => { onBase(event.target.value); setChangingBase(false); }} onBlur={() => setChangingBase(false)}
-              className="h-6 min-w-0 rounded-md border border-border bg-transparent px-1 font-mono text-xs outline-none focus:border-ring">
+              className="h-6 min-w-0 rounded-md border border-border bg-transparent px-1 font-mono text-dense outline-none focus:border-ring">
               {bases.filter(Boolean).map((name) => <option key={name} value={name}>{name}</option>)}
             </select>
           ) : <span className="font-mono text-foreground">{base}</span>}
@@ -1314,15 +1314,15 @@ function PrDraft({ cwd, forge, head, base, bases, onBase, onOpenBases, ahead, pu
               <Sparkles />{draft ? `Create draft ${short} with agent` : `Create ${short} with agent`}
             </Button>
           )}
-          {!isGitlab(forge) && <label className="flex items-center gap-1.5 text-xs text-muted-foreground"><input type="checkbox" checked={draft} onChange={(event) => onDraft(event.target.checked)} /> Draft</label>}
+          {!isGitlab(forge) && <label className="flex items-center gap-1.5 text-dense text-muted-foreground"><input type="checkbox" checked={draft} onChange={(event) => onDraft(event.target.checked)} /> Draft</label>}
           {onCreateManually && (
-            <button type="button" className="ml-auto text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline" onClick={onCreateManually}>
+            <button type="button" className="ml-auto text-dense text-muted-foreground underline-offset-2 hover:text-foreground hover:underline" onClick={onCreateManually}>
               Create {short} manually
             </button>
           )}
         </div>
       )}
-      <p className="flex items-center gap-2 text-xs text-faint"><ListChecks className="size-3.5 shrink-0" aria-hidden />Checks show up here once the {short} is open.</p>
+      <p className="flex items-center gap-2 text-support text-faint"><ListChecks className="size-3.5 shrink-0" aria-hidden />Checks show up here once the {short} is open.</p>
     </form>
   );
 }

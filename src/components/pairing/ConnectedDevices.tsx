@@ -21,17 +21,17 @@ export function ConnectedDevices({ devices, busy, error, className }: { devices:
   return (
     <div className={cn("flex h-full flex-col gap-2 overflow-auto px-3 py-2.5", className)}>
       {devices.length === 0 ? (
-        <p className="text-xs text-muted-foreground">No devices connected</p>
+        <p className="text-support text-muted-foreground">No devices connected</p>
       ) : (
         <>
-          <p className="text-xs text-muted-foreground">Connected phones can see and drive sessions on {thisComputer}.</p>
+          <p className="text-support text-muted-foreground">Connected phones can see and drive sessions on {thisComputer}.</p>
           <ul className="flex flex-col">
             {devices.map((device, index) => {
               const name = privacy.enabled ? `Phone ${index + 1}` : device.label;
               return (
                 <li key={device.id} className="flex min-h-8 items-center gap-2">
                   <Smartphone className="size-3.5 shrink-0 text-success" aria-hidden />
-                  <span className="min-w-0 flex-1 truncate text-sm text-foreground" title={name}>{name}</span>
+                  <span className="min-w-0 flex-1 truncate text-body text-foreground" title={name}>{name}</span>
                   <Button variant="ghost" size="xs" className="shrink-0" aria-label={`Disconnect ${name}`} disabled={busy} onClick={() => void disconnectDevice(device.id)}>
                     Disconnect
                   </Button>
@@ -39,7 +39,7 @@ export function ConnectedDevices({ devices, busy, error, className }: { devices:
               );
             })}
           </ul>
-          {error && <p role="alert" className="text-xs text-destructive">{privacy.enabled ? "Could not disconnect the device." : error}</p>}
+          {error && <p role="alert" className="text-body text-destructive">{privacy.enabled ? "Could not disconnect the device." : error}</p>}
         </>
       )}
     </div>

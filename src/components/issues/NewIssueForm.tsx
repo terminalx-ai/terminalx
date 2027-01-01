@@ -362,7 +362,7 @@ export function NewIssueForm({
 
   const header = (
     <div className="flex shrink-0 flex-wrap items-center gap-2 px-5 pb-1 pt-4 mx-auto w-full max-w-3xl">
-      <h2 className="me-auto text-lg font-semibold tracking-tight">New issue</h2>
+      <h2 className="me-auto text-heading">New issue</h2>
       {providers.length > 1 && (
         <Segmented<IssueProvider>
           aria-label="Create on"
@@ -383,25 +383,25 @@ export function NewIssueForm({
     return (
       <div ref={box} className="flex min-h-0 flex-1 flex-col" data-testid="new-issue">
         {header}
-        <div className="px-5 py-4 text-sm text-muted-foreground">{unavailable}</div>
+        <div className="px-5 py-4 text-body text-muted-foreground">{unavailable}</div>
       </div>
     );
   }
 
-  const chip = "tx-control tx-pressable flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-[9px] px-2.5 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:opacity-45";
+  const chip = "tx-control tx-pressable flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-md px-2.5 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:opacity-45";
 
   return (
     <div ref={box} className="flex min-h-0 flex-1 flex-col" data-testid="new-issue">
       {header}
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-5 pb-5 pt-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-muted-foreground">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 text-support text-muted-foreground">
             {provider === "github" ? (
               <span className="min-w-0 truncate">
                 In <span className="font-mono text-foreground">{repo ?? "this project's repository"}</span>
               </span>
             ) : provider === "jira" && teams.length === 0 ? (
-              <label className="flex h-6 items-center gap-1.5 rounded-md bg-well px-2 text-xs text-faint">
+              <label className="flex h-6 items-center gap-1.5 rounded-md bg-well px-2 text-body text-faint">
                 Project
                 <input
                   aria-label="Jira project key"
@@ -412,7 +412,7 @@ export function NewIssueForm({
                   }}
                   placeholder="ENG"
                   spellCheck={false}
-                  className="w-20 bg-transparent font-mono text-xs text-foreground outline-none placeholder:text-faint"
+                  className="w-20 bg-transparent font-mono text-code text-foreground outline-none placeholder:text-faint"
                 />
               </label>
             ) : (
@@ -445,7 +445,7 @@ export function NewIssueForm({
                         update((now) => ({ ...now, teamId: each.id, stateId: null, labels: [], assignees: [] }))
                       }
                     >
-                      <span className="font-mono text-xs text-faint">{each.key}</span>
+                      <span className="font-mono text-code text-faint">{each.key}</span>
                       <span className="truncate">{each.name}</span>
                     </DropdownMenuItem>
                   ))}
@@ -466,7 +466,7 @@ export function NewIssueForm({
                   {templates.map((each) => (
                     <DropdownMenuItem key={each.file} onSelect={() => chooseTemplate(each)} className="flex-col items-start gap-0">
                       <span>{each.name}</span>
-                      {each.about && <span className="text-xs text-faint">{each.about}</span>}
+                      {each.about && <span className="text-support text-faint">{each.about}</span>}
                     </DropdownMenuItem>
                   ))}
                   {template && (
@@ -481,7 +481,7 @@ export function NewIssueForm({
           </div>
 
           {replacing && (
-            <div role="alert" className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-md bg-warning/10 px-3 py-2 text-xs">
+            <div role="alert" className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-md bg-warning/10 px-3 py-2 text-body">
               <span className="min-w-0 flex-1 basis-48 text-warning">Replace your description with the “{replacing.name}” template?</span>
               <div className="flex shrink-0 gap-1.5">
                 <Button variant="ghost" size="xs" onClick={() => setReplacing(null)}>
@@ -517,7 +517,7 @@ export function NewIssueForm({
                 if (e.metaKey || e.ctrlKey) submit();
               }
             }}
-            className="tx-field w-full min-w-0 rounded-[10px] px-3 py-2 text-sm font-medium outline-none placeholder:font-normal placeholder:text-faint read-only:opacity-60"
+            className="tx-field w-full min-w-0 rounded-lg px-3 py-2 text-body font-medium outline-none placeholder:font-normal placeholder:text-faint read-only:opacity-60"
           />
 
           <MarkdownEditor
@@ -548,9 +548,9 @@ export function NewIssueForm({
                   className="z-(--z-menu) flex max-h-[min(var(--radix-popover-content-available-height),24rem,calc(100dvh-24px))] w-64 max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-surface hairline animate-fade-in"
                 >
                   {optionsError ? (
-                    <div role="alert" className="px-3 py-2 text-xs text-destructive">{optionsError}</div>
+                    <div role="alert" className="px-3 py-2 text-body text-destructive">{optionsError}</div>
                   ) : !options ? (
-                    <div className="flex items-center gap-1.5 px-3 py-2 text-xs text-faint">
+                    <div className="flex items-center gap-1.5 px-3 py-2 text-support text-faint">
                       {scope ? (
                         <>
                           <ProcessingMark tone="current" decorative className="size-3.5" /> Loading people…
@@ -601,7 +601,7 @@ export function NewIssueForm({
                 <button type="button" className={chip} aria-label={shownLabels.length ? `Labels: ${shownLabels.map((id) => known(id)?.name ?? id).join(", ")}` : "Add labels"}>
                   {shownLabels.length ? (
                     shownLabels.map((id) => (
-                      <span key={id} className="flex min-w-0 items-center gap-1 rounded-[6px] bg-veil-raised px-1.5 py-px">
+                      <span key={id} className="flex min-w-0 items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-px">
                         <LabelDot color={known(id)?.color} />
                         <span className="truncate">{known(id)?.name ?? id}</span>
                       </span>
@@ -624,7 +624,7 @@ export function NewIssueForm({
                   {scope ? (
                     <LabelChooser labels={options?.labels ?? null} error={optionsError} chosen={draft.labels} onChange={(labels) => update((now) => ({ ...now, labels }))} allowCustom={provider === "jira"} />
                   ) : (
-                    <div className="px-3 pb-2 text-xs text-faint">Choose a {scopeNoun} first.</div>
+                    <div className="px-3 pb-2 text-support text-faint">Choose a {scopeNoun} first.</div>
                   )}
                 </Popover.Content>
               </Popover.Portal>
@@ -641,7 +641,7 @@ export function NewIssueForm({
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="max-w-[18rem]">
                     {!options ? (
-                      <p className="flex items-center gap-1.5 px-2 py-1 text-xs text-faint">
+                      <p className="flex items-center gap-1.5 px-2 py-1 text-support text-faint">
                         {optionsError ?? (
                           <>
                             <ProcessingMark tone="current" decorative className="size-3" /> Loading states…
@@ -689,13 +689,13 @@ export function NewIssueForm({
           </div>
 
           {error && (
-            <div role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            <div role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-body text-destructive">
               {error}
             </div>
           )}
 
           <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1.5">
-            <span className="mr-auto min-w-0 text-xs text-faint">{bindingText("mod+enter")} to create. Closing keeps the draft.</span>
+            <span className="mr-auto min-w-0 text-support text-faint">{bindingText("mod+enter")} to create. Closing keeps the draft.</span>
             {draftHasContent(draft) && (
               <Button
                 variant="ghost"

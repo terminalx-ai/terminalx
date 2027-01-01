@@ -28,7 +28,7 @@ function WorkerRow({ worker, now, fade }: { worker: IssueWorker; now: number; fa
           {where && <span className="text-muted-foreground"> · {where}</span>}
         </div>
         <div className="truncate text-muted-foreground">{worker.title}</div>
-        {worker.branch && <div className="truncate font-mono text-xs text-faint">{worker.branch}</div>}
+        {worker.branch && <div className="truncate font-mono text-code text-faint">{worker.branch}</div>}
         <div className="text-faint">
           {worker.phase === "faded" ? `Was working on this, ${ago(worker.lastActive, now)}` : `${stateText(worker.state)} · last active ${ago(worker.lastActive, now)}`}
           {worker.link && ` · ${linkText(worker.link).toLowerCase()}`}
@@ -40,7 +40,7 @@ function WorkerRow({ worker, now, fade }: { worker: IssueWorker; now: number; fa
 
 export function IssueWorkList({ workers, now = Date.now(), fade = true, className }: { workers: IssueWorker[]; now?: number; fade?: boolean; className?: string }) {
   return (
-    <ul className={cn("flex flex-col gap-2 text-xs", className)}>
+    <ul className={cn("flex flex-col gap-2 text-body", className)}>
       {workers.map((worker) => (
         <WorkerRow key={worker.key} worker={worker} now={now} fade={fade} />
       ))}
@@ -67,7 +67,7 @@ export function IssueWorkChip({ workers, now = Date.now(), className }: { worker
         >
           <PlaceIcon worker={first} />
           <span className="truncate">{workerLabel(first, now)}</span>
-          {workers.length > 1 && <span className="shrink-0 rounded-sm bg-veil-strong px-1 text-xs text-muted-foreground">+{workers.length - 1}</span>}
+          {workers.length > 1 && <span className="shrink-0 rounded-sm bg-veil-strong px-1 text-support text-muted-foreground">+{workers.length - 1}</span>}
         </span>
       </TooltipTrigger>
       {/* The card is a flex row, so the list has to be allowed to shrink
@@ -99,11 +99,11 @@ export function IssueWorkPanel({ workers, now = Date.now(), note }: { workers: I
     <section aria-label="Who is working on this" data-tone={taken ? "attention" : undefined} className="tx-notice flex flex-col gap-2 rounded-xl px-3.5 py-3" data-testid="issue-work-panel">
       {workers.length > 0 && (
         <>
-          <h3 className={cn("text-sm font-medium", taken ? "text-warning" : "text-foreground")}>{whoText(workers)}</h3>
+          <h3 className={cn("text-body font-medium", taken ? "text-warning" : "text-foreground")}>{whoText(workers)}</h3>
           <IssueWorkList workers={workers} now={now} />
         </>
       )}
-      {note && <p className="text-xs text-muted-foreground">{note}</p>}
+      {note && <p className="text-support text-muted-foreground">{note}</p>}
     </section>
   );
 }
@@ -139,8 +139,8 @@ export function TakenIssueDialog({
     <Dialog open onOpenChange={(open) => !open && onCancel()}>
       <DialogContent width="max-w-[28rem]" onEscapeKeyDown={(e) => e.stopPropagation()}>
         <DialogHeader>
-          <DialogTitle className="text-base font-semibold">Someone is working on this issue</DialogTitle>
-          <DialogDescription className="text-sm text-muted-foreground" data-testid="taken-issue-warning">
+          <DialogTitle className="text-heading font-semibold">Someone is working on this issue</DialogTitle>
+          <DialogDescription className="text-body text-muted-foreground" data-testid="taken-issue-warning">
             {elsewhere ?? (first && warningText(first, now))}
             {!elsewhere && workers.length > 1 && ` ${workers.length - 1} other session${workers.length === 2 ? " works" : "s work"} on it too.`}
           </DialogDescription>
@@ -169,5 +169,5 @@ export function TakenIssueDialog({
 export function SessionIssueWork({ session, sessions, className }: { session: SessionEntry; sessions: SessionEntry[]; className?: string }) {
   const { workers, now } = useOthersOnIssue(session, sessions);
   if (!workers.length) return null;
-  return <IssueWorkChip workers={workers} now={now} className={cn("tx-quiet h-6 items-center rounded-md px-1.5 text-2xs", className)} />;
+  return <IssueWorkChip workers={workers} now={now} className={cn("tx-quiet h-6 items-center rounded-md px-1.5 text-support", className)} />;
 }

@@ -178,7 +178,7 @@ describe("TransferProjectDialog", () => {
     const list = within(dialog).getByTestId("transfer-target-list");
     expect(within(list).getByTestId("transfer-target-local").textContent).toContain("This Mac");
     expect(within(list).getByTestId("transfer-target-machine:m-ssh").textContent).toContain("SSH tunnel");
-    expect(within(list).getByTestId("transfer-target-machine:m-ssh").textContent).toContain("has this repository");
+    expect(within(list).getByTestId("transfer-target-machine:m-ssh").textContent).toContain("has a project with this name");
     expect(within(list).getByTestId("transfer-target-cloud:org-1:ws-1").textContent).toContain("bott.dev · sandbox");
 
     const unavailable = within(list).getByTestId("transfer-target-machine:m-old") as HTMLButtonElement;

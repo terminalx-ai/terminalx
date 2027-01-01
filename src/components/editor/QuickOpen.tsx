@@ -231,7 +231,7 @@ export function QuickOpen({ sessionId, root, source, branch, initialOpen = false
         showClose={false}
         width="max-w-[38.5rem]"
         overlayClassName="bg-black/55 backdrop-blur-[2px]"
-        className="bottom-auto top-12 gap-0 overflow-hidden rounded-[16px] border border-card-edge bg-popover/95 p-0 shadow-elevated backdrop-blur-xl"
+        className="bottom-auto top-12 gap-0 overflow-hidden rounded-xl border border-card-edge bg-popover/95 p-0 shadow-elevated backdrop-blur-xl"
         data-testid="quick-open-dialog"
         onOpenAutoFocus={(e) => e.preventDefault()}
       >
@@ -265,7 +265,7 @@ export function QuickOpen({ sessionId, root, source, branch, initialOpen = false
             }}
             placeholder="Search files…"
             spellCheck={false}
-            className="h-full min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-faint"
+            className="h-full min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-faint"
           />
           <Kbd className="shrink-0 text-muted-foreground">{keycaps("escape")[0]}</Kbd>
         </div>
@@ -284,7 +284,7 @@ export function QuickOpen({ sessionId, root, source, branch, initialOpen = false
           <ul ref={listRef} id={listId} className="max-h-[min(26rem,calc(100dvh-10rem))] overflow-auto p-1.5 scrollbar-thin" role="listbox" aria-label="Files">
             {rows.map((row) =>
               row.kind === "heading" ? (
-                <li key={`h:${row.label}`} role="presentation" className="px-2.5 pb-1 pt-2 text-xs font-medium text-faint">
+                <li key={`h:${row.label}`} role="presentation" className="px-2.5 pb-1 pt-2 text-body font-medium text-faint">
                   {row.label}
                 </li>
               ) : (
@@ -300,11 +300,11 @@ export function QuickOpen({ sessionId, root, source, branch, initialOpen = false
               ),
             )}
             {!rows.length && current && (
-              <li className="px-3 py-6 text-center text-xs text-faint">{reader.findFiles ? "No files in this worktree." : "Finding files by name is not available in this workspace."}</li>
+              <li className="px-3 py-6 text-center text-support text-faint">{reader.findFiles ? "No files in this worktree." : "Finding files by name is not available in this workspace."}</li>
             )}
           </ul>
         )}
-        <div className="flex h-9 items-center gap-4 border-t border-hairline bg-surface-subtle/60 px-4 text-xs text-faint">
+        <div className="flex h-9 items-center gap-4 border-t border-hairline bg-surface-subtle/60 px-4 text-support text-faint">
           {noMatch ? (
             <span className="flex items-center gap-1.5">
               <Kbd>{keycaps("backspace")[0]}</Kbd>edit the query
@@ -351,21 +351,21 @@ function FileRow({ id, hit, change, selected, onHover, onOpen }: { id: string; h
         )}
       >
         <FileTypeIcon name={hit.name} isDir={false} size={15} className="shrink-0" />
-        <span className="truncate text-sm font-medium text-foreground">{hit.name}</span>
-        <span className="min-w-0 truncate font-mono text-xs text-faint">{dir}</span>
+        <span className="truncate text-body font-medium text-foreground">{hit.name}</span>
+        <span className="min-w-0 truncate font-mono text-code text-faint">{dir}</span>
         <span className="ml-auto flex shrink-0 items-center gap-2">
           {change && (change.additions > 0 || change.deletions > 0) && (
-            <span className="font-mono text-xs tabular-nums" aria-label={`${change.additions} added, ${change.deletions} removed`}>
+            <span className="font-mono text-code tabular-nums" aria-label={`${change.additions} added, ${change.deletions} removed`}>
               {change.additions > 0 && <span className="text-add">+{change.additions}</span>}
               {change.additions > 0 && change.deletions > 0 && " "}
               {change.deletions > 0 && <span className="text-destructive">−{change.deletions}</span>}
             </span>
           )}
-          <span className={cn("w-3 text-center font-mono text-xs", mark?.tone)} title={mark?.word} aria-label={mark?.word}>
+          <span className={cn("w-3 text-center font-mono text-code", mark?.tone)} title={mark?.word} aria-label={mark?.word}>
             {mark?.letter}
           </span>
           {selected && (
-            <span className="ml-1 flex items-center gap-1 text-xs text-faint">
+            <span className="ml-1 flex items-center gap-1 text-support text-faint">
               <Kbd>{keycaps("enter")[0]}</Kbd>
               <span>open</span>
               {change && (
@@ -407,8 +407,8 @@ function NoMatch({
     <div className="p-2">
       <div className="py-9 text-center" role="status">
         <FileX2 aria-hidden className="mx-auto size-5 text-faint" />
-        <div className="mt-3 text-sm font-medium text-foreground">No files match “{query}”</div>
-        <div className="mt-1 px-6 text-xs text-muted-foreground">
+        <div className="mt-3 text-body font-medium text-foreground">No files match “{query}”</div>
+        <div className="mt-1 px-6 text-support text-muted-foreground">
           File names and paths {where} were searched. {includeIgnored ? "Gitignored files were searched too." : "Gitignored files are skipped."}
           {searched?.truncated && ` Only the first ${fileWord(searched.files)} were searched; the rest of this worktree was not.`}
         </div>

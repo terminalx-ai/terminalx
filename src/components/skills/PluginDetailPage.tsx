@@ -55,10 +55,10 @@ function PluginCommandModal({ item, detail, cmd, onClose }: { item: CatalogItem;
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent layout="pinned" width="max-w-[44rem]" data-testid="plugin-command-modal" className="flex max-h-[82vh] flex-col overflow-hidden p-0">
         <header className="shrink-0 px-6 pt-5 pb-4 pe-14">
-          <DialogTitle className="font-mono text-base font-semibold">{cmd.command}</DialogTitle>
-          <DialogDescription className="mt-1 text-sm text-muted-foreground">{doc.description ?? cmd.description}</DialogDescription>
+          <DialogTitle className="font-mono text-heading font-semibold">{cmd.command}</DialogTitle>
+          <DialogDescription className="mt-1 text-body text-muted-foreground">{doc.description ?? cmd.description}</DialogDescription>
         </header>
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 text-sm scrollbar-thin"><PluginDocContent text={doc.markdown} /></div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 text-body scrollbar-thin"><PluginDocContent text={doc.markdown} /></div>
       </DialogContent>
     </Dialog>
   );
@@ -170,7 +170,7 @@ export function PluginDetailPage({
                     {detail.apiKeys.map((spec) => (
                       <PluginApiKeyCard key={spec.providerId} spec={spec} saved={apiKeyAccounts.find((entry) => entry.providerId === spec.providerId)} busy={apiKeyBusyProvider === spec.providerId} onSave={onSaveApiKey} onRemove={onRemoveApiKey} />
                     ))}
-                    {apiKeyError && <p role="alert" className="pt-3 text-xs text-destructive">{apiKeyError}</p>}
+                    {apiKeyError && <p role="alert" className="pt-3 text-body text-destructive">{apiKeyError}</p>}
                   </div>
                 )}
               </div>
@@ -206,7 +206,7 @@ export function PluginDetailPage({
                 {live && (
                   <FoldBody open={open} lazy>
                     <ul className="flex flex-col gap-2 pb-1">
-                      {server.tools.map((tool) => <li key={tool.name} className="text-xs"><span className="font-mono text-foreground">{tool.name}</span><p className="text-muted-foreground">{tool.description}</p></li>)}
+                      {server.tools.map((tool) => <li key={tool.name} className="text-body"><span className="font-mono text-foreground">{tool.name}</span><p className="text-muted-foreground">{tool.description}</p></li>)}
                     </ul>
                   </FoldBody>
                 )}
@@ -262,7 +262,7 @@ function ContextUse({ detail }: { detail: ResolvedPluginDetail }) {
   ].filter((part) => part.tokens > 0).sort((a, b) => b.tokens - a.tokens);
   return (
     <Section fold title="Room it takes in the context" note={`${detail.totalTokens.toLocaleString()} tokens, ${((detail.totalTokens / CONTEXT_TOKEN_BUDGET) * 100).toFixed(1)}% of the ${CONTEXT_TOKEN_BUDGET.toLocaleString()} for plugins`} data-testid="plugin-context">
-      <ul className="flex flex-col gap-1 text-xs">
+      <ul className="flex flex-col gap-1 text-body">
         {parts.map((part) => <li key={part.key} className="flex items-baseline justify-between gap-4"><span className="min-w-0 truncate font-mono text-foreground">{part.name}</span><span className="shrink-0 tabular-nums text-muted-foreground">{part.tokens.toLocaleString()} tokens</span></li>)}
       </ul>
     </Section>
@@ -275,12 +275,12 @@ const plain = (text: string) => text.replace(/\*\*|`/g, "");
 /** The plugin's own text, without what the page says already: its skills when they are listed, its prompts when they are offered. */
 function PluginAbout({ doc, known, hasPrompts, onOpenCommand }: { doc: PluginOverviewDoc; known: boolean; hasPrompts: boolean; onOpenCommand: (name: string, description: string) => void }) {
   const table = known ? [] : [...(doc.commandRefTable ?? []).map((row) => ({ name: row.command, description: row.description })), ...(doc.skillsTable ?? []).map((row) => ({ name: row.skill, description: row.description }))];
-  const part = (title: string, body: ReactNode) => <section key={title}><h3 className="mb-1.5 text-sm font-medium text-foreground">{title}</h3>{body}</section>;
+  const part = (title: string, body: ReactNode) => <section key={title}><h3 className="mb-1.5 text-body font-medium text-foreground">{title}</h3>{body}</section>;
   const markdown = (text: string) => <Markdown text={text} webLinksOnly remoteImages={false} />;
   return (
-    <div className="flex flex-col gap-6 text-sm leading-relaxed text-foreground">
+    <div className="flex flex-col gap-6 text-body leading-relaxed text-foreground">
       <section>
-        <h3 className="mb-1.5 text-sm font-medium text-foreground">{doc.heading}</h3>
+        <h3 className="mb-1.5 text-body font-medium text-foreground">{doc.heading}</h3>
         {markdown(doc.lead)}
       </section>
       {doc.sections?.map((section) => part(section.heading, section.variant && section.variant !== "default"

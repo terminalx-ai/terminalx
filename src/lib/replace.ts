@@ -103,8 +103,8 @@ export function splitTargets(targets: ReplaceTarget[], isLive: (path: string) =>
 
 /**
  * Rewrite one file's open buffers. A buffer that was clean is saved so the
- * disk keeps up, as it would after ⌘S; a dirty one keeps its edits and stays
- * unsaved for the reader to decide about. Line numbers are the buffer's own,
+ * disk keeps up, as it would after ⌘S; a dirty one, or one whose save is
+ * refused, stays unsaved for the reader to decide about. Line numbers are the buffer's own,
  * which can drift from the listing's when a dirty buffer has gained or lost
  * lines. The count is per file, not per buffer, when the same file is open
  * in several sessions.
@@ -118,8 +118,7 @@ export async function replaceInOpenBuffers(abs: string, spec: ReplaceSpec, lines
     if (!r.count) continue;
     ed.view.dispatch({ changes: r.changes, userEvent: "input.replace.all" });
     count = Math.max(count, r.count);
-    if (wasDirty) unsaved = true;
-    else await ed.save();
+    if (wasDirty || !(await ed.save())) unsaved = true;
   }
   return { count, unsaved };
 }

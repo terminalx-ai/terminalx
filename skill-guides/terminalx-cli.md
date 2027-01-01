@@ -1476,8 +1476,9 @@ terminalx worktrees delete <worktree> --dry-run --json
 terminalx worktrees delete <worktree> --yes --sessions <ids from the dry run> --json
 ```
 
-A worktree that is not clean and merged also needs `--force`. Pass it only when losing the
-work the preview lists is intended. The response lists each deleted session under
+A worktree that is not clean and merged also needs `--force`, and so does one with files Git
+ignores that nothing else has, such as a changed `.env.local`. Pass it only when losing what
+the preview lists is intended. The response lists each deleted session under
 `removedSessions` with its `id`, `title`, `project` and `belongsTo`.
 
 ### Review comments
@@ -2405,7 +2406,14 @@ terminalx automations enable|disable|run|delete AUTOMATION [--json]
 `automations create` accepts either `--from FILE` (`-` for stdin) or flags (or both, with
 flags overriding JSON fields). For `eventTrigger` or `issueTrigger` automations, `schedule`
 is defaulted automatically and source seen state is reset so the live scheduler initializes
-its `"Start from now"` baseline on the next poll. The built-in MCP server also exposes
+its `"Start from now"` baseline on the next poll.
+
+`--cron` takes five fields. Its days of the week count from 1 (Sunday) to 7 (Saturday), not from
+Monday, and 0 is refused: `1-5` is Sunday to Thursday. Write names instead, for example
+`--cron "0 9 * * MON-FRI"`. `create` and `update` answer with the `days` such a schedule runs on:
+check them against what was asked for.
+
+The built-in MCP server also exposes
 `automations_list` and `automations_create` (and external full-parity MCP adds
 `automations_manage`).
 

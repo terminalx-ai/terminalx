@@ -441,19 +441,19 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
       <DialogContent width="max-w-[34rem]" className="p-6" showClose={canClose} onEscapeKeyDown={(e) => e.stopPropagation()}>
         {/* Destination, agent and context stay in view; Autopilot is folded away. */}
         <DialogHeader className="pe-8">
-          <DialogTitle className="text-base font-semibold">{hasPrompt ? (retry ? "Retry in a new tab" : "Second opinion") : into ? `Link to ${into.project.name}` : "Continue in a new session"}</DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">
+          <DialogTitle className="text-heading font-semibold">{hasPrompt ? (retry ? "Retry in a new tab" : "Second opinion") : into ? `Link to ${into.project.name}` : "Continue in a new session"}</DialogTitle>
+          <DialogDescription className="text-support text-muted-foreground">
             {hasPrompt && retry ? `Sends the failed turn's prompt to ${agentName} again, in a new tab in this workspace.` : hasPrompt ? `Share the selected turn's prompt, answer and recorded file diffs with ${agentName} for review in a new tab in this workspace.` : into
               ? `Goes on in a new session in ${into.project.name}. This chat is archived once that has started.`
               : "The agent there picks up where this one is. This session stays as it is."}
           </DialogDescription>
         </DialogHeader>
-        {hasPrompt && !loading && settings && <p role="status" className="mt-4 text-xs text-muted-foreground" data-testid="review-settings">
+        {hasPrompt && !loading && settings && <p role="status" className="mt-4 text-support text-muted-foreground" data-testid="review-settings">
           {agentName} · {selection.model?.label ?? (settings.model || "Agent default")}{retry ? "" : " · Plan (read-only)"}
         </p>}
-        {runsOnShown && <label className="mt-4 flex flex-col gap-2 text-xs font-medium">
+        {runsOnShown && <label className="mt-4 flex flex-col gap-2 text-body font-medium">
           Runs on
-          <select aria-label="Runs on" data-testid="handoff-runs-on" className="tx-field h-8 rounded-[10px] bg-background px-2.5 text-xs" disabled={locked} value={runsOn ?? ""} onChange={(event) => setRunsOn(event.target.value || null)}>
+          <select aria-label="Runs on" data-testid="handoff-runs-on" className="tx-field h-8 rounded-lg bg-background px-2.5 text-body" disabled={locked} value={runsOn ?? ""} onChange={(event) => setRunsOn(event.target.value || null)}>
             <option value="">{ThisComputer}</option>
             {connections.machines.map((machine) => {
               const { state } = machineConnection(connections, machine.machineId);
@@ -462,27 +462,27 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
             })}
           </select>
         </label>}
-        {onMachine && <p className="mt-4 text-xs text-muted-foreground" data-testid="handoff-on-machine">
+        {onMachine && <p className="mt-4 text-support text-muted-foreground" data-testid="handoff-on-machine">
           Opens the new-session form on {onMachine.machine?.name ?? "the machine"} with this handoff as its prompt, carrying the recent conversation. Choose the project, branch and agent there; nothing starts until you press Create.
         </p>}
-        {!onMachine && !into && !hasPrompt && <label className="mt-4 flex flex-col gap-2 text-xs font-medium">
+        {!onMachine && !into && !hasPrompt && <label className="mt-4 flex flex-col gap-2 text-body font-medium">
           Project
-          <select aria-label="Project" className="tx-field h-8 rounded-[10px] bg-background px-2.5 text-xs" disabled={locked} value={inferProject && !discoveryReady ? "__resolving__" : selectedProject ?? ""} onChange={(event) => { setProjectChoice(event.target.value || null); setWorkspaceRevision((n) => n + 1); setWorktree(false); }}>
+          <select aria-label="Project" className="tx-field h-8 rounded-lg bg-background px-2.5 text-body" disabled={locked} value={inferProject && !discoveryReady ? "__resolving__" : selectedProject ?? ""} onChange={(event) => { setProjectChoice(event.target.value || null); setWorkspaceRevision((n) => n + 1); setWorktree(false); }}>
             {inferProject && !discoveryReady && <option disabled value="__resolving__">Choose a project or wait for workspace discovery</option>}
             <option value="">No project (quick chat)</option>
             {selectedProject && !projects.some((project) => project.path === selectedProject) && <option value={selectedProject}>{selectedProject}</option>}
             {projects.map((project) => <option key={project.path} value={project.path}>{project.name}</option>)}
           </select>
         </label>}
-        {!onMachine && !hasPrompt && project && !sameSession && matchingWorkspace && <p className="mt-4 text-xs text-muted-foreground">In the existing workspace: {context?.cwd}</p>}
+        {!onMachine && !hasPrompt && project && !sameSession && matchingWorkspace && <p className="mt-4 text-support text-muted-foreground">In the existing workspace: {context?.cwd}</p>}
         {!onMachine && !hasPrompt && discoveryReady && project && !sameSession && !matchingWorkspace && !canForkWorktreeHere && (isGit ? (
-          <label className="mt-4 flex items-center gap-2 text-xs text-muted-foreground">
+          <label className="mt-4 flex items-center gap-2 text-body text-muted-foreground">
             <Switch size="sm" checked={worktree} onCheckedChange={setWorktree} disabled={locked} aria-label="Start on a new branch in a worktree" />
             <span className="flex items-center gap-1"><GitBranch className="size-3.5" />{worktree ? "On a new branch (worktree)" : "In its main checkout, shared with its other conversations"}</span>
           </label>
-        ) : <p className="mt-4 text-xs text-muted-foreground">In the folder · no Git</p>)}
+        ) : <p className="mt-4 text-support text-muted-foreground">In the folder · no Git</p>)}
         {reservation && (
-          <div role="status" data-testid="continuation-checkout-reserved" className="mt-4 rounded-lg px-3 py-2.5 text-xs text-foreground bg-warning/8">
+          <div role="status" data-testid="continuation-checkout-reserved" className="mt-4 rounded-lg px-3 py-2.5 text-body text-foreground bg-warning/8">
             <p className="font-medium">
               {reservation.kind === "conflict" ? "This checkout is reserved for conflict resolution." : "TerminalX is running checks on this checkout."}
             </p>
@@ -500,7 +500,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
                   : "Wait for checks to finish before starting another turn in this checkout."}
             </p>
             {canForkWorktreeHere && (
-              <label className="mt-2.5 flex items-center gap-2 text-xs text-foreground">
+              <label className="mt-2.5 flex items-center gap-2 text-body text-foreground">
                 <Switch
                   size="sm"
                   checked={forkWorktreeHere}
@@ -515,32 +515,32 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
         )}
         {/* While it reads the context, the same rows with placeholders where the pills will be: the dialog opens at
             its final height and nothing moves when they arrive. */}
-        {loading && hasPrompt ? <p role="status" className="mt-5 flex items-center gap-2 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" />{retry ? "Preparing the retry…" : "Preparing the review…"}</p> : loading ? <div className="mt-5 flex flex-col gap-2" data-testid="continuation-loading">
-          <span className="flex items-center gap-2 text-xs font-medium text-foreground">Agent<span role="status" className="flex items-center gap-1.5 font-normal text-faint"><ProcessingMark tone="current" decorative className="size-3" />Preparing context…</span></span>
+        {loading && hasPrompt ? <p role="status" className="mt-5 flex items-center gap-2 text-support text-faint"><ProcessingMark tone="current" decorative className="size-3" />{retry ? "Preparing the retry…" : "Preparing the review…"}</p> : loading ? <div className="mt-5 flex flex-col gap-2" data-testid="continuation-loading">
+          <span className="flex items-center gap-2 text-body font-medium text-foreground">Agent<span role="status" className="flex items-center gap-1.5 font-normal text-faint"><ProcessingMark tone="current" decorative className="size-3" />Preparing context…</span></span>
           <div className="flex gap-1.5" aria-hidden>
             {/* In proportion to the pills they stand for (agent, model, effort, permissions), not fixed widths. */}
             {[8, 6, 4, 10].map((grow) => <span key={grow} className="h-8 basis-0 animate-pulse-soft rounded-md bg-secondary" style={{ flexGrow: grow }} />)}
           </div>
-          <span className="mt-4 mb-2 text-xs font-medium text-foreground">Context</span>
+          <span className="mt-4 mb-2 text-body font-medium text-foreground">Context</span>
           <div className="h-8 animate-pulse-soft rounded-md bg-veil-raised" aria-hidden />
-          <p className="text-xs text-faint" aria-hidden>&nbsp;</p>
+          <p className="text-support text-faint" aria-hidden>&nbsp;</p>
           <span className="mt-3 h-0" aria-hidden />
         </div> : !hasPrompt && !onMachine && <>
           {/* Two rows of the same make: a label, then controls across the full width at one height, so the
               pills and the context switch line up edge to edge. */}
           <div role="group" aria-label="New session settings" className="mt-5 flex flex-col gap-2">
-            <span className="text-xs font-medium text-foreground">Agent</span>
+            <span className="text-body font-medium text-foreground">Agent</span>
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               <SessionAgentControls selection={selection} disabled={locked} fill />
             </div>
           </div>
           <fieldset disabled={locked} className="mt-4 flex flex-col gap-2">
-            <legend className="mb-2 text-xs font-medium text-foreground">Context</legend>
-            <div className="grid h-8 grid-cols-2 gap-0.5 rounded-[10px] bg-(--control) p-0.5 text-xs">
+            <legend className="mb-2 text-body font-medium text-foreground">Context</legend>
+            <div className="grid h-8 grid-cols-2 gap-0.5 rounded-lg bg-(--control) p-0.5 text-body">
               <Choice name="continuation-mode" checked={mode === "focused"} onChange={() => setMode("focused")} label="Recent context" />
               <Choice name="continuation-mode" checked={mode === "full"} disabled={!fullAvailable(context)} onChange={() => setMode("full")} label="Full transcript" />
             </div>
-            <p id="full-context-help" className="text-xs text-faint">
+            <p id="full-context-help" className="text-support text-faint">
               {mode === "focused"
                 ? "Recent status and the workspace; older history is read only when needed."
                 : "Hands over the whole conversation, every message: uses more context."}
@@ -557,13 +557,13 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
             </Fold>
           )}
         </>}
-        {starting && delivering && <p role="status" className="mt-4 text-sm text-muted-foreground">{progress ? delivery : `Waiting for ${agentName} to start…`} You can open it to follow progress; do not send the handoff again.</p>}
-        {inInput && <p role="status" className="mt-4 text-sm">{inInput.pressed
+        {starting && delivering && <p role="status" className="mt-4 text-body text-muted-foreground">{progress ? delivery : `Waiting for ${agentName} to start…`} You can open it to follow progress; do not send the handoff again.</p>}
+        {inInput && <p role="status" className="mt-4 text-body">{inInput.pressed
           ? `Pressed Enter. Waiting for ${agentName} to take the handoff… If nothing happens, open the new session and check its terminal.`
           : `The handoff is in ${agentName}'s input but has not been sent yet. Press Enter to send it.`}</p>}
-        {!discoveryReady && !(workspaceState?.key === workspaceKey && workspaceState.error) && <p role="status" className="mt-4 text-xs text-muted-foreground">Checking project workspaces…</p>}
-        {needsDiscovery && workspaceState?.key === workspaceKey && workspaceState.error && <p role="alert" className="mt-4 text-sm text-destructive">{workspaceState.error} <Button variant="secondary" onClick={() => setWorkspaceRevision((n) => n + 1)}>Retry</Button></p>}
-        {error && <p role="alert" className="mt-4 text-sm text-destructive">{error}</p>}
+        {!discoveryReady && !(workspaceState?.key === workspaceKey && workspaceState.error) && <p role="status" className="mt-4 text-support text-muted-foreground">Checking project workspaces…</p>}
+        {needsDiscovery && workspaceState?.key === workspaceKey && workspaceState.error && <p role="alert" className="mt-4 text-body text-destructive">{workspaceState.error} <Button variant="secondary" onClick={() => setWorkspaceRevision((n) => n + 1)}>Retry</Button></p>}
+        {error && <p role="alert" className="mt-4 text-body text-destructive">{error}</p>}
         <DialogFooter className="mt-6">
           <Button variant="ghost" disabled={!canClose} onClick={close}>{destination ? "Open the new session" : "Cancel"}</Button>
           {!loading && (!context || !settings) && <Button variant="secondary" onClick={() => setAttempt((n) => n + 1)}>Retry</Button>}
@@ -579,7 +579,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
 /** One side of a two-way choice drawn as a segmented control; a real radio underneath. */
 function Choice({ name, checked, disabled, onChange, label }: { name: string; checked: boolean; disabled?: boolean; onChange: () => void; label: string }) {
   return (
-    <label className={cn("flex cursor-pointer items-center justify-center rounded-[8px] text-muted-foreground transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/40", checked && "bg-(--surface-thumb) font-medium text-foreground shadow-button", disabled && "cursor-not-allowed opacity-50")}>
+    <label className={cn("flex cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/40", checked && "bg-(--surface-thumb) font-medium text-foreground shadow-button", disabled && "cursor-not-allowed opacity-50")}>
       <input type="radio" name={name} checked={checked} disabled={disabled} onChange={onChange} aria-describedby="full-context-help" className="sr-only" />
       {label}
     </label>

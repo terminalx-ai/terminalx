@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useMemo, useState } from "react";
 import {
   KeyboardAvoidingView,
@@ -495,15 +496,15 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   payloadTitle: { fontSize: 15, fontWeight: "600", lineHeight: 20 },
-  payloadSub: { fontSize: 13, lineHeight: 18, marginTop: 2 },
+  payloadSub: { ...typography.body, marginTop: 2 },
   chipRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   chip: { flexDirection: "row",
     alignItems: "center",
     gap: 5,
     maxWidth: "100%" },
-  chipText: { fontSize: 12, fontWeight: "500", flexShrink: 1 },
+  chipText: { ...typography.support, fontWeight: "500", flexShrink: 1 },
   droppedPill: {  },
-  droppedText: { fontSize: 12, fontWeight: "500" },
+  droppedText: { ...typography.support, fontWeight: "500" },
   targetRow: {
     minHeight: 56,
     paddingHorizontal: 14,
@@ -512,8 +513,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
   },
-  targetTitle: { fontSize: 15, fontWeight: "600" },
-  targetMeta: { fontSize: 12, marginTop: 2 },
+  targetTitle: { ...typography.body, fontWeight: "600" },
+  targetMeta: { ...typography.support, marginTop: 2 },
   messageInput: {
     minHeight: 104,
     borderRadius: 14,
@@ -524,6 +525,6 @@ const styles = StyleSheet.create({
     textAlignVertical: "top",
   },
   errorCard: { padding: 12 },
-  errorText: { fontSize: 13, lineHeight: 18 },
+  errorText: { ...typography.body },
   actions: { gap: 8, marginTop: 4 },
 });

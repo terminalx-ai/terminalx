@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import {
   CalendarClock,
@@ -151,7 +152,7 @@ const styles = StyleSheet.create({
   open: { flex: 1, minWidth: 0, minHeight: 64, gap: 3, paddingLeft: 14, paddingRight: 12, paddingVertical: 12 },
   name: { fontSize: 16, lineHeight: 21, fontWeight: "600" },
   line: { flexDirection: "row", alignItems: "center", gap: 6 },
-  detail: { flexShrink: 1, fontSize: 13, lineHeight: 18 },
-  next: { fontSize: 13, lineHeight: 18, fontVariant: ["tabular-nums"] },
+  detail: { flexShrink: 1, ...typography.support },
+  next: { ...typography.body, fontVariant: ["tabular-nums"] },
   dot: { width: 6, height: 6, borderRadius: 3 },
 });

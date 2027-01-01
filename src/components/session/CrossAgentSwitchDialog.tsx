@@ -97,16 +97,16 @@ export function CrossAgentSwitchDialog({
         data-testid="cross-agent-switch-dialog"
       >
         {(fromProvider || toProvider) && (
-          <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground" data-testid="cross-agent-logos">
+          <div className="mb-2 flex items-center gap-2 text-support text-muted-foreground" data-testid="cross-agent-logos">
             {fromProvider && (
-              <span className="inline-flex items-center gap-1.5 rounded-[6px] bg-veil-raised px-2 py-0.5 text-foreground/90">
+              <span className="inline-flex items-center gap-1.5 rounded-sm bg-veil-raised px-2 py-0.5 text-foreground/90">
                 <AgentMark id={fromProvider} className="size-3.5 shrink-0" decorative brand />
                 <span>{fromAgent}</span>
               </span>
             )}
             {fromProvider && toProvider && <ArrowRight className="size-3 shrink-0 text-faint" aria-hidden />}
             {toProvider && (
-              <span className="inline-flex items-center gap-1.5 rounded-[6px] bg-veil-raised px-2 py-0.5 font-medium text-foreground">
+              <span className="inline-flex items-center gap-1.5 rounded-sm bg-veil-raised px-2 py-0.5 font-medium text-foreground">
                 <AgentMark id={toProvider} className="size-3.5 shrink-0" decorative brand />
                 <span>{toAgent}</span>
               </span>
@@ -114,10 +114,10 @@ export function CrossAgentSwitchDialog({
           </div>
         )}
         {/* Picking the model already switches; this opens only when that did not start, or cannot be done here. */}
-        <DialogTitle className="text-sm font-semibold text-foreground">
+        <DialogTitle className="text-heading text-foreground">
           {error ? `Couldn't switch to ${targetLabel}` : `Switch to ${targetLabel}?`}
         </DialogTitle>
-        <DialogDescription className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+        <DialogDescription className="mt-1.5 text-support leading-relaxed text-muted-foreground">
           {error
             ? `This chat is still on ${fromAgent}. Try again, or start a new empty ${toAgent} chat.`
             : canContinue
@@ -130,8 +130,8 @@ export function CrossAgentSwitchDialog({
             className="tx-quiet mt-3 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5"
             data-testid="cross-agent-context-mode"
           >
-            <span className="text-xs text-muted-foreground">Context to carry over</span>
-            <div className="inline-flex rounded-md bg-veil-raised p-0.5 text-xs" role="radiogroup" aria-label="Context to carry over">
+            <span className="text-support text-muted-foreground">Context to carry over</span>
+            <div className="inline-flex rounded-md bg-veil-raised p-0.5 text-body" role="radiogroup" aria-label="Context to carry over">
               <button
                 type="button"
                 role="radio"
@@ -163,7 +163,7 @@ export function CrossAgentSwitchDialog({
         )}
 
         {error && (
-          <p role="alert" className="mt-3 rounded-md px-2.5 py-1.5 text-xs text-pill-error-fg ring-1 ring-inset ring-pill-error-border">
+          <p role="alert" className="mt-3 rounded-md px-2.5 py-1.5 text-body text-pill-error-fg ring-1 ring-inset ring-pill-error-border">
             {error}
           </p>
         )}

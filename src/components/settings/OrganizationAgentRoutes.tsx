@@ -25,7 +25,7 @@ import { credentialCarriesOver, fieldProblem, listedModels, macCheckLine, routeE
  */
 const NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity", cursor: "Cursor" };
 
-const inputClass = "h-7 w-full rounded-md border border-hairline bg-background px-2 text-xs disabled:opacity-60";
+const inputClass = "h-7 w-full rounded-md border border-hairline bg-background px-2 text-body disabled:opacity-60";
 
 interface Editing {
   agent: AgentRouteAgent;
@@ -154,12 +154,12 @@ export function OrganizationAgentRoutes({
   return (
     <div className="tx-quiet rounded-lg p-3" data-testid="agent-routes">
       <div className="flex items-center justify-between">
-        <div className="text-sm font-medium">Your model access in {organization}</div>
+        <div className="text-body font-medium">Your model access in {organization}</div>
         <Button variant="ghost" size="icon-xs" aria-label="Refresh your model access" disabled={loading || busy} onClick={() => void load()}>
           {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       </div>
-      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+      <p className="mt-1 text-support leading-relaxed text-muted-foreground">
         How the agents in cloud VMs you create in {organization} reach their model. By default they use the organization's agent logins,
         managed by TerminalX. You can instead use your own endpoint with a credential you store, or a credential helper you manage in the
         VM. Other members never see your setup. A stored credential reaches only VMs you create that nobody else drives; a
@@ -167,12 +167,12 @@ export function OrganizationAgentRoutes({
       </p>
 
       {loading && !data ? (
-        <p role="status" className="tx-late mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+        <p role="status" className="tx-late mt-2 flex items-center gap-1.5 text-support text-muted-foreground">
           <ProcessingMark tone="current" decorative className="size-3.5" /> Loading your model access…
         </p>
       ) : (
         data && (
-          <ul className="mt-2 flex flex-col gap-2 text-xs">
+          <ul className="mt-2 flex flex-col gap-2 text-body">
             {data.agents.map((agent) => {
               const name = NAMES[agent] ?? agent;
               const templates = data.templates.filter((template) => template.provider === agent);
@@ -294,7 +294,7 @@ export function OrganizationAgentRoutes({
         )
       )}
       {error && (
-        <p role="alert" className="mt-2 text-xs text-destructive" data-testid="agent-route-error">
+        <p role="alert" className="mt-2 text-body text-destructive" data-testid="agent-route-error">
           {error}
         </p>
       )}

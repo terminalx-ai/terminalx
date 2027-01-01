@@ -29,7 +29,7 @@ export function MachineHosting({ name, sshHost, status, runsAs, busy, onChange }
   const callers = publicCallersText(status);
   const sudo = runsAs ? sudoText(runsAs) : null;
   return (
-    <div className="grid gap-2.5 text-xs" data-testid="machine-hosting" data-listen={status.choice}>
+    <div className="grid gap-2.5 text-body" data-testid="machine-hosting" data-listen={status.choice}>
       {status.askPublic && (
         <div role="alert" className="tx-notice grid gap-2 rounded-xl px-4 py-3" data-testid="machine-hosting-ask-public">
           <p className="text-foreground">
@@ -69,7 +69,7 @@ export function MachineHosting({ name, sshHost, status, runsAs, busy, onChange }
       </p>
       {status.choice === "all" &&
         (onChange ? (
-          <Checkbox label="Answer callers from public addresses" checked={status.allowPublic} disabled={busy} onChange={(on) => onChange("all", on)} className="text-xs">
+          <Checkbox label="Answer callers from public addresses" checked={status.allowPublic} disabled={busy} onChange={(on) => onChange("all", on)} className="text-body">
             Answer callers from public addresses
           </Checkbox>
         ) : (

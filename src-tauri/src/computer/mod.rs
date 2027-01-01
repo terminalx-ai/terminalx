@@ -26,11 +26,12 @@ pub mod macos_native;
 pub mod password_guard;
 pub mod permissions;
 pub mod screenshot;
+pub mod skycua;
 pub mod validation;
 pub mod window_lease;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -77,7 +78,7 @@ fn own_windows_allowed(test_build: bool, value: Option<&str>) -> bool {
 /// Whether the user's `experimental.computerUseOwnApp` setting allows Computer
 /// Use to observe and operate TerminalX's own windows (default `true`).
 pub fn own_app_setting_allowed() -> bool {
-    crate::store::settings::load().experimental.computer_use_own_app
+    crate::store::settings::load_arc().experimental.computer_use_own_app
 }
 
 /// True when `params["app"]` targets this process or TerminalX/Raccoon by PID,
@@ -324,6 +325,36 @@ pub trait ComputerProvider: Send {
     fn list_windows(&mut self, params: Value) -> Result<Value, ComputerError>;
     fn snapshot(&mut self, params: Value) -> Result<Value, ComputerError>;
     fn action(&mut self, method: ActionMethod, params: Value) -> Result<Value, ComputerError>;
+    /// Optional fast in-band permission status query when a persistent helper
+    /// session is already running. Returns `None` when unsupported or idle so
+    /// callers fall back to the out-of-band probe.
+    fn try_permission_status_in_band(&mut self) -> Option<std::collections::HashMap<String, String>> {
+        None
+    }
+    /// Optional in-process indicator rim presentation over an already running
+    /// helper session. Returns `Ok(true)` when handled in-process, `Ok(false)`
+    /// to fall back to the out-of-process overlay helper.
+    fn try_show_indicator(&mut self, _params: Value) -> Result<bool, ComputerError> {
+        Ok(false)
+    }
+    /// Optional in-process indicator rim dismissal matching [`Self::try_show_indicator`].
+    fn try_hide_indicator(&mut self, _window_key: &str) -> Result<bool, ComputerError> {
+        Ok(false)
+    }
+    /// Optional visual-only fast-path frame capture (`captureFrame` RPC) with
+    /// zero AX tree crawl. Returns `Ok(None)` when the provider does not
+    /// implement `captureFrame`, letting [`ComputerService`] fall back cleanly
+    /// to `snapshot`.
+    fn try_capture_frame(&mut self, _params: Value) -> Result<Option<Value>, ComputerError> {
+        Ok(None)
+    }
+    /// Optional single-IPC multi-action batch execution (`executeBatch` RPC)
+    /// with zero AX tree crawl. Returns `Ok(None)` when the provider does not
+    /// implement `executeBatch`, letting [`ComputerService`] fall back cleanly
+    /// to sequential single-action RPCs.
+    fn try_execute_batch(&mut self, _params: Value) -> Result<Option<Value>, ComputerError> {
+        Ok(None)
+    }
     fn shutdown(&mut self);
 }
 
@@ -486,7 +517,8 @@ pub fn provider_unavailable_message() -> String {
 pub struct ComputerService {
     resource_dir: Arc<Mutex<Option<PathBuf>>>,
     app_identifier: Arc<Mutex<Option<String>>>,
-    provider: Mutex<Option<Box<dyn ComputerProvider>>>,
+    provider: Arc<Mutex<Option<Box<dyn ComputerProvider>>>>,
+    cached_capabilities: Arc<RwLock<Option<Value>>>,
     resolved: ResolvedCache,
     lease_config: window_lease::LeaseConfig,
     hid_gate: Arc<hid_gate::HidTypingGate>,
@@ -506,7 +538,8 @@ impl ComputerService {
         Self {
             resource_dir,
             app_identifier,
-            provider: Mutex::new(None),
+            provider: Arc::new(Mutex::new(None)),
+            cached_capabilities: Arc::new(RwLock::new(None)),
             resolved,
             lease_config: window_lease::LeaseConfig::default(),
             hid_gate: Arc::new(hid_gate::HidTypingGate::system_default()),
@@ -534,7 +567,8 @@ impl ComputerService {
         Self {
             resource_dir: Arc::new(Mutex::new(None)),
             app_identifier: Arc::new(Mutex::new(None)),
-            provider: Mutex::new(Some(provider)),
+            provider: Arc::new(Mutex::new(Some(provider))),
+            cached_capabilities: Arc::new(RwLock::new(None)),
             resolved: Arc::new(Mutex::new(None)),
             lease_config,
             hid_gate,
@@ -549,13 +583,12 @@ impl ComputerService {
         *self.resource_dir.lock().unwrap_or_else(|p| p.into_inner()) = Some(dir);
         *self.app_identifier.lock().unwrap_or_else(|p| p.into_inner()) = Some(app_identifier.to_owned());
         *self.resolved.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.cached_capabilities.write().unwrap_or_else(|p| p.into_inner()) = None;
+        permissions::invalidate_status_cache();
         // Older helpers must lose their permissions before the current one
         // is started or probed (PRO-90). Off the main thread: it runs tccutil.
         let helper = self.bundled_helper_app_path();
-        let identifier = app_identifier.to_owned();
-        std::thread::spawn(move || {
-            permissions::legacy_cleanup(Some(&identifier), helper.as_deref());
-        });
+        permissions::schedule_legacy_cleanup_async(Some(app_identifier.to_owned()), helper);
         #[cfg(unix)]
         {
             let removed = macos_native::sweep_stale_socket_dirs();
@@ -580,6 +613,466 @@ impl ComputerService {
         resolve_cached(&self.resolved, self.bundled_helper_app_path(), self.app_identifier().as_deref(), RESOLVED_HELPER_REUSE)
     }
 
+    /// Acquire `self.provider` ONLY for the duration of one provider RPC,
+    /// lazily starting the provider if needed.
+    fn with_provider<T>(
+        &self,
+        f: impl FnOnce(&mut dyn ComputerProvider) -> Result<T, ComputerError>,
+    ) -> Result<T, ComputerError> {
+        let mut guard = self
+            .provider
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.is_none() {
+            *guard = self.start_provider()?;
+        }
+        let Some(provider) = guard.as_deref_mut() else {
+            return Err(ComputerError::new(
+                "unsupported_capability",
+                provider_unavailable_message(),
+            ));
+        };
+        f(provider)
+    }
+
+    fn ensure_provider_ready(&self) -> Result<(), ComputerError> {
+        self.with_provider(|_| Ok(()))
+    }
+
+    /// Return cached static handshake capabilities when valid (without touching
+    /// `self.provider.lock()`), or fetch and cache them in a short lock scope.
+    fn cached_or_fetch_capabilities(&self, own_app_allowed: bool) -> Result<Value, ComputerError> {
+        {
+            let guard = self
+                .cached_capabilities
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(cached) = guard.as_ref() {
+                let setting_matches = cached["supports"]["safety"]["ownAppAllowedBySetting"]
+                    .as_bool()
+                    .is_none_or(|v| v == own_app_allowed);
+                if setting_matches {
+                    return Ok(cached.clone());
+                }
+            }
+        }
+        let fetched = self.with_provider(|provider| provider.capabilities())?;
+        *self
+            .cached_capabilities
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(fetched.clone());
+        Ok(fetched)
+    }
+
+    /// Query permission status, trying an in-band `permissionStatus` RPC first
+    /// when a persistent helper session is already running and uncontended,
+    /// then falling back to the short-TTL `--no-settle` subprocess probe.
+    pub fn permission_status(&self) -> Result<permissions::PermissionStatusResult, ComputerError> {
+        if cfg!(target_os = "macos") {
+            let in_band_raw = self
+                .provider
+                .try_lock()
+                .ok()
+                .and_then(|mut guard| guard.as_deref_mut().and_then(|p| p.try_permission_status_in_band()));
+            if let Some(raw) = in_band_raw {
+                if let Ok(Some(helper)) = self.helper() {
+                    let result = permissions::status_from_raw(&helper, &raw);
+                    permissions::cache_status(&helper, &result);
+                    return Ok(result);
+                }
+                let state = |id: permissions::PermissionId| permissions::PermissionState {
+                    id,
+                    status: raw
+                        .get(id.wire())
+                        .cloned()
+                        .unwrap_or_else(|| "not-granted".into()),
+                };
+                return Ok(permissions::PermissionStatusResult {
+                    platform: std::env::consts::OS.into(),
+                    helper_app_path: self
+                        .bundled_helper_app_path()
+                        .map(|p| p.to_string_lossy().into_owned()),
+                    helper_unavailable_reason: None,
+                    legacy_helper: permissions::legacy_cleanup_result(),
+                    permissions: vec![
+                        state(permissions::PermissionId::Accessibility),
+                        state(permissions::PermissionId::Screenshots),
+                    ],
+                });
+            }
+        }
+        permissions::status_cached(self.helper()?.as_ref())
+    }
+
+    /// Capture one visual-only frame (`captureFrame` RPC, zero AX crawl) with
+    /// clean fallback to `snapshot` when a provider does not implement
+    /// `captureFrame`.
+    pub fn capture_frame(&self, params: Value, _request_id: &str) -> Result<Value, ComputerError> {
+        if targets_own_app_with_setting(
+            &params,
+            std::process::id(),
+            self.app_identifier().as_deref(),
+            own_windows_allowed_for_tests(),
+            own_app_setting_allowed(),
+        ) {
+            return Err(own_app_protected());
+        }
+        validate_capture_frame_params(&params)?;
+        password_guard::check_pre_read_params(&params)?;
+
+        if let Some(frame) = self.with_provider(|provider| provider.try_capture_frame(params.clone()))? {
+            return Ok(frame);
+        }
+
+        // Clean fallback for legacy helpers and non-macOS providers: use `snapshot`
+        // and project into the exact flat `captureFrame` response schema.
+        let started = Instant::now();
+        let mut snap_params = json!({
+            "app": params["app"],
+        });
+        if let Some(wid) = params.get("windowId").filter(|v| !v.is_null()) {
+            snap_params["windowId"] = wid.clone();
+        }
+        if let Some(widx) = params.get("windowIndex").filter(|v| !v.is_null()) {
+            snap_params["windowIndex"] = widx.clone();
+        }
+        if params.get("restoreWindow").and_then(Value::as_bool) == Some(true) {
+            snap_params["restoreWindow"] = json!(true);
+        }
+
+        let mut snap = self.with_provider(|provider| provider.snapshot(snap_params))?;
+        password_guard::sanitize_snapshot(&mut snap);
+        let capture_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+
+        let shot = snap.get("screenshot").filter(|v| v.is_object()).ok_or_else(|| {
+            let msg = snap
+                .get("screenshotStatus")
+                .and_then(|s| s.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("screenshot fallback captured no image");
+            ComputerError::new("screenshot_failed", msg)
+        })?;
+
+        let data_b64 = shot
+            .get("data")
+            .and_then(Value::as_str)
+            .filter(|d| !d.is_empty())
+            .ok_or_else(|| {
+                ComputerError::new("screenshot_failed", "snapshot fallback returned empty screenshot data")
+            })?;
+        let raw_bytes = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            data_b64.as_bytes(),
+        )
+        .map_err(|e| ComputerError::new("screenshot_failed", format!("invalid fallback base64: {e}")))?;
+
+        let frame_hash = skycua::fnv1a_64_hex(&raw_bytes);
+        let format = shot
+            .get("format")
+            .and_then(Value::as_str)
+            .unwrap_or("png");
+        let width = shot.get("width").and_then(Value::as_u64).unwrap_or(0);
+        let height = shot.get("height").and_then(Value::as_u64).unwrap_or(0);
+        let scale = shot.get("scale").and_then(Value::as_f64).unwrap_or(1.0);
+        let window = snap
+            .get("snapshot")
+            .and_then(|s| s.get("window"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let app = snap
+            .get("snapshot")
+            .and_then(|s| s.get("app"))
+            .cloned()
+            .unwrap_or(Value::Null);
+
+        let unchanged = params
+            .get("ifNoneMatch")
+            .and_then(Value::as_str)
+            .is_some_and(|etag| etag == frame_hash);
+        let inline = params.get("inline").and_then(Value::as_bool).unwrap_or(true);
+
+        Ok(json!({
+            "unchanged": unchanged,
+            "frameHash": frame_hash,
+            "format": format,
+            "data": if unchanged || !inline { Value::Null } else { Value::String(data_b64.to_string()) },
+            "width": width,
+            "height": height,
+            "scale": scale,
+            "bytes": if unchanged || !inline { 0 } else { raw_bytes.len() },
+            "captureMs": capture_ms,
+            "encodeMs": 0.0,
+            "engine": "snapshotFallback",
+            "window": window,
+            "app": app,
+        }))
+    }
+
+    /// Execute a validated sequence of actions in ONE IPC round-trip
+    /// (`executeBatch` RPC, zero AX crawl) while enforcing `WindowLease`,
+    /// `HidTypingGate`, `OwnAppProtection`, and confirmation-gate safety.
+    /// Falls back cleanly to sequential single-action RPCs when a provider
+    /// does not support `executeBatch`.
+    pub fn execute_batch(&self, params: Value, request_id: &str) -> Result<Value, ComputerError> {
+        check_confirmation_gate()?;
+        if targets_own_app_with_setting(
+            &params,
+            std::process::id(),
+            self.app_identifier().as_deref(),
+            own_windows_allowed_for_tests(),
+            own_app_setting_allowed(),
+        ) {
+            return Err(own_app_protected());
+        }
+        let has_hid_action = validate_execute_batch_params(&params)?;
+        password_guard::check_pre_read_params(&params)?;
+
+        let mut batch_params = params;
+        let mut pre_action_windows: Option<Value> = None;
+        let (window_key, resolved_window_id) =
+            if window_lease::has_explicit_window_id(&batch_params) {
+                self.ensure_provider_ready()?;
+                window_lease::resolve_window_target(&batch_params, |_| None)
+            } else {
+                let mut provider_err: Option<ComputerError> = None;
+                let resolved = window_lease::resolve_window_target(&batch_params, |app_name| {
+                    match self.with_provider(|provider| {
+                        provider.list_windows(json!({ "app": app_name }))
+                    }) {
+                        Ok(windows) => {
+                            pre_action_windows = Some(windows.clone());
+                            Some(windows)
+                        }
+                        Err(err) => {
+                            if err.code == "unsupported_capability" {
+                                provider_err = Some(err);
+                            }
+                            None
+                        }
+                    }
+                });
+                if let Some(err) = provider_err {
+                    return Err(err);
+                }
+                if pre_action_windows.is_none() {
+                    self.ensure_provider_ready()?;
+                }
+                resolved
+            };
+
+        if let Some(wid) = resolved_window_id {
+            if !window_lease::has_explicit_window_id(&batch_params) {
+                if let Some(obj) = batch_params.as_object_mut() {
+                    obj.insert("windowId".to_string(), json!(wid));
+                    obj.remove("windowIndex");
+                }
+            }
+        }
+
+        let _lease =
+            window_lease::WindowLease::acquire_with_config(&window_key, &self.lease_config)?;
+        let lease_waited = _lease.waited();
+        let hid_waited = if has_hid_action {
+            self.hid_gate.wait_until_quiet()?.waited_ms > 0
+        } else {
+            false
+        };
+        let waited_for_gate = lease_waited || hid_waited;
+        check_confirmation_gate()?;
+
+        let indicator_bounds = if self.indicator.is_enabled() {
+            let reused_bounds = if !waited_for_gate {
+                bounds_from_windows_response(pre_action_windows.as_ref(), resolved_window_id)
+            } else {
+                None
+            };
+            reused_bounds.or_else(|| indicator::WindowBounds::from_params(&batch_params))
+        } else {
+            None
+        };
+
+        let provider_for_show = Arc::clone(&self.provider);
+        let provider_for_hide = Arc::clone(&self.provider);
+        let _indicator_guard = self.indicator.activate_with_in_process(
+            window_key,
+            indicator_bounds,
+            move |rpc_params| {
+                let mut guard = provider_for_show
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                guard
+                    .as_deref_mut()
+                    .and_then(|p| p.try_show_indicator(rpc_params).ok())
+                    .unwrap_or(false)
+            },
+            move |key| {
+                Box::new(move || {
+                    let mut guard = provider_for_hide
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    if let Some(provider) = guard.as_deref_mut() {
+                        let _ = provider.try_hide_indicator(&key);
+                    }
+                })
+            },
+        );
+
+        let native_attempt = self.with_provider(|provider| {
+            provider.try_execute_batch(batch_params.clone())
+        })?;
+
+        if let Some(result) = native_attempt {
+            drop(_lease);
+            drop(_indicator_guard);
+            return Ok(result);
+        }
+
+        // Sequential fallback when helper/provider does not support `executeBatch`.
+        let fallback_result =
+            self.execute_batch_fallback(&batch_params, resolved_window_id, request_id);
+        drop(_lease);
+        drop(_indicator_guard);
+        fallback_result
+    }
+
+    fn execute_batch_fallback(
+        &self,
+        batch_params: &Value,
+        resolved_window_id: Option<u64>,
+        request_id: &str,
+    ) -> Result<Value, ComputerError> {
+        let started = Instant::now();
+        let app = batch_params["app"].as_str().unwrap_or_default();
+        let actions = batch_params["actions"]
+            .as_array()
+            .ok_or_else(|| ComputerError::invalid("executeBatch requires an actions array"))?;
+        let fast_path = batch_params
+            .get("fastPath")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let capture_after = batch_params
+            .get("captureFrameAfter")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let mut results = Vec::with_capacity(actions.len());
+        let mut completed_count: usize = 0;
+
+        for (index, item) in actions.iter().enumerate() {
+            let item_t0 = Instant::now();
+            let raw_type = item
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let normalized = raw_type.trim().to_ascii_lowercase();
+
+            if normalized == "wait" {
+                let ms = item
+                    .get("ms")
+                    .or_else(|| item.get("durationMs"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    .min(skycua::MAX_WAIT_ACTION_MS);
+                if ms > 0 {
+                    std::thread::sleep(Duration::from_millis(ms));
+                }
+                completed_count += 1;
+                results.push(json!({
+                    "index": index,
+                    "type": "wait",
+                    "ok": true,
+                    "path": "wait",
+                    "durationMs": (item_t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0,
+                }));
+                continue;
+            }
+
+            if matches!(normalized.as_str(), "move" | "hover") {
+                completed_count += 1;
+                results.push(json!({
+                    "index": index,
+                    "type": "move",
+                    "ok": true,
+                    "path": "fallback_noop",
+                    "durationMs": (item_t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0,
+                }));
+                continue;
+            }
+
+            let (method, mut single_params, repeat) =
+                batch_item_to_single_action(app, batch_params, item)?;
+            if let Some(wid) = resolved_window_id {
+                single_params["windowId"] = json!(wid);
+            }
+            single_params["skipSnapshot"] = json!(true);
+            single_params["noScreenshot"] = json!(true);
+            if fast_path && method == ActionMethod::Click {
+                single_params["fastPath"] = json!(true);
+            }
+
+            for _ in 0..repeat {
+                check_confirmation_gate()?;
+                self.with_provider(|provider| provider.action(method, single_params.clone()))?;
+            }
+
+            completed_count += 1;
+            results.push(json!({
+                "index": index,
+                "type": raw_type,
+                "ok": true,
+                "path": "fallback",
+                "durationMs": (item_t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0,
+            }));
+        }
+
+        let frame = if capture_after {
+            let mut cap_params = json!({
+                "app": app,
+                "format": batch_params.get("frameFormat").and_then(Value::as_str).unwrap_or("jpeg"),
+                "quality": batch_params.get("frameQuality").and_then(Value::as_f64).unwrap_or(0.80),
+                "maxEdge": batch_params.get("frameMaxEdge").and_then(Value::as_u64).unwrap_or(1280),
+                "inline": true,
+            });
+            if let Some(wid) = resolved_window_id.or_else(|| batch_params.get("windowId").and_then(Value::as_u64)) {
+                cap_params["windowId"] = json!(wid);
+            }
+            Some(self.capture_frame(cap_params, &format!("{request_id}-after"))?)
+        } else {
+            None
+        };
+
+        let total_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+        Ok(json!({
+            "ok": true,
+            "completedCount": completed_count,
+            "totalCount": actions.len(),
+            "fastPath": fast_path,
+            "fallback": true,
+            "totalMs": total_ms,
+            "targetWindowId": resolved_window_id,
+            "results": results,
+            "frame": frame,
+        }))
+    }
+
+    /// Run a real-time dual-path SkyCUA episode against `params` using
+    /// `captureFrame` + `executeBatch` while enforcing all TerminalX safety gates.
+    pub fn run_skycua(&self, params: Value, request_id: &str) -> Result<Value, ComputerError> {
+        check_confirmation_gate()?;
+        if targets_own_app_with_setting(
+            &params,
+            std::process::id(),
+            self.app_identifier().as_deref(),
+            own_windows_allowed_for_tests(),
+            own_app_setting_allowed(),
+        ) {
+            return Err(own_app_protected());
+        }
+        let config = skycua::SkyCuaConfig::from_params(&params)?;
+        let report = skycua::run_skycua_loop(self, config, request_id)?;
+        serde_json::to_value(report).map_err(|e| ComputerError::accessibility(e.to_string()))
+    }
+
     /// Dispatch one control command (`computer.<method>`), validating action
     /// parameters before they reach a provider and normalising the result so
     /// every action carries verification metadata.
@@ -588,14 +1081,20 @@ impl ComputerService {
         // click, key or text goes anywhere until they have answered it: a key
         // sent "to another app" lands on whatever is in front, and that may
         // be the question. Looking (lists, app state) is not an action.
-        if ActionMethod::from_wire(method).is_some() {
+        if ActionMethod::from_wire(method).is_some()
+            || matches!(method, "executeBatch" | "runSkycua")
+        {
             check_confirmation_gate()?;
         }
         // TerminalX's own windows are the person's to operate, always, not
         // only while a question is open (PRO-90). Reject actions as well as
-        // observation/listing (`getAppState`, `listWindows`) targeting this
-        // process or TerminalX/Raccoon before any provider is invoked.
-        if (ActionMethod::from_wire(method).is_some() || matches!(method, "getAppState" | "listWindows"))
+        // observation/listing (`getAppState`, `listWindows`, `captureFrame`)
+        // targeting this process or TerminalX/Raccoon before any provider is invoked.
+        if (ActionMethod::from_wire(method).is_some()
+            || matches!(
+                method,
+                "getAppState" | "listWindows" | "captureFrame" | "executeBatch" | "runSkycua"
+            ))
             && targets_own_app_with_setting(
                 &params,
                 std::process::id(),
@@ -623,35 +1122,25 @@ impl ComputerService {
                     .map_err(|e| ComputerError::accessibility(e.to_string()));
             }
             "permissionsStatus" => {
-                return serde_json::to_value(permissions::status(self.helper()?.as_ref())?)
+                return serde_json::to_value(self.permission_status()?)
                     .map_err(|e| ComputerError::accessibility(e.to_string()));
             }
             "permissionsReset" => {
                 return serde_json::to_value(permissions::reset(self.helper()?.as_ref())?)
                     .map_err(|e| ComputerError::accessibility(e.to_string()));
             }
-            _ => {}
-        }
-        let mut guard = self.provider.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if guard.is_none() {
-            *guard = self.start_provider()?;
-        }
-        let Some(provider) = guard.as_mut() else {
-            return Err(ComputerError::new(
-                "unsupported_capability",
-                provider_unavailable_message(),
-            ));
-        };
-        let outcome = match method {
-            "capabilities" => provider.capabilities().map(|mut capabilities| {
+            "capabilities" => {
+                let own_app_allowed = own_app_setting_allowed();
+                let mut capabilities = self.cached_or_fetch_capabilities(own_app_allowed)?;
                 // A helper without its permissions answers the handshake all
                 // the same; say so here instead of at the first action.
+                // Runs outside `self.provider.lock()` so permission probes
+                // never block concurrent provider calls.
                 if cfg!(target_os = "macos") {
-                    if let Ok(status) = self.helper().and_then(|helper| permissions::status(helper.as_ref())) {
+                    if let Ok(status) = self.permission_status() {
                         permissions::attach_to_capabilities(&mut capabilities, &status);
                     }
                 }
-                let own_app_allowed = own_app_setting_allowed();
                 if capabilities["supports"]["safety"].get("ownAppProtection").is_none() {
                     capabilities["supports"]["safety"]["ownAppProtection"] = json!(!own_app_allowed);
                 }
@@ -679,98 +1168,185 @@ impl ComputerService {
                     "configuredEnabled": self.indicator.is_enabled(),
                     "nonActivating": self.indicator.contract().non_activating,
                 });
-                capabilities
-            }),
-            "listApps" => provider.list_apps(),
-            "listWindows" => provider.list_windows(params),
+                return Ok(capabilities);
+            }
+            "listApps" => return self.with_provider(|provider| provider.list_apps()),
+            "listWindows" => return self.with_provider(|provider| provider.list_windows(params)),
             "getAppState" => {
                 password_guard::check_pre_read_params(&params)?;
-                provider.snapshot(params).map(|mut result| {
-                    password_guard::sanitize_snapshot(&mut result);
-                    screenshot::export_to_file(&mut result, request_id);
-                    result
-                })
+                let mut result = self.with_provider(|provider| provider.snapshot(params))?;
+                // Sanitization and screenshot file export run outside `self.provider.lock()`.
+                password_guard::sanitize_snapshot(&mut result);
+                screenshot::export_to_file(&mut result, request_id);
+                return Ok(result);
             }
-            other => match ActionMethod::from_wire(other) {
-                Some(action) => {
-                    let mut action_params = params;
-                    validation::validate_action_params(action, &action_params)?;
-                    password_guard::check_pre_read_params(&action_params)?;
-                    let (window_key, resolved_window_id) =
-                        window_lease::resolve_window_target(&action_params, |app_name| {
-                            provider.list_windows(json!({ "app": app_name })).ok()
-                        });
-                    // Pin the resolved native windowId onto outgoing action params so
-                    // window reordering while waiting on the lease or HID gate cannot
-                    // redirect an index/title-addressed action to a different window.
-                    if let Some(wid) = resolved_window_id {
-                        if !window_lease::has_explicit_window_id(&action_params) {
-                            if let Some(obj) = action_params.as_object_mut() {
-                                obj.insert("windowId".to_string(), json!(wid));
-                                obj.remove("windowIndex");
+            "captureFrame" => return self.capture_frame(params, request_id),
+            "executeBatch" => return self.execute_batch(params, request_id),
+            "runSkycua" => return self.run_skycua(params, request_id),
+            _ => {}
+        }
+
+        let Some(action) = ActionMethod::from_wire(method) else {
+            return Err(ComputerError::invalid(format!(
+                "unknown computer method '{method}'"
+            )));
+        };
+
+        let mut action_params = params;
+        validation::validate_action_params(action, &action_params)?;
+        password_guard::check_pre_read_params(&action_params)?;
+
+        // Resolve canonical window target while holding `self.provider.lock()`
+        // ONLY for the `list_windows` RPC (if needed), capturing the response
+        // so fresh bounds can be reused when no lease/HID wait occurs.
+        let mut pre_action_windows: Option<Value> = None;
+        let (window_key, resolved_window_id) =
+            if window_lease::has_explicit_window_id(&action_params) {
+                self.ensure_provider_ready()?;
+                window_lease::resolve_window_target(&action_params, |_| None)
+            } else {
+                let mut provider_err: Option<ComputerError> = None;
+                let resolved = window_lease::resolve_window_target(&action_params, |app_name| {
+                    match self.with_provider(|provider| {
+                        provider.list_windows(json!({ "app": app_name }))
+                    }) {
+                        Ok(windows) => {
+                            pre_action_windows = Some(windows.clone());
+                            Some(windows)
+                        }
+                        Err(err) => {
+                            if err.code == "unsupported_capability" {
+                                provider_err = Some(err);
                             }
+                            None
                         }
                     }
-                    let _lease = if window_lease::requires_window_lease(action) {
-                        Some(window_lease::WindowLease::acquire_with_config(
-                            &window_key,
-                            &self.lease_config,
-                        )?)
-                    } else {
-                        None
-                    };
-                    if hid_gate::is_hid_injecting_action(action) {
-                        self.hid_gate.wait_until_quiet()?;
-                    }
-                    // Recheck the human-confirmation boundary immediately before
-                    // dispatching the provider action so a dialog opened while
-                    // waiting on the mutex, window lease, or HID quiet gate is
-                    // never crossed.
-                    check_confirmation_gate()?;
-                    // Resolve fresh live window bounds AFTER acquiring the lease and
-                    // passing the HID quiet gate (including when `windowId` was passed
-                    // explicitly without `windowBounds`) so the rim never uses stale
-                    // pre-wait geometry or skips explicit windowId actions.
-                    let indicator_bounds = if self.indicator.is_enabled() {
-                        let live_bounds = action_params
-                            .get("app")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .and_then(|app_name| {
-                                let fresh_windows =
-                                    provider.list_windows(json!({ "app": app_name })).ok()?;
-                                bounds_from_windows_response(
-                                    Some(&fresh_windows),
-                                    resolved_window_id,
-                                )
-                            });
-                        live_bounds.or_else(|| indicator::WindowBounds::from_params(&action_params))
-                    } else {
-                        None
-                    };
-                    let _indicator_guard = self.indicator.activate(window_key, indicator_bounds);
-                    let action_result = provider.action(action, action_params);
-                    // Release the window lease before tearing down the overlay helper so
-                    // teardown can never stall another agent's lease acquisition.
-                    drop(_lease);
-                    drop(_indicator_guard);
-                    action_result.map(|mut result| {
-                        password_guard::sanitize_snapshot(&mut result);
-                        normalize_action_result(&mut result);
-                        screenshot::export_to_file(&mut result, request_id);
-                        result
-                    })
+                });
+                if let Some(err) = provider_err {
+                    return Err(err);
                 }
-                None => Err(ComputerError::invalid(format!(
-                    "unknown computer method '{other}'"
-                ))),
-            },
+                if pre_action_windows.is_none() {
+                    self.ensure_provider_ready()?;
+                }
+                resolved
+            };
+
+        // Pin the resolved native windowId onto outgoing action params so
+        // window reordering while waiting on the lease or HID gate cannot
+        // redirect an index/title-addressed action to a different window.
+        if let Some(wid) = resolved_window_id {
+            if !window_lease::has_explicit_window_id(&action_params) {
+                if let Some(obj) = action_params.as_object_mut() {
+                    obj.insert("windowId".to_string(), json!(wid));
+                    obj.remove("windowIndex");
+                }
+            }
+        }
+
+        // Acquire the per-window flock lease and wait on the HID quiet gate
+        // completely OUTSIDE `self.provider.lock()` so concurrent requests
+        // (`listApps`, `capabilities`, actions on other windows) never stall.
+        let _lease = if window_lease::requires_window_lease(action) {
+            Some(window_lease::WindowLease::acquire_with_config(
+                &window_key,
+                &self.lease_config,
+            )?)
+        } else {
+            None
         };
-        outcome
+        let lease_waited = _lease
+            .as_ref()
+            .is_some_and(window_lease::WindowLease::waited);
+        let hid_waited = if hid_gate::is_hid_injecting_action(action) {
+            self.hid_gate.wait_until_quiet()?.waited_ms > 0
+        } else {
+            false
+        };
+        let waited_for_gate = lease_waited || hid_waited;
+
+        // Recheck the human-confirmation boundary immediately before
+        // dispatching the provider action so a dialog opened while
+        // waiting on the window lease or HID quiet gate is never crossed.
+        check_confirmation_gate()?;
+
+        // Reuse pre-action `list_windows` bounds when already fetched and no
+        // lease/HID wait occurred; otherwise query live bounds post-wait.
+        let indicator_bounds = if self.indicator.is_enabled() {
+            let reused_bounds = if !waited_for_gate {
+                bounds_from_windows_response(pre_action_windows.as_ref(), resolved_window_id)
+            } else {
+                None
+            };
+            let live_bounds = reused_bounds.or_else(|| {
+                action_params
+                    .get("app")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .and_then(|app_name| {
+                        let fresh_windows = self
+                            .with_provider(|provider| {
+                                provider.list_windows(json!({ "app": app_name }))
+                            })
+                            .ok()?;
+                        bounds_from_windows_response(Some(&fresh_windows), resolved_window_id)
+                    })
+            });
+            live_bounds.or_else(|| indicator::WindowBounds::from_params(&action_params))
+        } else {
+            None
+        };
+
+        // Activate indicator OUTSIDE `self.provider.lock()`: first try a fast
+        // in-process `showIndicator` RPC when supported by the running helper,
+        // otherwise fall back to the out-of-process overlay helper cleanly.
+        let provider_for_show = Arc::clone(&self.provider);
+        let provider_for_hide = Arc::clone(&self.provider);
+        let _indicator_guard = self.indicator.activate_with_in_process(
+            window_key,
+            indicator_bounds,
+            move |rpc_params| {
+                let mut guard = provider_for_show
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                guard
+                    .as_deref_mut()
+                    .and_then(|p| p.try_show_indicator(rpc_params).ok())
+                    .unwrap_or(false)
+            },
+            move |key| {
+                Box::new(move || {
+                    let mut guard = provider_for_hide
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    if let Some(provider) = guard.as_deref_mut() {
+                        let _ = provider.try_hide_indicator(&key);
+                    }
+                })
+            },
+        );
+
+        let action_result = self.with_provider(|provider| provider.action(action, action_params));
+
+        // Release the window lease before tearing down the indicator overlay so
+        // teardown can never stall another agent's lease acquisition, and keep
+        // teardown + post-processing completely outside `self.provider.lock()`.
+        drop(_lease);
+        drop(_indicator_guard);
+        action_result.map(|mut result| {
+            password_guard::sanitize_snapshot(&mut result);
+            normalize_action_result(&mut result);
+            screenshot::export_to_file(&mut result, request_id);
+            result
+        })
     }
 
     pub fn shutdown(&self) {
+        *self
+            .cached_capabilities
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        permissions::invalidate_status_cache();
         let mut guard = self.provider.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(mut provider) = guard.take() {
             provider.shutdown();
@@ -806,11 +1382,11 @@ impl ComputerService {
                 .ok_or_else(|| ComputerError::new("unsupported_capability", provider_unavailable_message()))?;
             Ok(macos_native::HelperLaunch { executable, check: helper.check })
         };
-        // Before every helper start, not only at launch: an old helper that
-        // was granted again while the app runs loses the grant here. Provider
-        // calls never run on the main thread.
+        // Schedule periodic legacy cleanup asynchronously on a background
+        // thread before every helper start/restart so cold starts never block
+        // the request path or provider mutex for ~1s waiting on tccutil.
         let provider = macos_native::MacosNativeProvider::new(resolve).before_each_start(move || {
-            permissions::legacy_cleanup(identifier.as_deref(), Some(&bundled));
+            permissions::schedule_legacy_cleanup_async(identifier.clone(), Some(bundled.clone()));
         });
         Ok(Some(Box::new(provider)))
     }
@@ -839,7 +1415,7 @@ async fn off_main<T: Send + 'static>(state: tauri::State<'_, crate::AppState>, w
 pub async fn computer_permission_status(
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<permissions::PermissionStatusResult, String> {
-    off_main(state, |computer| permissions::status(computer.helper().map_err(|e| e.to_string())?.as_ref()).map_err(|e| e.to_string())).await
+    off_main(state, |computer| computer.permission_status().map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
@@ -861,6 +1437,258 @@ pub async fn computer_reset_permissions(
         computer.shutdown();
         Ok(result)
     }).await
+}
+
+/// Maximum actions permitted in one `executeBatch` RPC (matches Swift helper).
+const MAX_BATCH_ACTIONS: usize = 64;
+
+fn validate_capture_frame_params(params: &Value) -> Result<(), ComputerError> {
+    let app = params
+        .get("app")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if app.is_empty() {
+        return Err(ComputerError::invalid("Missing app"));
+    }
+    validation::validate_window_target(params)?;
+    if let Some(fmt) = params.get("format").filter(|v| !v.is_null()) {
+        let fmt = fmt
+            .as_str()
+            .ok_or_else(|| ComputerError::invalid("format must be \"jpeg\" or \"png\""))?;
+        if !matches!(fmt.to_ascii_lowercase().as_str(), "jpeg" | "png") {
+            return Err(ComputerError::invalid("format must be \"jpeg\" or \"png\""));
+        }
+    }
+    if let Some(q) = params.get("quality").filter(|v| !v.is_null()) {
+        let q = q
+            .as_f64()
+            .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1.0)
+            .ok_or_else(|| ComputerError::invalid("quality must be a number in (0.0, 1.0]"))?;
+        let _ = q;
+    }
+    if let Some(edge) = params.get("maxEdge").filter(|v| !v.is_null()) {
+        let edge = edge
+            .as_u64()
+            .filter(|v| (64..=4096).contains(v))
+            .ok_or_else(|| ComputerError::invalid("maxEdge must be an integer in [64, 4096]"))?;
+        let _ = edge;
+    }
+    Ok(())
+}
+
+/// Validate `executeBatch` parameters and return `true` when at least one action
+/// injects synthetic HID keyboard/pointer events.
+fn validate_execute_batch_params(params: &Value) -> Result<bool, ComputerError> {
+    let app = params
+        .get("app")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if app.is_empty() {
+        return Err(ComputerError::invalid("Missing app"));
+    }
+    validation::validate_window_target(params)?;
+    let actions = params
+        .get("actions")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ComputerError::invalid("executeBatch requires a non-empty actions array"))?;
+    if actions.is_empty() {
+        return Err(ComputerError::invalid("executeBatch requires at least one action"));
+    }
+    if actions.len() > MAX_BATCH_ACTIONS {
+        return Err(ComputerError::invalid(format!(
+            "executeBatch supports at most {MAX_BATCH_ACTIONS} actions per call"
+        )));
+    }
+    let mut has_hid = false;
+    for (i, item) in actions.iter().enumerate() {
+        let raw_type = item
+            .get("type")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ComputerError::invalid(format!("Batch action #{i} is missing type")))?;
+        let kind = raw_type.to_ascii_lowercase();
+        match kind.as_str() {
+            "wait" => {
+                let ms = item
+                    .get("ms")
+                    .or_else(|| item.get("durationMs"))
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| {
+                        ComputerError::invalid(format!("Batch action #{i} (wait) requires non-negative integer ms"))
+                    })?;
+                if ms > skycua::MAX_WAIT_ACTION_MS {
+                    return Err(ComputerError::invalid(format!(
+                        "Batch action #{i} (wait) exceeds maximum {} ms",
+                        skycua::MAX_WAIT_ACTION_MS
+                    )));
+                }
+            }
+            "move" | "hover" => {
+                has_hid = true;
+                for coord in ["x", "y"] {
+                    let v = item
+                        .get(coord)
+                        .and_then(Value::as_f64)
+                        .filter(|n| n.is_finite() && *n >= 0.0)
+                        .ok_or_else(|| {
+                            ComputerError::invalid(format!(
+                                "Batch action #{i} ({raw_type}) requires non-negative finite {coord}"
+                            ))
+                        })?;
+                    let _ = v;
+                }
+            }
+            _ => {
+                has_hid = true;
+                let (method, single, _) = batch_item_to_single_action(app, params, item)?;
+                validation::validate_action_params(method, &single)?;
+            }
+        }
+    }
+    Ok(has_hid)
+}
+
+fn batch_item_to_single_action(
+    app: &str,
+    batch_params: &Value,
+    item: &Value,
+) -> Result<(ActionMethod, Value, u32), ComputerError> {
+    let raw_type = item
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let mut single = serde_json::Map::new();
+    single.insert("app".into(), json!(app));
+    if let Some(wid) = batch_params.get("windowId").filter(|v| !v.is_null()) {
+        single.insert("windowId".into(), wid.clone());
+    } else if let Some(widx) = batch_params.get("windowIndex").filter(|v| !v.is_null()) {
+        single.insert("windowIndex".into(), widx.clone());
+    }
+    let mut repeat = 1u32;
+    let method = match raw_type.as_str() {
+        "click" => {
+            for k in ["x", "y", "elementIndex", "mouseButton", "clickCount", "modifiers"] {
+                if let Some(v) = item.get(k).filter(|v| !v.is_null()) {
+                    single.insert(k.into(), v.clone());
+                }
+            }
+            ActionMethod::Click
+        }
+        "doubleclick" | "double_click" => {
+            for k in ["x", "y", "elementIndex", "modifiers"] {
+                if let Some(v) = item.get(k).filter(|v| !v.is_null()) {
+                    single.insert(k.into(), v.clone());
+                }
+            }
+            single.insert("mouseButton".into(), json!("left"));
+            single.insert("clickCount".into(), json!(2));
+            ActionMethod::Click
+        }
+        "tripleclick" | "triple_click" => {
+            for k in ["x", "y", "elementIndex", "modifiers"] {
+                if let Some(v) = item.get(k).filter(|v| !v.is_null()) {
+                    single.insert(k.into(), v.clone());
+                }
+            }
+            single.insert("mouseButton".into(), json!("left"));
+            single.insert("clickCount".into(), json!(3));
+            ActionMethod::Click
+        }
+        "rightclick" | "right_click" => {
+            for k in ["x", "y", "elementIndex", "modifiers"] {
+                if let Some(v) = item.get(k).filter(|v| !v.is_null()) {
+                    single.insert(k.into(), v.clone());
+                }
+            }
+            single.insert("mouseButton".into(), json!("right"));
+            single.insert("clickCount".into(), json!(1));
+            ActionMethod::Click
+        }
+        "middleclick" | "middle_click" => {
+            for k in ["x", "y", "elementIndex", "modifiers"] {
+                if let Some(v) = item.get(k).filter(|v| !v.is_null()) {
+                    single.insert(k.into(), v.clone());
+                }
+            }
+            single.insert("mouseButton".into(), json!("middle"));
+            single.insert("clickCount".into(), json!(1));
+            ActionMethod::Click
+        }
+        "drag" => {
+            for k in ["fromX", "fromY", "toX", "toY", "fromElementIndex", "toElementIndex"] {
+                if let Some(v) = item.get(k).filter(|v| !v.is_null()) {
+                    single.insert(k.into(), v.clone());
+                }
+            }
+            ActionMethod::Drag
+        }
+        "typetext" | "type_text" | "type" => {
+            if let Some(v) = item.get("text").filter(|v| !v.is_null()) {
+                single.insert("text".into(), v.clone());
+            }
+            ActionMethod::TypeText
+        }
+        "pastetext" | "paste_text" | "paste" => {
+            if let Some(v) = item.get("text").filter(|v| !v.is_null()) {
+                single.insert("text".into(), v.clone());
+            }
+            ActionMethod::PasteText
+        }
+        "presskey" | "press_key" | "key" => {
+            if let Some(v) = item.get("key").filter(|v| !v.is_null()) {
+                single.insert("key".into(), v.clone());
+            }
+            repeat = item
+                .get("repeat")
+                .and_then(Value::as_u64)
+                .map(|r| r.clamp(1, 20) as u32)
+                .unwrap_or(1);
+            ActionMethod::PressKey
+        }
+        "hotkey" => {
+            if let Some(v) = item.get("key").and_then(Value::as_str) {
+                single.insert("key".into(), json!(v));
+            } else if let Some(arr) = item.get("keys").and_then(Value::as_array) {
+                let parts: Vec<String> = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(skycua::normalize_key_name)
+                    .collect();
+                single.insert("key".into(), json!(parts.join("+")));
+            }
+            ActionMethod::Hotkey
+        }
+        "scroll" => {
+            let x = item.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+            let y = item.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+            if let Some(el) = item.get("elementIndex").filter(|v| !v.is_null()) {
+                single.insert("elementIndex".into(), el.clone());
+            } else {
+                single.insert("x".into(), json!(x));
+                single.insert("y".into(), json!(y));
+            }
+            if let Some(dir) = item.get("direction").filter(|v| !v.is_null()) {
+                single.insert("direction".into(), dir.clone());
+            }
+            if let Some(pages) = item.get("pages").filter(|v| !v.is_null()) {
+                single.insert("pages".into(), pages.clone());
+            } else if let Some(amount) = item.get("amount").and_then(Value::as_f64).filter(|a| *a > 0.0) {
+                single.insert("pages".into(), json!((amount / 3.0).max(0.25)));
+            }
+            ActionMethod::Scroll
+        }
+        other => {
+            return Err(ComputerError::invalid(format!(
+                "Unsupported executeBatch action type '{other}'"
+            )));
+        }
+    };
+    Ok((method, Value::Object(single), repeat))
 }
 
 /// Extract screen bounds for `resolved_window_id` from a `listWindows` payload.
@@ -1587,6 +2415,21 @@ mod tests {
             fn shutdown(&mut self) {}
         }
 
+        struct OneWaitIdleProbe {
+            calls: std::sync::atomic::AtomicUsize,
+        }
+        impl hid_gate::HidIdleProbe for OneWaitIdleProbe {
+            fn idle_duration(&self) -> Option<Duration> {
+                // Call 0 (explicit windowId): already idle (no wait).
+                // Call 1 (implicit selection): briefly active -> triggers one HID wait.
+                // Call 2+ (implicit selection retry): idle -> proceeds with fresh bounds.
+                match self.calls.fetch_add(1, Ordering::SeqCst) {
+                    1 => Some(Duration::from_millis(100)),
+                    _ => Some(Duration::from_millis(2000)),
+                }
+            }
+        }
+
         let dir = tempfile::tempdir().unwrap();
         let lease_cfg = window_lease::LeaseConfig {
             lock_dir: dir.path().join("locks"),
@@ -1602,8 +2445,15 @@ mod tests {
             }),
             lease_cfg,
             Arc::new(hid_gate::HidTypingGate::new(
-                Arc::new(StaticIdleProbe(Some(Duration::from_millis(2000)))),
-                hid_gate::HidGateConfig::default(),
+                Arc::new(OneWaitIdleProbe {
+                    calls: std::sync::atomic::AtomicUsize::new(0),
+                }),
+                hid_gate::HidGateConfig {
+                    quiet_threshold: Duration::from_millis(750),
+                    grace_window: Duration::from_millis(200),
+                    poll_interval: Duration::from_millis(5),
+                    enabled: true,
+                },
             )),
             indicator,
         );
@@ -1697,5 +2547,615 @@ mod tests {
             signed_service.indicator().target_window_indicator_available(),
             macos_native::is_macos_14_or_newer()
         );
+    }
+
+    #[test]
+    fn reuses_pre_action_list_windows_bounds_when_no_lease_or_hid_wait_occurred() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Default)]
+        struct RecordingBoundsBackend {
+            shown: Mutex<Vec<indicator::IndicatorState>>,
+        }
+        impl indicator::IndicatorBackend for RecordingBoundsBackend {
+            fn is_visual_overlay_available(&self) -> bool {
+                true
+            }
+            fn show(&self, state: &indicator::IndicatorState) {
+                self.shown.lock().unwrap().push(state.clone());
+            }
+            fn hide(&self, _window_key: &str) {}
+        }
+
+        struct CountingListProvider {
+            list_calls: Arc<AtomicUsize>,
+        }
+        impl ComputerProvider for CountingListProvider {
+            fn capabilities(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "protocolVersion": 1, "supports": { "safety": {} } }))
+            }
+            fn list_apps(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "apps": [] }))
+            }
+            fn list_windows(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                self.list_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({
+                    "windows": [
+                        { "index": 0, "id": 888, "x": 40, "y": 50, "width": 640, "height": 480 }
+                    ]
+                }))
+            }
+            fn snapshot(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({}))
+            }
+            fn action(&mut self, _method: ActionMethod, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({ "action": { "path": "accessibility" } }))
+            }
+            fn shutdown(&mut self) {}
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let backend = Arc::new(RecordingBoundsBackend::default());
+        let list_calls = Arc::new(AtomicUsize::new(0));
+        let service = ComputerService::with_test_harness(
+            Box::new(CountingListProvider {
+                list_calls: list_calls.clone(),
+            }),
+            window_lease::LeaseConfig {
+                lock_dir: dir.path().join("locks"),
+                wait_timeout: Duration::from_millis(30),
+                poll_interval: Duration::from_millis(5),
+            },
+            Arc::new(hid_gate::HidTypingGate::new(
+                Arc::new(StaticIdleProbe(Some(Duration::from_millis(2000)))),
+                hid_gate::HidGateConfig::default(),
+            )),
+            Arc::new(indicator::TargetWindowIndicator::new(true, backend.clone())),
+        );
+
+        service
+            .call("click", json!({ "app": "Safari", "elementIndex": 1 }), "req-reuse")
+            .unwrap();
+
+        assert_eq!(
+            list_calls.load(Ordering::SeqCst),
+            1,
+            "should reuse pre-action list_windows bounds without a duplicate RPC when no wait occurred"
+        );
+        let shown = backend.shown.lock().unwrap().clone();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].window_key, "888");
+        assert_eq!(
+            shown[0].bounds,
+            Some(indicator::WindowBounds {
+                x: 40.0,
+                y: 50.0,
+                width: 640.0,
+                height: 480.0,
+            })
+        );
+    }
+
+    #[test]
+    fn concurrent_list_apps_and_capabilities_do_not_block_behind_hid_gate_or_slow_snapshot() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct SlowSnapshotProvider {
+            entered_snapshot: Arc<AtomicBool>,
+        }
+        impl ComputerProvider for SlowSnapshotProvider {
+            fn capabilities(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "protocolVersion": 1, "supports": { "safety": {} } }))
+            }
+            fn list_apps(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "apps": [{ "name": "Finder", "pid": 1 }] }))
+            }
+            fn list_windows(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({ "windows": [{ "index": 0, "id": 100, "x": 0, "y": 0, "width": 800, "height": 600 }] }))
+            }
+            fn snapshot(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                self.entered_snapshot.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(450));
+                Ok(json!({ "snapshot": { "elements": [] } }))
+            }
+            fn action(&mut self, _method: ActionMethod, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({ "action": { "path": "synthetic" } }))
+            }
+            fn shutdown(&mut self) {}
+        }
+
+        struct BlockingHidProbe {
+            entered: Arc<AtomicBool>,
+            unblock_at: Mutex<Option<Instant>>,
+        }
+        impl hid_gate::HidIdleProbe for BlockingHidProbe {
+            fn idle_duration(&self) -> Option<Duration> {
+                let mut guard = self.unblock_at.lock().unwrap();
+                let target = *guard.get_or_insert_with(|| {
+                    self.entered.store(true, Ordering::SeqCst);
+                    Instant::now() + Duration::from_millis(450)
+                });
+                if Instant::now() < target {
+                    Some(Duration::from_millis(50))
+                } else {
+                    Some(Duration::from_millis(2000))
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let hid_entered = Arc::new(AtomicBool::new(false));
+        let snap_entered = Arc::new(AtomicBool::new(false));
+        let service = Arc::new(ComputerService::with_test_harness(
+            Box::new(SlowSnapshotProvider {
+                entered_snapshot: snap_entered.clone(),
+            }),
+            window_lease::LeaseConfig {
+                lock_dir: dir.path().join("locks"),
+                wait_timeout: Duration::from_millis(50),
+                poll_interval: Duration::from_millis(5),
+            },
+            Arc::new(hid_gate::HidTypingGate::new(
+                Arc::new(BlockingHidProbe {
+                    entered: hid_entered.clone(),
+                    unblock_at: Mutex::new(None),
+                }),
+                hid_gate::HidGateConfig {
+                    quiet_threshold: Duration::from_millis(750),
+                    grace_window: Duration::from_millis(1500),
+                    poll_interval: Duration::from_millis(15),
+                    enabled: true,
+                },
+            )),
+            Arc::new(indicator::TargetWindowIndicator::new(
+                false,
+                Arc::new(indicator::NoopIndicatorBackend),
+            )),
+        ));
+
+        // Warm capabilities cache.
+        let _ = service.call("capabilities", json!({}), "warm").unwrap();
+
+        // 1. listApps must NOT block while an action waits in HidTypingGate.
+        let svc1 = service.clone();
+        let t_action = std::thread::spawn(move || {
+            svc1.call("typeText", json!({ "app": "Safari", "windowId": 100, "text": "hi" }), "act")
+                .unwrap()
+        });
+        while !hid_entered.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let t0 = Instant::now();
+        let apps = service.call("listApps", json!({}), "apps").unwrap();
+        let list_elapsed = t0.elapsed();
+        assert!(apps["apps"].is_array());
+        assert!(
+            list_elapsed < Duration::from_millis(150),
+            "listApps blocked behind HidTypingGate ({list_elapsed:?})"
+        );
+        t_action.join().unwrap();
+
+        // 2. capabilities must NOT block behind a slow getAppState crawl.
+        let svc2 = service.clone();
+        let t_snap = std::thread::spawn(move || {
+            svc2.call("getAppState", json!({ "app": "Safari" }), "snap")
+                .unwrap()
+        });
+        while !snap_entered.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let t1 = Instant::now();
+        let caps = service.call("capabilities", json!({}), "caps").unwrap();
+        let caps_elapsed = t1.elapsed();
+        assert_eq!(caps["protocolVersion"], 1);
+        assert!(
+            caps_elapsed < Duration::from_millis(150),
+            "capabilities blocked behind slow getAppState ({caps_elapsed:?})"
+        );
+        t_snap.join().unwrap();
+    }
+
+    #[test]
+    fn in_band_permission_status_and_in_process_indicator_work_through_service() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct InBandProvider {
+            show_calls: Arc<AtomicUsize>,
+            hide_calls: Arc<AtomicUsize>,
+            perm_calls: Arc<AtomicUsize>,
+        }
+        impl ComputerProvider for InBandProvider {
+            fn capabilities(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "protocolVersion": 1, "supports": { "safety": {} } }))
+            }
+            fn list_apps(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "apps": [] }))
+            }
+            fn list_windows(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({
+                    "windows": [{ "index": 0, "id": 321, "x": 10, "y": 20, "width": 500, "height": 400 }]
+                }))
+            }
+            fn snapshot(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({}))
+            }
+            fn action(&mut self, _method: ActionMethod, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({ "action": { "path": "accessibility" } }))
+            }
+            fn try_permission_status_in_band(
+                &mut self,
+            ) -> Option<std::collections::HashMap<String, String>> {
+                self.perm_calls.fetch_add(1, Ordering::SeqCst);
+                let mut map = std::collections::HashMap::new();
+                map.insert("accessibility".into(), "granted".into());
+                map.insert("screenshots".into(), "not-granted".into());
+                Some(map)
+            }
+            fn try_show_indicator(&mut self, params: Value) -> Result<bool, ComputerError> {
+                assert_eq!(params["windowId"], 321);
+                assert_eq!(params["width"], 500.0);
+                self.show_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(true)
+            }
+            fn try_hide_indicator(&mut self, window_key: &str) -> Result<bool, ComputerError> {
+                assert_eq!(window_key, "321");
+                self.hide_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(true)
+            }
+            fn shutdown(&mut self) {}
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let show_calls = Arc::new(AtomicUsize::new(0));
+        let hide_calls = Arc::new(AtomicUsize::new(0));
+        let perm_calls = Arc::new(AtomicUsize::new(0));
+        let service = ComputerService::with_test_harness(
+            Box::new(InBandProvider {
+                show_calls: show_calls.clone(),
+                hide_calls: hide_calls.clone(),
+                perm_calls: perm_calls.clone(),
+            }),
+            window_lease::LeaseConfig {
+                lock_dir: dir.path().join("locks"),
+                ..Default::default()
+            },
+            Arc::new(hid_gate::HidTypingGate::new(
+                Arc::new(StaticIdleProbe(Some(Duration::from_millis(2000)))),
+                hid_gate::HidGateConfig::default(),
+            )),
+            Arc::new(indicator::TargetWindowIndicator::new(
+                true,
+                Arc::new(indicator::NoopIndicatorBackend),
+            )),
+        );
+
+        service
+            .call("click", json!({ "app": "Safari", "elementIndex": 1 }), "req-inproc")
+            .unwrap();
+        assert_eq!(show_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(hide_calls.load(Ordering::SeqCst), 1);
+
+        if cfg!(target_os = "macos") {
+            let status = service.call("permissionsStatus", json!({}), "req-perm").unwrap();
+            assert_eq!(perm_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(status["permissions"][0]["status"], "granted");
+            assert_eq!(status["permissions"][1]["status"], "not-granted");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_concurrency_head_of_line_blocking() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct SlowSnapshotProvider {
+            entered_snapshot: Arc<AtomicBool>,
+            snapshot_delay: Duration,
+        }
+        impl ComputerProvider for SlowSnapshotProvider {
+            fn capabilities(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "protocolVersion": 1, "supports": { "safety": {} } }))
+            }
+            fn list_apps(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "apps": [{ "name": "Finder", "pid": 1 }] }))
+            }
+            fn list_windows(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({ "windows": [{ "index": 0, "id": 100, "x": 0, "y": 0, "width": 800, "height": 600 }] }))
+            }
+            fn snapshot(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                self.entered_snapshot.store(true, Ordering::SeqCst);
+                std::thread::sleep(self.snapshot_delay);
+                Ok(json!({ "snapshot": { "elements": [] } }))
+            }
+            fn action(&mut self, _method: ActionMethod, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({ "action": { "path": "synthetic" } }))
+            }
+            fn shutdown(&mut self) {}
+        }
+
+        struct BlockingHidProbe {
+            entered: Arc<AtomicBool>,
+            unblock_at: Mutex<Option<Instant>>,
+            block_for: Duration,
+        }
+        impl hid_gate::HidIdleProbe for BlockingHidProbe {
+            fn idle_duration(&self) -> Option<Duration> {
+                let mut guard = self.unblock_at.lock().unwrap();
+                let target = *guard.get_or_insert_with(|| {
+                    self.entered.store(true, Ordering::SeqCst);
+                    Instant::now() + self.block_for
+                });
+                if Instant::now() < target {
+                    Some(Duration::from_millis(50))
+                } else {
+                    Some(Duration::from_millis(2000))
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let lease_cfg = window_lease::LeaseConfig {
+            lock_dir: dir.path().join("locks"),
+            wait_timeout: Duration::from_millis(50),
+            poll_interval: Duration::from_millis(5),
+        };
+        let hid_entered = Arc::new(AtomicBool::new(false));
+        let snap_entered = Arc::new(AtomicBool::new(false));
+        let service = Arc::new(ComputerService::with_test_harness(
+            Box::new(SlowSnapshotProvider {
+                entered_snapshot: snap_entered.clone(),
+                snapshot_delay: Duration::from_millis(1200),
+            }),
+            lease_cfg,
+            Arc::new(hid_gate::HidTypingGate::new(
+                Arc::new(BlockingHidProbe {
+                    entered: hid_entered.clone(),
+                    unblock_at: Mutex::new(None),
+                    block_for: Duration::from_millis(1500),
+                }),
+                hid_gate::HidGateConfig {
+                    quiet_threshold: Duration::from_millis(750),
+                    grace_window: Duration::from_millis(2500),
+                    poll_interval: Duration::from_millis(20),
+                    enabled: true,
+                },
+            )),
+            Arc::new(indicator::TargetWindowIndicator::new(
+                false,
+                Arc::new(indicator::NoopIndicatorBackend),
+            )),
+        ));
+
+        // Warm capabilities first.
+        let _ = service.call("capabilities", json!({}), "warm").unwrap();
+
+        // Scenario 1: listApps during a 1.5s HidTypingGate wait.
+        let svc1 = service.clone();
+        let t_action = std::thread::spawn(move || {
+            svc1.call("typeText", json!({ "app": "Safari", "windowId": 100, "text": "hi" }), "act-1")
+                .unwrap()
+        });
+        while !hid_entered.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let t0 = Instant::now();
+        let _ = service.call("listApps", json!({}), "apps-during-hid").unwrap();
+        let list_apps_during_hid_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        t_action.join().unwrap();
+
+        // Scenario 2: capabilities during a 1.2s slow getAppState crawl.
+        let svc2 = service.clone();
+        let t_snap = std::thread::spawn(move || {
+            svc2.call("getAppState", json!({ "app": "Safari" }), "snap-1")
+                .unwrap()
+        });
+        while !snap_entered.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let t1 = Instant::now();
+        let _ = service.call("capabilities", json!({}), "caps-during-snap").unwrap();
+        let caps_during_snap_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        t_snap.join().unwrap();
+
+        println!(
+            "BENCH concurrency: listApps_during_1500ms_hid_gate={list_apps_during_hid_ms:.2}ms, capabilities_during_1200ms_getAppState={caps_during_snap_ms:.2}ms"
+        );
+    }
+
+    #[test]
+    fn capture_frame_and_execute_batch_fall_back_cleanly_and_enforce_safety() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct FallbackOnlyProvider {
+            action_calls: Arc<Mutex<Vec<(ActionMethod, Value)>>>,
+            snapshot_calls: Arc<AtomicUsize>,
+        }
+        impl ComputerProvider for FallbackOnlyProvider {
+            fn capabilities(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "protocolVersion": 1, "supports": { "safety": {} } }))
+            }
+            fn list_apps(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "apps": [] }))
+            }
+            fn list_windows(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({
+                    "windows": [{ "index": 0, "id": 512, "title": "Tab", "x": 0, "y": 0, "width": 1200, "height": 800 }]
+                }))
+            }
+            fn snapshot(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                self.snapshot_calls.fetch_add(1, Ordering::SeqCst);
+                let png = base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    b"\x89PNG\r\n\x1a\nfallback-frame",
+                );
+                Ok(json!({
+                    "snapshot": {
+                        "app": { "name": "Safari", "bundleId": "com.apple.Safari", "pid": 44 },
+                        "window": { "id": 512, "index": 0, "title": "Tab", "x": 0, "y": 0, "width": 1200, "height": 800 }
+                    },
+                    "screenshot": { "format": "png", "data": png, "width": 1200, "height": 800, "scale": 1.0 },
+                    "screenshotStatus": { "state": "captured" }
+                }))
+            }
+            fn action(&mut self, method: ActionMethod, params: Value) -> Result<Value, ComputerError> {
+                self.action_calls.lock().unwrap().push((method, params));
+                Ok(json!({ "action": { "path": "synthetic" } }))
+            }
+            fn shutdown(&mut self) {}
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let action_calls = Arc::new(Mutex::new(Vec::new()));
+        let snapshot_calls = Arc::new(AtomicUsize::new(0));
+        let service = ComputerService::with_test_harness(
+            Box::new(FallbackOnlyProvider {
+                action_calls: action_calls.clone(),
+                snapshot_calls: snapshot_calls.clone(),
+            }),
+            window_lease::LeaseConfig {
+                lock_dir: dir.path().join("locks"),
+                ..Default::default()
+            },
+            Arc::new(hid_gate::HidTypingGate::new(
+                Arc::new(StaticIdleProbe(Some(Duration::from_millis(2000)))),
+                hid_gate::HidGateConfig::default(),
+            )),
+            Arc::new(indicator::TargetWindowIndicator::new(
+                false,
+                Arc::new(indicator::NoopIndicatorBackend),
+            )),
+        );
+
+        // 1. captureFrame falls back cleanly to snapshot, computes frameHash, and honors ifNoneMatch.
+        let frame = service
+            .call("captureFrame", json!({ "app": "Safari", "format": "jpeg" }), "cf-1")
+            .unwrap();
+        assert_eq!(frame["unchanged"], false);
+        assert_eq!(frame["engine"], "snapshotFallback");
+        assert!(frame["data"].as_str().is_some_and(|s| !s.is_empty()));
+        let hash = frame["frameHash"].as_str().unwrap().to_string();
+
+        let unchanged = service
+            .call(
+                "captureFrame",
+                json!({ "app": "Safari", "ifNoneMatch": hash }),
+                "cf-2",
+            )
+            .unwrap();
+        assert_eq!(unchanged["unchanged"], true);
+        assert!(unchanged["data"].is_null());
+        assert_eq!(unchanged["bytes"], 0);
+
+        // 2. executeBatch falls back cleanly to sequential single actions with skipSnapshot=true.
+        let batch = service
+            .call(
+                "executeBatch",
+                json!({
+                    "app": "Safari",
+                    "fastPath": true,
+                    "captureFrameAfter": true,
+                    "actions": [
+                        { "type": "doubleClick", "x": 100, "y": 200 },
+                        { "type": "typeText", "text": "hello" },
+                        { "type": "wait", "ms": 1 },
+                        { "type": "pressKey", "key": "Return" }
+                    ]
+                }),
+                "eb-1",
+            )
+            .unwrap();
+        assert_eq!(batch["ok"], true);
+        assert_eq!(batch["fallback"], true);
+        assert_eq!(batch["completedCount"], 4);
+        assert_eq!(batch["totalCount"], 4);
+        assert_eq!(batch["targetWindowId"], 512);
+        assert!(batch["frame"].is_object());
+
+        let recorded = action_calls.lock().unwrap();
+        assert_eq!(recorded.len(), 3);
+        assert_eq!(recorded[0].0, ActionMethod::Click);
+        assert_eq!(recorded[0].1["clickCount"], 2);
+        assert_eq!(recorded[0].1["skipSnapshot"], true);
+        assert_eq!(recorded[0].1["fastPath"], true);
+        assert_eq!(recorded[1].0, ActionMethod::TypeText);
+        assert_eq!(recorded[2].0, ActionMethod::PressKey);
+
+        // 3. Own-app protection blocks captureFrame, executeBatch, and runSkycua.
+        let _home = crate::store::temp_home();
+        let mut settings = crate::store::settings::Settings::default();
+        settings.experimental.computer_use_own_app = false;
+        crate::store::settings::save(&settings).unwrap();
+        for (method, payload) in [
+            ("captureFrame", json!({ "app": RELEASE_APP_BUNDLE_ID })),
+            (
+                "executeBatch",
+                json!({ "app": RELEASE_APP_BUNDLE_ID, "actions": [{ "type": "wait", "ms": 1 }] }),
+            ),
+            (
+                "runSkycua",
+                json!({ "app": RELEASE_APP_BUNDLE_ID, "task": "click something" }),
+            ),
+        ] {
+            let err = service.call(method, payload, "own-check").unwrap_err();
+            assert_eq!(err.code, OWN_APP_PROTECTED, "method {method} must reject own app");
+        }
+    }
+
+    #[test]
+    fn execute_batch_enforces_hid_typing_gate_when_user_is_actively_typing() {
+        struct NoopProvider;
+        impl ComputerProvider for NoopProvider {
+            fn capabilities(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "protocolVersion": 1, "supports": {} }))
+            }
+            fn list_apps(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "apps": [] }))
+            }
+            fn list_windows(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({ "windows": [{ "index": 0, "id": 77 }] }))
+            }
+            fn snapshot(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({}))
+            }
+            fn action(&mut self, _method: ActionMethod, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({}))
+            }
+            fn shutdown(&mut self) {}
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let service = ComputerService::with_test_harness(
+            Box::new(NoopProvider),
+            window_lease::LeaseConfig {
+                lock_dir: dir.path().join("locks"),
+                ..Default::default()
+            },
+            Arc::new(hid_gate::HidTypingGate::new(
+                Arc::new(StaticIdleProbe(Some(Duration::from_millis(20)))),
+                hid_gate::HidGateConfig {
+                    quiet_threshold: Duration::from_millis(750),
+                    grace_window: Duration::from_millis(40),
+                    poll_interval: Duration::from_millis(10),
+                    enabled: true,
+                },
+            )),
+            Arc::new(indicator::TargetWindowIndicator::new(
+                false,
+                Arc::new(indicator::NoopIndicatorBackend),
+            )),
+        );
+
+        let err = service
+            .call(
+                "executeBatch",
+                json!({
+                    "app": "Safari",
+                    "windowId": 77,
+                    "actions": [{ "type": "click", "x": 10, "y": 20 }]
+                }),
+                "hid-batch",
+            )
+            .unwrap_err();
+        assert_eq!(err.code, hid_gate::USER_ACTIVELY_TYPING_CODE);
     }
 }

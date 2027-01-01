@@ -1,4 +1,5 @@
 import { forgetConversationState, sendHeldMessages } from "./conversation-state";
+import { connectPendingSends, forgetPendingSends } from "./pending-sends";
 import { clearLocalStorageKey } from "../data/local-crypto";
 import { cacheEpoch, clearTranscriptCaches, readSaved, reclaimOrphanChunks, writeSaved } from "../data/transcript-cache";
 import { keepPrefetched, startPrefetch, stopPrefetch } from "../data/prefetch";
@@ -10,6 +11,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { AccessCodeAnswer, AccessCodeRequest } from "../auth/access-code";
 import { beginSignIn, finishSignIn, forgetStoredSession, readSession, redeemHeldAccessCode, refreshStoredSession, signOut as revokeCloudSession, type SignInResult } from "../auth/native";
 import { AUTH_CONFIG, isAuthCallbackUrl, REDEEM_NOT_REACHED, revokeSession, type AccessHold, type CloudSession } from "../auth/protocol";
+import { onAnswered } from "../data/answered";
 import { HostApi, isSessionSummary, type SessionSummary } from "../data/host-api";
 import {
   handleNotificationEvent,
@@ -27,6 +29,7 @@ import {
 import {
   clearAllLiveActivities,
   clearHostLiveActivities,
+  forgetLiveActivityRequest,
   syncLiveActivitiesForSettings,
   setLiveActivityRefresher,
   syncLiveActivitiesFromSessions,
@@ -276,6 +279,11 @@ export function AppProvider({ children }: PropsWithChildren) {
         onSecondaryNotification: ({ hostId, event }) => {
           void handleNotificationEvent(hostId, event);
         },
+        // The Live Activity counts the sessions that the desk counts: those of every computer the phone is connected to.
+        onSecondarySessions: ({ host, sessions, at }) => {
+          void syncLiveActivitiesFromSessions({ hostId: host.id, hostName: hostDisplayName(host), sessions, heardAtMs: at });
+        },
+        onSecondaryGone: (hostId) => { void clearHostLiveActivities(hostId); },
       }),
     [api, device, foregroundProxy],
   );
@@ -316,8 +324,11 @@ export function AppProvider({ children }: PropsWithChildren) {
   // Messages held while not connected go as soon as the phone connects, from whatever screen is open (#983).
   const activeHostId = activeHost?.id;
   useEffect(() => {
-    if (connectionStage === "connected" && activeHostId) sendHeldMessages(activeHostId);
-  }, [activeHostId, connectionStage]);
+    if (connectionStage !== "connected" || !activeHostId) return;
+    sendHeldMessages(activeHostId);
+    // So do those the computer queued over a connection that is gone.
+    return connectPendingSends(activeHostId, api);
+  }, [activeHostId, api, connectionStage]);
   const [online, setOnline] = useState(true);
   const onlineRef = useRef(true);
   // NetInfo hands the fresh reading to its listener (below). Any failure (no native module, say) leaves the last one.
@@ -427,6 +438,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       setAccountHosts([]);
       hostPool.syncHosts({ hosts: [], accountHosts: [], foregroundHostId: null });
       forgetConversationState("");
+      await forgetPendingSends();
       connectionLogStore.reset();
       await AsyncStorage.removeItem(LOG_KEY).catch(() => undefined);
       await clearTranscriptCaches();
@@ -681,6 +693,7 @@ export function AppProvider({ children }: PropsWithChildren) {
         if (outcome.status === "rejected") {
           void clearAllLiveActivities();
           forgetConversationState("");
+          await forgetPendingSends();
           connectionLogStore.reset();
           await AsyncStorage.removeItem(LOG_KEY).catch(() => undefined);
           rawLogs = null;
@@ -892,6 +905,9 @@ export function AppProvider({ children }: PropsWithChildren) {
     });
   }, []);
 
+  // Answered on the desk, in the chat or from a notice: what the notice said is not said of the session's next request.
+  useEffect(() => onAnswered(({ sessionId }) => { void forgetLiveActivityRequest(sessionId); }), []);
+
   useEffect(() => {
     // Before what the activity shows runs out it asks the computer, and is renewed only by an answer.
     setLiveActivityRefresher(() => void refreshSessions());
@@ -1075,6 +1091,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       setActiveHost(null);
       setDashboardMode("host");
       forgetConversationState("");
+      await forgetPendingSends();
       connectionLogStore.reset();
       await AsyncStorage.removeItem(LOG_KEY).catch(() => undefined);
       await clearTranscriptCaches();
@@ -1208,6 +1225,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       disconnectHost();
     }
     forgetConversationState(JSON.stringify([hostId]).slice(0, -1) + ",");
+    await forgetPendingSends(hostId);
     void clearHostLiveActivities(hostId);
     await removeHost(hostId);
     if (onAccount) setAccountMachinePrefs(await setAccountMachineHidden(onAccount.hostId, true));

@@ -572,6 +572,7 @@ export function buildUnifiedDashboard(
     const rows = chatRows([...source.sessions]);
     for (const row of rows) {
       if (row.archived && !includeArchived) continue;
+      if (row.aside && !queryWords.length) continue;
       allItems.push(hostItemFromRow(source, row));
     }
   }

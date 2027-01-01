@@ -108,12 +108,12 @@ export function SessionTable({ containerRef, navigationRef, rows, hiddenColumns,
   });
   return (
     <div ref={containerRef} onScroll={measure} className="min-h-0 min-w-0 flex-1 overflow-auto scrollbar-thin px-4 pb-4">
-      <table aria-label="Sessions" aria-busy={loading} aria-rowcount={rows.length + 1} className="w-full table-fixed border-collapse text-left text-xs" style={{ minWidth: columns.reduce((sum, column) => sum + (width(column.id) ?? NAME_MIN), 0) }}>
+      <table aria-label="Sessions" aria-busy={loading} aria-rowcount={rows.length + 1} className="w-full table-fixed border-collapse text-left text-dense" style={{ minWidth: columns.reduce((sum, column) => sum + (width(column.id) ?? NAME_MIN), 0) }}>
         <colgroup>{columns.map(({ id }) => <col key={id} style={{ width: width(id) }} />)}</colgroup>
         <thead className="sticky top-0 z-10 bg-background">
           <tr style={{ height: HEADER_HEIGHT }} aria-rowindex={1}>
             {columns.map(({ id, label }) => (
-              <th key={id} scope="col" aria-sort={sort.column === id ? sort.direction === "asc" ? "ascending" : "descending" : "none"} className={cn("border-b border-hairline text-2xs font-medium", sort.column === id ? "text-muted-foreground" : "text-faint")}>
+              <th key={id} scope="col" aria-sort={sort.column === id ? sort.direction === "asc" ? "ascending" : "descending" : "none"} className={cn("border-b border-hairline text-support font-medium", sort.column === id ? "text-muted-foreground" : "text-faint")}>
                 <button type="button" onClick={() => onSort(id)} className="flex w-full items-center gap-1 whitespace-nowrap px-3 py-2 text-left hover:text-foreground focus-visible:outline focus-visible:outline-ring">
                   {label}
                   {sort.column === id && (sort.direction === "asc" ? <ArrowUp aria-hidden className="size-[11px]" /> : <ArrowDown aria-hidden className="size-[11px]" />)}
@@ -137,7 +137,7 @@ export function SessionTable({ containerRef, navigationRef, rows, hiddenColumns,
               data-session={row.id} data-focused={focused || undefined} style={{ height: rowHeight }}
               className={cn("scroll-mt-9 cursor-default border-b border-hairline outline-none hover:bg-selected/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50", focused && "bg-selected/50 ring-2 ring-inset ring-ring/50")}
             >
-              {columns.map(({ id }) => <td key={id} className={cn("truncate whitespace-nowrap px-3 py-0", id === "project" && "text-muted-foreground", (id === "branch" || id === "changes") && "font-mono text-xs", id === "branch" && "text-muted-foreground", id === "updated" && "text-xs text-faint")}
+              {columns.map(({ id }) => <td key={id} className={cn("truncate whitespace-nowrap px-3 py-0", id === "project" && "text-muted-foreground", (id === "branch" || id === "changes") && "font-mono text-dense", id === "branch" && "text-muted-foreground", id === "updated" && "text-dense text-faint")}
                 title={id === "status" || id === "owner" || row[id] === null ? undefined : String(row[id])}>{cell(row, id, tabbable)}</td>)}
             </tr>;
           })}
@@ -155,8 +155,8 @@ function cell(row: SessionTableRow, column: TableColumnId, tabbable: boolean): R
   if (column === "name") return <span data-session-title className="block truncate">{row.name}</span>;
   // The session's own status, icon and label ('Checks failing · PR #781'). The
   // badge mounts only for visible rows, sharing the sidebar's cached status polling.
-  if (column === "status") return row.pipeline ? <PipelineChip headline={row.pipeline.headline} suffix={row.pipeline.pr && ` · PR #${row.pipeline.pr.number}`} title={[row.status, row.pipeline.note].filter(Boolean).join("\n")} className="font-normal" /> : row.session ? <SessionStatus session={row.session} className="max-w-full text-xs text-foreground" /> : row.status ?? null;
-  if (column === "agent" && row.agent) return <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" title={String(row.agent)}>
+  if (column === "status") return row.pipeline ? <PipelineChip headline={row.pipeline.headline} suffix={row.pipeline.pr && ` · PR #${row.pipeline.pr.number}`} title={[row.status, row.pipeline.note].filter(Boolean).join("\n")} className="font-normal" /> : row.session ? <SessionStatus session={row.session} className="max-w-full text-dense text-foreground" /> : row.status ?? null;
+  if (column === "agent" && row.agent) return <span className="flex min-w-0 items-center gap-1.5 text-support text-muted-foreground" title={String(row.agent)}>
     {row.agentId && <AgentMark id={row.agentId} decorative className="size-[13px]" />}<span className="truncate">{row.agent}</span>
   </span>;
   if (column === "owner" && row.owner) return <span title={String(row.owner)} aria-label={String(row.owner)} role="img" className="inline-flex align-middle"><PersonFace name={String(row.owner)} /></span>;
@@ -174,7 +174,7 @@ function cell(row: SessionTableRow, column: TableColumnId, tabbable: boolean): R
     const icon = row.place?.kind === "machine" ? <MachineIcon machine={row.place.machine} className="size-[13px] shrink-0" />
       : row.place?.kind === "cloud" ? <Cloud aria-hidden className="size-[13px] shrink-0 text-info" />
       : <Laptop aria-hidden className="size-[13px] shrink-0" />;
-    return <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">{icon}<span className="min-w-0 truncate">{row.where}</span></span>;
+    return <span className="flex min-w-0 items-center gap-1.5 text-support text-muted-foreground">{icon}<span className="min-w-0 truncate">{row.where}</span></span>;
   }
   if (column === "changes" && row.changes !== null) return <span title="Workspace changes"><span className="text-add">+{row.additions}</span> <span className="text-del">−{row.deletions}</span></span>;
   if (column === "updated" || column === "created") {

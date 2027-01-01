@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, BackHandler, Keyboard, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from "react-native";
 import { Stack, useFocusEffect, useLocalSearchParams, usePreventRemove, useRouter } from "expo-router";
@@ -535,6 +536,6 @@ const styles = StyleSheet.create({
   rowLabel: { fontSize: 16, lineHeight: 21 },
   grow: { flex: 1, minWidth: 0 },
   tick: { width: 22, height: 22, borderRadius: 11, alignItems: "center", justifyContent: "center" },
-  agentDetail: { flexShrink: 1, fontSize: 13, lineHeight: 18 },
-  help: { fontSize: 13, lineHeight: 18, marginHorizontal: 4 },
+  agentDetail: { flexShrink: 1, ...typography.support },
+  help: { ...typography.body, marginHorizontal: 4 },
 });

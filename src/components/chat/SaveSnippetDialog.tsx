@@ -75,23 +75,23 @@ export function SaveSnippetDialog({ prompt, editing, onClose }: { prompt: string
         <DialogTitle>Save the prompt as a snippet</DialogTitle>
         <DialogDescription>Type / and its name in the composer to put this text in again.</DialogDescription>
       </DialogHeader>
-      <form className="my-4 space-y-3 text-sm" onSubmit={(event) => { event.preventDefault(); save(); }}>
+      <form className="my-4 space-y-3 text-body" onSubmit={(event) => { event.preventDefault(); save(); }}>
         <label className="block space-y-1">
-          <span className="text-xs text-muted-foreground">Name</span>
-          <div className="tx-field flex h-9 items-center rounded-[10px] px-3">
+          <span className="text-support text-muted-foreground">Name</span>
+          <div className="tx-field flex h-9 items-center rounded-lg px-3">
             <span className="font-mono text-muted-foreground">/</span>
             <input autoFocus className="w-full bg-transparent font-mono outline-none" value={name} maxLength={40} autoComplete="off" spellCheck={false}
               onChange={(event) => setName(event.target.value)} aria-describedby="snippet-name-hint" />
           </div>
-          <span id="snippet-name-hint" className="block text-xs text-muted-foreground">{!key ? "Give it a name." : everyone ? (takenThere ? `/${key} is taken in ${org!.name}.` : `Saved to ${org!.name} as /${key}.`) : taken ? `Replaces the snippet /${key}.` : `Saved as /${key}.`}</span>
+          <span id="snippet-name-hint" className="block text-support text-muted-foreground">{!key ? "Give it a name." : everyone ? (takenThere ? `/${key} is taken in ${org!.name}.` : `Saved to ${org!.name} as /${key}.`) : taken ? `Replaces the snippet /${key}.` : `Saved as /${key}.`}</span>
         </label>
         <label className="block space-y-1">
-          <span className="text-xs text-muted-foreground">Text</span>
-          <textarea {...textProps} className="tx-field max-h-60 min-h-24 w-full resize-y rounded-[10px] bg-transparent px-3 py-2 outline-none" value={text} onChange={(event) => setText(event.target.value)} />
+          <span className="text-support text-muted-foreground">Text</span>
+          <textarea {...textProps} className="tx-field max-h-60 min-h-24 w-full resize-y rounded-lg bg-transparent px-3 py-2 outline-none" value={text} onChange={(event) => setText(event.target.value)} />
         </label>
         {org && !editing && (
           <div ref={setScopeHost} className="flex flex-wrap items-center gap-3">
-            <span className="text-xs text-muted-foreground">Visible to</span>
+            <span className="text-support text-muted-foreground">Visible to</span>
             <OnyxSelect
               variant="field"
               aria-label="Visible to"
@@ -101,11 +101,11 @@ export function SaveSnippetDialog({ prompt, editing, onClose }: { prompt: string
                 { value: "me", label: "Only me" },
                 { value: "org", label: `Everyone at ${orgLabel(org.name)}` },
               ]}
-              className="h-8 min-w-[12rem] text-sm"
+              className="h-8 min-w-[12rem] text-body"
             />
           </div>
         )}
-        {org && !editing && <p className="text-xs text-muted-foreground">{everyone ? "Shows in every member’s picker. You and admins can change or delete it." : "Saved on this computer."}</p>}
+        {org && !editing && <p className="text-support text-muted-foreground">{everyone ? "Shows in every member’s picker. You and admins can change or delete it." : "Saved on this computer."}</p>}
         <button type="submit" hidden />
       </form>
       <DialogFooter>

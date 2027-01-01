@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useState } from "react";
 import {
   Image,
@@ -653,7 +654,7 @@ const styles = StyleSheet.create({
   },
   headerCopy: { flex: 1, minWidth: 0, gap: 3 },
   title: { fontSize: 20, fontWeight: "600", letterSpacing: -0.3 },
-  subtitle: { fontSize: 13, lineHeight: 18 },
+  subtitle: { ...typography.support },
   headerActions: { flexDirection: "row", alignItems: "center", gap: 8 },
   iconBtn: {
     width: 36,
@@ -673,12 +674,12 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 8,
   },
-  segmentLabel: { fontSize: 13, fontWeight: "600" },
+  segmentLabel: { ...typography.body, fontWeight: "600" },
   countBadge: {  },
-  countBadgeText: { fontSize: 12, fontWeight: "600" },
+  countBadgeText: { ...typography.support, fontWeight: "600" },
   body: { gap: 12, paddingTop: 4 },
   errorCard: { padding: 12 },
-  errorText: { fontSize: 13, lineHeight: 18 },
+  errorText: { ...typography.body },
   loadingCard: {
     padding: 20,
     flexDirection: "row",
@@ -690,14 +691,14 @@ const styles = StyleSheet.create({
   portTop: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
   portCopy: { flex: 1, minWidth: 0, gap: 3 },
   portTitleRow: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
-  portTitle: { fontSize: 15, fontWeight: "600", flexShrink: 1 },
-  portUrl: { fontFamily: MONO, fontSize: 12, lineHeight: 17 },
-  portMeta: { fontSize: 12 },
+  portTitle: { ...typography.body, fontWeight: "600", flexShrink: 1 },
+  portUrl: { fontFamily: MONO, ...typography.code },
+  portMeta: { ...typography.support },
   portTag: {  },
-  portTagText: { fontFamily: MONO, fontSize: 12, fontWeight: "600" },
+  portTagText: { fontFamily: MONO, ...typography.code, fontWeight: "600" },
   portActions: { flexDirection: "row", gap: 8 },
   pill: {  },
-  pillText: { fontSize: 12, fontWeight: "600" },
+  pillText: { ...typography.support, fontWeight: "600" },
   snapshotPanel: { gap: 12 },
   snapshotTopBar: {
     flexDirection: "row",
@@ -707,7 +708,7 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
   },
   snapshotTitleRow: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
-  snapshotHeading: { fontSize: 15, fontWeight: "600" },
+  snapshotHeading: { ...typography.heading, fontWeight: "600" },
   sourceRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   sourceChip: {
     minHeight: 34,
@@ -726,7 +727,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  sourceChipText: { fontSize: 12, fontWeight: "600" },
+  sourceChipText: { ...typography.support, fontWeight: "600" },
   frameCard: { overflow: "hidden" },
   frameChrome: {
     flexDirection: "row",
@@ -737,11 +738,11 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     gap: 8,
   },
-  frameLabel: { fontFamily: MONO, fontSize: 12, fontWeight: "600", flex: 1 },
-  frameMeta: { fontSize: 12 },
+  frameLabel: { fontFamily: MONO, ...typography.code, fontWeight: "600", flex: 1 },
+  frameMeta: { ...typography.support },
   snapshotImage: { width: "100%", height: 240 },
   frameFooter: { paddingHorizontal: 12, paddingVertical: 8 },
   emptyFrameCard: { padding: 16, gap: 6 },
-  note: { fontSize: 12, lineHeight: 18, paddingHorizontal: 4 },
+  note: { ...typography.support, paddingHorizontal: 4 },
   tabular: { fontVariant: ["tabular-nums"] },
 });

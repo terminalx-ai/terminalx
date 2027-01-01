@@ -85,7 +85,7 @@ export function RunLocationPicker({
           data-testid={testId}
           data-run-location={inCloud ? "cloud" : "local"}
           className={cn(
-            "h-7 shrink-0 gap-1.5 rounded-full border px-2 text-xs transition-colors",
+            "h-7 shrink-0 gap-1.5 rounded-full border px-2 text-dense transition-colors",
             inCloud
               ? "border-accent/35 bg-accent/10 text-foreground hover:bg-accent/15"
               : "border-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",
@@ -110,7 +110,7 @@ export function RunLocationPicker({
         sideOffset={8}
         className="w-[292px] max-w-[calc(100vw-1rem)] rounded-2xl border-border/80 p-1.5 shadow-2xl"
       >
-        <div className="px-2.5 pb-1 pt-1.5 text-xs font-medium text-muted-foreground">
+        <div className="px-2.5 pb-1 pt-1.5 text-body font-medium text-muted-foreground">
           Where this chat runs
         </div>
         <DropdownMenuRadioGroup
@@ -136,8 +136,8 @@ export function RunLocationPicker({
                   aria-hidden
                 />
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="text-xs font-medium text-foreground">{choice.label}</span>
-                  <span className="text-2xs leading-snug text-faint">{choice.description}</span>
+                  <span className="text-body font-medium text-foreground">{choice.label}</span>
+                  <span className="text-support leading-snug text-faint">{choice.description}</span>
                 </span>
               </DropdownMenuRadioItem>
             );

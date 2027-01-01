@@ -23,7 +23,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn(), open: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn() }));
 vi.mock("./AppShell", () => ({ TITLEBAR_INSET: 78 }));
 vi.mock("@/components/account/AccountSidebarEntry", () => ({ AccountSidebarEntry: () => null }));
-vi.mock("@/lib/automations", () => ({ getAutomationStore: () => ({ automations: [], runs: {}, loaded: true }), loadAutomationRuns: vi.fn(async () => {}), subscribeAutomationStore: () => () => {}, useAutomationStore: () => ({ automations: [] }) }));
+vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: [] }) }));
 
 const { ProjectRail } = await import("./ProjectRail");
 const { LocalSectionDialogs } = await import("@/components/session/LocalSectionDialogs");
@@ -425,6 +425,14 @@ describe("personal local sections", () => {
     });
     const toast = await screen.findByTestId("agent-sidebar-edit-toast");
     expect(toast.textContent).toContain("Sidebar updated by Portfolio Manager");
+    const answer = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementationOnce(async (command: string) => { throw new Error(`${command}: the sections changed since`); });
+    fireEvent.click(within(toast).getByRole("button", { name: "Undo" }));
+    // An Undo that fails says so, and stays to be tried again.
+    const { getErrorToasts, dismissError } = await import("@/lib/errorToasts");
+    await waitFor(() => expect(getErrorToasts().map((entry) => entry.action)).toContain("Couldn't undo the sidebar change"));
+    for (const entry of getErrorToasts()) dismissError(entry.id);
+    mocks.invoke.mockImplementation(answer);
     fireEvent.click(within(toast).getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("edit_local_section", {
       edit: { kind: "revert", editId: "edit-42" },

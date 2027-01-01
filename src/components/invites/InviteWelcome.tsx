@@ -80,7 +80,7 @@ function checkedAgo(checkedAt: number, now = Date.now()): string {
 /** The organization's mark: its initial on a coloured square, as the Settings menu draws it larger. */
 export function InviteOrgMark({ name, size = "md" }: { name: string; size?: "sm" | "md" }) {
   return (
-    <span aria-hidden className={cn("grid shrink-0 place-items-center rounded-md bg-[#f2766b] font-semibold text-[#1b1214]", size === "md" ? "size-9 text-sm" : "size-7 text-xs")}>
+    <span aria-hidden className={cn("grid shrink-0 place-items-center rounded-md bg-[#f2766b] font-semibold text-[#1b1214]", size === "md" ? "size-9 text-body" : "size-7 text-body")}>
       {name.trim().charAt(0).toUpperCase() || "?"}
     </span>
   );
@@ -183,13 +183,13 @@ export function InviteWelcome({ invite, onClose }: { invite: MyInvite; onClose: 
         <div className="mx-auto w-full max-w-[680px]">
           <div className="flex items-center gap-2.5">
             <InviteOrgMark name={organization} />
-            <span className="min-w-0 truncate text-xs text-muted-foreground">{organization}</span>
+            <span className="min-w-0 truncate text-support text-muted-foreground">{organization}</span>
           </div>
-          <h1 id="invite-welcome-title" className="mt-4 text-2xl leading-8 font-semibold tracking-[-0.01em] break-words">
+          <h1 id="invite-welcome-title" className="mt-4 text-title leading-8 font-semibold tracking-[-0.01em] break-words">
             Welcome to {organization}
           </h1>
           {inviter && (
-            <div className="mt-1.5 flex items-center gap-2 text-xs text-muted-foreground">
+            <div className="mt-1.5 flex items-center gap-2 text-support text-muted-foreground">
               <Avatar name={inviter} size="sm" decorative />
               <span className="min-w-0 break-words">
                 {inviter} invited you as {role}
@@ -197,7 +197,7 @@ export function InviteWelcome({ invite, onClose }: { invite: MyInvite; onClose: 
             </div>
           )}
           {welcome && (
-            <p className="mt-5 max-w-[600px] text-sm leading-[22px]">
+            <p className="mt-5 max-w-[600px] text-body leading-[1.4]">
               {allReady
                 ? `Your team already connected everything a cloud session needs. Accept, and you can start one right away from ${thisComputer} or your phone.`
                 : `Your team connected most of what a cloud session needs. Accept, and you can start a session from ${thisComputer} or your phone.`}
@@ -205,16 +205,16 @@ export function InviteWelcome({ invite, onClose }: { invite: MyInvite; onClose: 
           )}
 
           {loadError ? (
-            <p role="alert" className="mt-8 text-xs text-muted-foreground">
+            <p role="alert" className="mt-8 text-support text-muted-foreground">
               {loadError}
             </p>
           ) : !welcome ? (
-            <div role="status" className="mt-8 flex items-center gap-2 text-xs text-muted-foreground">
+            <div role="status" className="mt-8 flex items-center gap-2 text-support text-muted-foreground">
               <ProcessingMark tone="current" decorative className="size-4" /> Checking what {organization} has ready…
             </div>
           ) : (
             <>
-              <div className="mt-8 mb-2 flex items-baseline justify-between text-xs">
+              <div className="mt-8 mb-2 flex items-baseline justify-between text-body">
                 <span className="font-medium">
                   Ready for you
                   {!allReady && <span className="ml-1.5 font-normal text-muted-foreground">{ready} of {lines.length}</span>}
@@ -226,8 +226,8 @@ export function InviteWelcome({ invite, onClose }: { invite: MyInvite; onClose: 
                   <li key={line.key} className="flex items-center gap-3.5 border-t border-hairline py-3 first:border-t-0">
                     <line.icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
                     <div className="min-w-0 flex-1">
-                      <div className="text-xs font-medium">{line.title}</div>
-                      <div className="truncate text-xs text-muted-foreground" title={line.detail}>
+                      <div className="text-body font-medium">{line.title}</div>
+                      <div className="truncate text-support text-muted-foreground" title={line.detail}>
                         {line.detail}
                       </div>
                     </div>
@@ -236,7 +236,7 @@ export function InviteWelcome({ invite, onClose }: { invite: MyInvite; onClose: 
                 ))}
               </ul>
               {welcome.admins.length > 0 && (
-                <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
+                <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-body">
                   <span className="text-muted-foreground">Admins</span>
                   {welcome.admins.map((admin) => (
                     <span key={admin.name} className="flex items-center gap-2">
@@ -248,7 +248,7 @@ export function InviteWelcome({ invite, onClose }: { invite: MyInvite; onClose: 
                 </div>
               )}
               {welcome.seatCovered && (
-                <div className="mt-2.5 flex items-center gap-2 text-xs text-muted-foreground">
+                <div className="mt-2.5 flex items-center gap-2 text-support text-muted-foreground">
                   <CreditCard aria-hidden className="size-3.5" />
                   Your seat is covered by {possessive(organization)} Teams plan.
                 </div>
@@ -262,7 +262,7 @@ export function InviteWelcome({ invite, onClose }: { invite: MyInvite; onClose: 
             <Button variant="ghost" busy={busy === "decline"} disabled={busy === "accept"} onClick={() => void decline()}>Decline</Button>
           </div>
           {error && (
-            <p role="alert" className="mt-3 text-xs text-destructive">
+            <p role="alert" className="mt-3 text-body text-destructive">
               {error}
             </p>
           )}
@@ -311,5 +311,5 @@ export function inertOutside(card: HTMLElement): () => void {
 }
 
 function Note({ children }: { children: ReactNode }) {
-  return <p className="mt-5 max-w-[680px] text-xs leading-5 text-muted-foreground">{children}</p>;
+  return <p className="mt-5 max-w-[680px] text-support leading-5 text-muted-foreground">{children}</p>;
 }

@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import { otherFolder, type RowAsk } from "@/components/dashboard/askInPlace";
-import { buildTranscript } from "@/lib/transcript";
+import { openWaits, type OpenAsk } from "@/components/dashboard/askInPlace";
 import { useTabLogEvents } from "@/lib/agentEvents";
 import { DEV_SCOPE_NOTICE, EXPIRED_DECISION_NOTE, LIVE_NOT_CONNECTED, decideCloudAgent, decisionFor, expiredDecisionFor, getCloudAgents, followCloudAgentTab, isDevScope, readCloudAgentTab, takesLiveCommands, useCloudAgents } from "@/lib/cloudAgents";
 import { getAccount } from "@/lib/account";
@@ -26,12 +25,6 @@ import { cloudWorkspaceKey } from "@/types/target";
  */
 
 export type RemoteSession = CloudDashboardSession | MachineDashboardSession;
-
-export interface RemoteAsk {
-  sessionId: string;
-  tabId: string;
-  ask: RowAsk;
-}
 
 export function remoteScope(session: RemoteSession): CloudAgentScope {
   return isCloudDashboardSession(session) ? { organizationId: session.orgId, workspaceId: session.workspaceId } : machineAgentScope(session.machineId);
@@ -72,7 +65,7 @@ export function cloudAccessBlocked(session: Pick<CloudDashboardSession, "orgId" 
 }
 
 /** The oldest open request of a remote session's waiting tab; null until it is read, and where it cannot be. */
-export function useRemoteAsk(session: RemoteSession | null): RemoteAsk | null {
+export function useRemoteAsk(session: RemoteSession | null): OpenAsk | null {
   const sessionId = session?.sessionId ?? "";
   const tab = session?.tabs.find((candidate) => candidate.status === "waiting");
   // A VM that needs recovery waits for no answer.
@@ -96,11 +89,9 @@ export function useRemoteAsk(session: RemoteSession | null): RemoteAsk | null {
   }, [organizationId, workspaceId, sessionId, tabId, client, heard]);
   const { events } = useTabLogEvents(sessionId, tabId);
   return useMemo(() => {
-    if (!tabId || !events.length) return null;
-    const ask = buildTranscript(events, true).pendingAsks[0];
+    if (!tabId) return null;
     // Nothing here knows which folder is the session's own over there, so the one a command runs in is always named.
-    const folder = ask?.kind === "permission" ? otherFolder(ask.cwd, undefined) : undefined;
-    return ask ? { sessionId, tabId, ask: folder ? { ...ask, folder } : ask } : null;
+    return openWaits(events, sessionId, tabId, undefined)[0]?.ask ?? null;
   }, [events, sessionId, tabId]);
 }
 

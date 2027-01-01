@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ things: [] as unknown[], store: { view: "project", selectedSessionId: null as string | null }, open: vi.fn() }));
 vi.mock("@/lib/sessions", () => ({ useSessionStore: () => mocks.store }));
-vi.mock("@/lib/desk", () => ({ useDesk: () => ({ things: mocks.things }) }));
+vi.mock("@/lib/deskState", () => ({ useDesk: () => ({ things: mocks.things }), useDeskThings: () => mocks.things }));
 vi.mock("@/lib/deskOpen", () => ({ openThing: mocks.open, sessionOf: (thing: { session?: { id: string } }) => thing.session?.id ?? null }));
 
 const { NeedsYouLine } = await import("./NeedsYouLine");

@@ -107,7 +107,7 @@ export function StartScreen({ onOpenSettings, hasCloud = false }: {
       <div
         aria-hidden
         className={cn(
-          "pointer-events-none absolute inset-3 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent/70 bg-background/90 text-sm font-medium transition-opacity",
+          "pointer-events-none absolute inset-3 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent/70 bg-background/90 text-body font-medium transition-opacity",
           dragging ? "opacity-100" : "opacity-0",
         )}
       >

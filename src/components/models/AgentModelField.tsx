@@ -37,7 +37,7 @@ export function AgentModelField({
           aria-label={`${label}: ${[agent, model, effort].filter(Boolean).join(", ")}`}
           data-testid={testIdPrefix}
           className={cn(
-            "tx-control flex h-9 w-full min-w-0 items-center justify-between gap-2 rounded-xl px-3 text-xs text-foreground outline-none transition-colors focus-visible:border-ring/50 focus-visible:ring-2 focus-visible:ring-ring/20 disabled:opacity-60 data-[state=open]:border-hairline-strong",
+            "tx-control flex h-9 w-full min-w-0 items-center justify-between gap-2 rounded-xl px-3 text-body text-foreground outline-none transition-colors focus-visible:border-ring/50 focus-visible:ring-2 focus-visible:ring-ring/20 disabled:opacity-60 data-[state=open]:border-hairline-strong",
             className,
           )}
         >

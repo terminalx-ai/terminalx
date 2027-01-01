@@ -201,7 +201,7 @@ describe("CloudCreateWorkspace", () => {
     expect((screen.getByLabelText("VM name") as HTMLInputElement).value).toBe("app");
     const branchInput = screen.getByLabelText("Base branch of acme/lib") as HTMLInputElement;
     expect(branchInput.placeholder).toBe("trunk");
-    expect(branchInput.className).toContain("text-xs");
+    expect(branchInput.className).toContain("text-code");
     expect(branchInput.className).not.toContain("text-sm");
     expect(document.querySelectorAll("select")).toHaveLength(0);
     await create();

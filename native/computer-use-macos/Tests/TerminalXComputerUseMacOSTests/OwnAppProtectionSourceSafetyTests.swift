@@ -76,6 +76,29 @@ final class OwnAppProtectionSourceSafetyTests: XCTestCase {
         XCTAssertFalse(source.contains("ALLOW_OWN_WINDOWS"))
     }
 
+    func testCaptureFrameAndExecuteBatchEnforceOwnAppAndSecureFieldSafety() throws {
+        let source = try agentEntrypointSource()
+
+        let captureFrame = try functionBody(named: "captureFrame", in: source)
+        let captureRefusal = try XCTUnwrap(captureFrame.range(of: "OwnAppProtection.errorCode"))
+        let captureRestore = try XCTUnwrap(captureFrame.range(of: "try recoverWindow("))
+        XCTAssertLessThan(captureRefusal.lowerBound, captureRestore.lowerBound)
+        XCTAssertTrue(captureFrame.contains("OwnAppProtection.screenshotRefusal"))
+        XCTAssertFalse(captureFrame.contains("TreeRenderer("))
+
+        let executeBatch = try functionBody(named: "executeBatch", in: source)
+        let batchRefusal = try XCTUnwrap(executeBatch.range(of: "OwnAppProtection.errorCode"))
+        let batchRestore = try XCTUnwrap(executeBatch.range(of: "try recoverWindow("))
+        XCTAssertLessThan(batchRefusal.lowerBound, batchRestore.lowerBound)
+        XCTAssertTrue(executeBatch.contains("runFencedKeyboardAction("))
+        XCTAssertFalse(executeBatch.contains("TreeRenderer("))
+
+        let fencedKeyboard = try functionBody(named: "runFencedKeyboardAction", in: source)
+        XCTAssertTrue(fencedKeyboard.contains("try requireTargetWindowFocused("))
+        XCTAssertTrue(fencedKeyboard.contains("try refuseKeyboardIntoSecureField("))
+        XCTAssertTrue(fencedKeyboard.contains("try self.refuseKeyboardIntoProtectedApp()"))
+    }
+
     private func functionBody(named name: String, in source: String, prefix: String = "private func ") throws -> String {
         let start = try XCTUnwrap(source.range(of: "\(prefix)\(name)("), "missing \(name)")
         let rest = source[start.upperBound...]

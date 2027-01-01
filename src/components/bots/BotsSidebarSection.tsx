@@ -113,7 +113,7 @@ function BotsList({ groups }: { groups: BotSidebarGroup[] }) {
       notes={
         <>
           {store.error && (
-            <p role="alert" className="flex items-center gap-1 px-2.5 py-1 text-xs text-destructive" title={store.error}>
+            <p role="alert" className="flex items-center gap-1 px-2.5 py-1 text-body text-destructive" title={store.error}>
               <span className="min-w-0 flex-1">Couldn't read the bots: {store.error}</span>
               <WithTooltip label="Read the bots again">
                 <Button variant="ghost" size="icon-xs" aria-label="Read the bots again" onClick={() => void reloadBots()}>
@@ -123,7 +123,7 @@ function BotsList({ groups }: { groups: BotSidebarGroup[] }) {
             </p>
           )}
           {store.unreadable > 0 && (
-            <p className="px-2.5 py-1 text-xs text-warning" data-testid="bots-sidebar-unreadable">
+            <p className="px-2.5 py-1 text-body text-warning" data-testid="bots-sidebar-unreadable">
               {unreadableText(store.unreadable)}
             </p>
           )}
@@ -151,7 +151,7 @@ function BotsList({ groups }: { groups: BotSidebarGroup[] }) {
     >
       {store.loaded && !store.error && store.bots.length === 0 && store.unreadable === 0 && (
         <div
-          className="flex flex-col gap-1.5 rounded-lg px-2 py-1.5 text-xs text-faint"
+          className="flex flex-col gap-1.5 rounded-lg px-2 py-1.5 text-support text-faint"
           data-testid="bots-sidebar-empty"
         >
           <span className="sr-only">{NO_BOTS_TEXT}</span>
@@ -161,7 +161,7 @@ function BotsList({ groups }: { groups: BotSidebarGroup[] }) {
               size="xs"
               onClick={() => openNewBotModal()}
               data-testid="bots-sidebar-empty-hire"
-              className="h-7 flex-1 justify-start gap-1.5 rounded-lg bg-card/60 px-2.5 text-xs font-medium text-foreground hover:bg-card"
+              className="h-7 flex-1 justify-start gap-1.5 rounded-lg bg-card/60 px-2.5 text-body font-medium text-foreground hover:bg-card"
             >
               <Plus className="size-3.5 shrink-0" />
               <span>New bot</span>
@@ -171,7 +171,7 @@ function BotsList({ groups }: { groups: BotSidebarGroup[] }) {
               size="xs"
               onClick={() => setBotsSidebarSkipped(true)}
               data-testid="bots-sidebar-skip"
-              className="h-7 shrink-0 rounded-lg px-2 text-xs text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+              className="h-7 shrink-0 rounded-lg px-2 text-body text-muted-foreground hover:bg-surface-hover hover:text-foreground"
             >
               Skip
             </Button>
@@ -288,20 +288,20 @@ const BotGroup = memo(function BotGroup({ group }: { group: BotSidebarGroup }) {
                     <span className="flex min-w-0 items-baseline gap-1.5">
                       <span
                         className={cn(
-                          "min-w-0 truncate text-sm font-normal transition-colors",
+                          "min-w-0 truncate text-body font-normal transition-colors",
                           showRole ? "max-w-[65%] shrink-0" : "flex-1",
                           parentSelected ? "text-foreground" : "text-foreground/90 group-hover/row:text-foreground",
                         )}
                       >
                         {bot.name}
                       </span>
-                      {showRole && <span className="min-w-0 truncate text-xs text-faint">{bot.roleTitle}</span>}
+                      {showRole && <span className="min-w-0 truncate text-support text-faint">{bot.roleTitle}</span>}
                     </span>
                   );
                 })()}
                 <span
                   className={cn(
-                    showStatusLine ? "truncate text-xs leading-tight" : "sr-only",
+                    showStatusLine ? "truncate text-body leading-tight" : "sr-only",
                     bot.paused
                       ? "text-warning"
                       : doing?.state === "waiting"
@@ -321,7 +321,7 @@ const BotGroup = memo(function BotGroup({ group }: { group: BotSidebarGroup }) {
 
             {trouble ? (
               <span
-                className={cn("shrink-0 pr-1 text-xs font-medium text-destructive", yieldsToRowActions)}
+                className={cn("shrink-0 pr-1 text-body font-medium text-destructive", yieldsToRowActions)}
                 title={`Couldn't read what needs you: ${trouble}`}
                 data-testid="bot-row-needs-you-error"
               >
@@ -330,7 +330,7 @@ const BotGroup = memo(function BotGroup({ group }: { group: BotSidebarGroup }) {
             ) : asking > 0 ? (
               <span
                 className={cn(
-                  "inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-warning/15 px-1.5 font-mono text-xs font-medium tabular-nums text-warning",
+                  "inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-warning/15 px-1.5 font-mono text-code font-medium tabular-nums text-warning",
                   yieldsToRowActions,
                 )}
                 title={`${asking} need${asking === 1 ? "s" : ""} you`}
@@ -417,7 +417,7 @@ const BotGroup = memo(function BotGroup({ group }: { group: BotSidebarGroup }) {
       </ContextMenu>
 
       {error && (
-        <p role="alert" className="px-2.5 py-1 text-xs text-destructive" data-testid="bot-row-pause-error">
+        <p role="alert" className="px-2.5 py-1 text-body text-destructive" data-testid="bot-row-pause-error">
           {error}
         </p>
       )}
@@ -462,4 +462,4 @@ const BotGroup = memo(function BotGroup({ group }: { group: BotSidebarGroup }) {
   );
 });
 
-const quietRow = "flex h-8 w-full min-w-0 items-center rounded-lg pl-3 pr-2 text-left text-xs text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50";
+const quietRow = "flex h-8 w-full min-w-0 items-center rounded-lg pl-3 pr-2 text-left text-body text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50";

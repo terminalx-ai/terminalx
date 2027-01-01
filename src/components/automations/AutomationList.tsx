@@ -151,7 +151,7 @@ export function AutomationList({ rows, actions, children }: {
       {children}
       {sections.length === 0 && narrowed && (
         <div role="status" className="flex flex-col items-center gap-3 py-10 text-center">
-          <p className="text-sm text-muted-foreground">No automation is like that.</p>
+          <p className="text-body text-muted-foreground">No automation is like that.</p>
           <Button variant="secondary" size="sm" onClick={clear}>Clear filters</Button>
         </div>
       )}

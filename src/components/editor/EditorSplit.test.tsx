@@ -92,7 +92,7 @@ it("dispatches media before text reading and keeps SVG save behavior while navig
   act(() => liveEditorsFor("/workspace/logo.svg")[0].view.dispatch({ changes: { from: 0, to: 6, insert: '<svg id="edited"/>' } }));
   expect(getEditors().editors.find((e) => e.id === svg)?.dirty).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(fs.writeText).toHaveBeenCalledWith("/workspace/logo.svg", '<svg id="edited"/>'));
+  await waitFor(() => expect(fs.writeText).toHaveBeenCalledWith("/workspace/logo.svg", '<svg id="edited"/>', 1));
   act(() => { expect(openSplitFile(CHECKOUT, "/workspace", "photo.png")).toBe(image); });
   expect(container.querySelectorAll('[role="tab"]')).toHaveLength(2);
   expect(fs.readText).toHaveBeenCalledTimes(1);
@@ -156,7 +156,7 @@ it("keeps the diff, entire file, and unsaved editor mounted across guarded mode 
   expect(liveEditorsFor("/workspace/app.ts")[0].view).toBe(editor);
   fireEvent.click(screen.getByRole("radio", { name: "Edit" }));
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(fs.writeText).toHaveBeenCalledWith("/workspace/app.ts", "unsaved\n"));
+  await waitFor(() => expect(fs.writeText).toHaveBeenCalledWith("/workspace/app.ts", "unsaved\n", 1));
 });
 
 it("warns on external changes and protects a dirty buffer on re-entering Edit", async () => {

@@ -16,7 +16,7 @@ export function SearchToggle({ label, pressed, onClick, children, text }: { labe
         aria-pressed={pressed}
         onClick={onClick}
         className={cn(
-          "flex h-7 items-center gap-1.5 rounded-[9px] px-2.5 text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
+          "flex h-7 items-center gap-1.5 rounded-md px-2.5 text-body font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
           pressed ? "bg-accent/15 text-accent ring-1 ring-inset ring-accent/40" : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
         )}
       >
@@ -32,7 +32,7 @@ export function SearchToggle({ label, pressed, onClick, children, text }: { labe
         aria-pressed={pressed}
         onClick={onClick}
         className={cn(
-          "rounded-[9px] p-1 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
+          "rounded-md p-1 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
           pressed ? "bg-selected text-foreground shadow-hairline" : "text-faint hover:text-foreground",
         )}
       >

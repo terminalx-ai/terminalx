@@ -1,6 +1,7 @@
 /**
  * Prompt builders and URL helpers for agent-driven Git/PR actions (PRO-253).
  */
+import { getPrefs } from "@/lib/prefs";
 
 export interface CreatePrPromptInput {
   branch?: string | null;
@@ -11,6 +12,17 @@ export interface CreatePrPromptInput {
   body?: string | null;
   templatePath?: string | null;
   extraInstructions?: string | null;
+  /** Whether the agent may stack pull requests; what the person chose in Settings when left out. */
+  mayStack?: boolean;
+}
+
+/** What "Let agents stack pull requests" (Settings, Git) tells the agent that is to open one. */
+export const STACK_INSTRUCTIONS =
+  "You may split this work into pull requests that build on each other, with `gh stack`, when that makes them easier to review. If `gh stack` is not installed, open one pull request and say so.";
+
+/** What the person wants every pull request to follow: their own words, and whether it may be a stack. */
+export function createPrInstructions(own?: string | null, mayStack = getPrefs().useStackedPrs): string {
+  return [own?.trim(), mayStack && STACK_INSTRUCTIONS].filter(Boolean).join("\n\n");
 }
 
 /**
@@ -47,7 +59,7 @@ export function buildCreatePrPrompt(input: CreatePrPromptInput = {}): string {
     "5. Report the created PR URL when done. Do not merge the pull request.",
   ];
 
-  const extra = input.extraInstructions?.trim();
+  const extra = createPrInstructions(input.extraInstructions, input.mayStack);
   if (extra) {
     lines.push("", "Additional PR instructions:", extra);
   }

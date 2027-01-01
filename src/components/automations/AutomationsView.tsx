@@ -23,7 +23,8 @@ import { ResidentPersonasSection } from "./ResidentPersonasSection";
 import { AutomationDescribe } from "./AutomationDescribe";
 import { AutomationList, type AutomationRowModel } from "./AutomationList";
 import { EarlierRuns, LastRun, NoRuns, type RunFilter } from "./AutomationRuns";
-import { didNotWork, isLive, RUN_LABEL, runTone } from "./automationState";
+import { endedBadly, waitsInQueue } from "@/lib/automationOutcome";
+import { didNotWork, isLive, mayNotHaveWorked, RUN_LABEL, runTone } from "./automationState";
 import { AutomationEditor, type AutomationEditorPrefill } from "@/components/automations/AutomationEditor";
 import { AutomationStarterDialog, AutomationStarters, type StarterKind } from "@/components/automations/AutomationStarters";
 import { openSchedulesDialog } from "@/components/cloud/CloudSchedulesDialog";
@@ -246,7 +247,7 @@ export function AutomationsView({
   }, [catalog.orgs, organizationId]);
 
   // Why a run failed is the first thing asked of it, so the list says it without being opened.
-  const failing = owned.filter((automation) => automation.id !== selectedId && didNotWork(automation.lastOutcome) && !awayFrom(automation)).slice(0, 6);
+  const failing = owned.filter((automation) => automation.id !== selectedId && mayNotHaveWorked(automation.lastOutcome) && !awayFrom(automation)).slice(0, 6);
   const failingKey = failing.map((automation) => `${automation.id}@${automation.lastRunAt ?? ""}`).join(" ");
   useEffect(() => {
     for (const automation of failing) void loadAutomationRuns(automation.id).catch(() => {});
@@ -312,7 +313,13 @@ export function AutomationsView({
     setStoppingRunId(run.runId);
     setError(null);
     try {
-      await agent.stop(run.sessionId, tabId);
+      // Its message still waits behind someone else's turn there: that goes on, and the message is taken back.
+      if (waitsInQueue(run)) {
+        if (!run.continued?.item) throw new Error("Its message waits in the session. Open the session and delete it from the queue there.");
+        await agent.changeHeldQueue(run.sessionId, tabId, { type: "delete", id: run.continued.item });
+      } else {
+        await agent.stop(run.sessionId, tabId);
+      }
       await Promise.all([
         selected ? loadAutomationRuns(selected.id) : Promise.resolve(),
         refreshAutomations(),
@@ -451,7 +458,8 @@ export function AutomationsView({
       }}
     />
   );
-  const failure = error && <Notice tone="failed" onDismiss={() => setError(null)}><span className="break-words text-foreground">{error}</span></Notice>;
+  // Said below, with what to do, when it is why the list could not be read.
+  const failure = error && error !== store.error && <Notice tone="failed" onDismiss={() => setError(null)}><span className="break-words text-foreground">{error}</span></Notice>;
 
   if (selected) {
     const place = placeOf(selected);
@@ -477,7 +485,7 @@ export function AutomationsView({
             </span>
           }
           actions={<>
-            <label className="me-1 flex h-8 items-center gap-2 text-xs text-muted-foreground">
+            <label className="me-1 flex h-8 items-center gap-2 text-body text-muted-foreground">
               {selected.enabled ? "On" : "Off"}
               <Switch
                 checked={selected.enabled}
@@ -541,10 +549,10 @@ export function AutomationsView({
                   ? (selected.baseRef ? `A new worktree each run, from ${selected.baseRef}` : "A new worktree each run")
                   : (selected.reuseSession ? "The same conversation each run" : "An existing session"),
               },
-              !watches && selected.schedule.kind === "cron" && { label: "Cron", value: <code className="font-mono text-xs">{selected.schedule.cron}</code> },
+              !watches && selected.schedule.kind === "cron" && { label: "Cron", value: <code className="font-mono text-code">{selected.schedule.cron}</code> },
               !watches && { label: "Time zone", value: selected.schedule.timezone },
               watches && { label: "At once", value: `Up to ${(selected.eventTrigger ?? selected.issueTrigger)!.maxRunsPerTick} new runs each time it looks` },
-              selected.precheck && { label: "First check", value: <><code className="font-mono text-xs">{selected.precheck.command}</code> <span className="text-muted-foreground">runs first; nothing starts when it prints nothing</span></> },
+              selected.precheck && { label: "First check", value: <><code className="font-mono text-code">{selected.precheck.command}</code> <span className="text-muted-foreground">runs first; nothing starts when it prints nothing</span></> },
               selected.runTimeoutMinutes != null && { label: "Time limit", value: <span data-testid="automation-timeout">{selected.runTimeoutMinutes} minutes</span> },
             ]}
           />
@@ -565,12 +573,13 @@ export function AutomationsView({
     const watches = !!(automation.issueTrigger || automation.eventTrigger);
     const refused = isRefusedItsAgent(automation);
     const off = automation.enabled ? null : offWord(automation);
-    const failed = didNotWork(automation.lastOutcome) && !outcome?.waiting;
+    const lastEnded = automationStore.runs[automation.id]?.find((run) => mayNotHaveWorked(run.status));
+    const failed = (didNotWork(automation.lastOutcome) || (mayNotHaveWorked(automation.lastOutcome) && !!lastEnded && endedBadly(lastEnded))) && !outcome?.waiting;
     // One that was switched off is dealt with. One that ran its only time and failed is not.
     const attention = off !== "Paused" && (failed || !!outcome?.waiting || !!pollState?.lastPollError || !!pollState?.notice || refused);
     const why = refused
       ? `${agentOf(automation.id)?.name ?? agentName(automation.harness)} is not started on tickets. Choose another agent.`
-      : pollState?.lastPollError ?? pollState?.notice ?? (failed ? automationStore.runs[automation.id]?.find((run) => didNotWork(run.status))?.error : null);
+      : pollState?.lastPollError ?? pollState?.notice ?? (failed ? automationStore.runs[automation.id]?.find(endedBadly)?.error : null);
     const next = off ? off : away ? "Not connected" : watches
       ? (pollState?.lastPolledAt ? `Looked ${ago(Date.parse(pollState.lastPolledAt), nowMs)}` : "Waiting for its first look")
       : (relativeNext(automation.nextRunAt, nowMs) ? `Next ${relativeNext(automation.nextRunAt, nowMs)}` : "Scheduled");
@@ -586,8 +595,8 @@ export function AutomationsView({
       off,
       attention,
       detail: attention && why
-        ? <p className={cn("line-clamp-2 break-words ps-7 text-xs", failed || pollState?.lastPollError ? "text-destructive" : "text-muted-foreground")}>{why}</p>
-        : place && away ? <p className="ps-7 text-xs text-faint">{heard(place)}. It goes on there.</p> : undefined,
+        ? <p className={cn("line-clamp-2 break-words ps-7 text-body", failed || pollState?.lastPollError ? "text-destructive" : "text-muted-foreground")}>{why}</p>
+        : place && away ? <p className="ps-7 text-support text-faint">{heard(place)}. It goes on there.</p> : undefined,
       kind: automationTriggerKind(automation),
       where: "local",
       order: live ? 0 : watches ? Number.MAX_SAFE_INTEGER : Date.parse(automation.nextRunAt) || Number.MAX_SAFE_INTEGER,
@@ -607,10 +616,11 @@ export function AutomationsView({
     };
   });
   const starters = <AutomationStarters onChoose={setStarter} />;
-  const nothingYet = (
+  // Not known is not none: made again, every automation would run twice once the list is back.
+  const nothingYet = !store.error && (
     <section aria-label="Examples" data-testid="automations-empty-state">
-      <h2 className="text-sm font-medium text-foreground">Nothing runs by itself yet</h2>
-      <p className="mt-1 mb-3 max-w-[60ch] text-sm text-muted-foreground">Say above what you want done and when, or start from one of these. What each run did shows up here.</p>
+      <h2 className="text-body font-medium text-foreground">Nothing runs by itself yet</h2>
+      <p className="mt-1 mb-3 max-w-[60ch] text-body text-muted-foreground">Say above what you want done and when, or start from one of these. What each run did shows up here.</p>
       {starters}
     </section>
   );
@@ -652,6 +662,13 @@ export function AutomationsView({
       </PageHeader>
 
       {failure}
+      {store.error && (
+        <div data-testid="automations-unreadable">
+          <Notice tone="failed" title={`The automations on ${thisComputer} cannot be read`} action={<Button variant="secondary" size="sm" busy={refreshing} onClick={() => void refresh()}>Try again</Button>}>
+            <span className="break-words">{store.error}</span>
+          </Notice>
+        </div>
+      )}
       {reviews(null)}
 
       {drafts.length > 0 && (
@@ -676,7 +693,7 @@ export function AutomationsView({
       {organizationId ? (
         <OrganizationAutomationsList organizationId={organizationId} listVersion={listVersion} locals={rows} localLoading={!automationStore.loaded} actions={refreshButton} empty={nothingYet} />
       ) : !automationStore.loaded ? (
-        <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading automations…</p>
+        <p role="status" className="flex items-center gap-2 text-body text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading automations…</p>
       ) : none ? nothingYet : <AutomationList rows={rows} actions={refreshButton} />}
 
       {isSignedOut && (
@@ -732,7 +749,7 @@ function Instructions({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
   return (
     <div>
-      <p className={cn("max-w-[72ch] whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground", long && !open && "line-clamp-5")}>{text}</p>
+      <p className={cn("max-w-[72ch] whitespace-pre-wrap break-words text-body leading-relaxed text-foreground", long && !open && "line-clamp-5")}>{text}</p>
       {long && <Button variant="ghost" size="sm" className="-ms-2.5 mt-1" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Show less" : "Show all of it"}</Button>}
     </div>
   );

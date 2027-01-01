@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { memo, useCallback, useMemo } from "react";
 import { FlatList, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -67,8 +68,8 @@ const styles = StyleSheet.create({
   cardBottom: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomLeftRadius: 14, borderBottomRightRadius: 14, paddingBottom: 14 },
   logRow: { flexDirection: "row", gap: 10 },
   logRowStacked: { flexDirection: "column", gap: 2 },
-  logTime: { minWidth: 70, flexShrink: 0, fontSize: 12, fontVariant: ["tabular-nums"] },
-  logDetail: { fontSize: 12, marginTop: 2 },
-  detail: { fontSize: 13, lineHeight: 19 },
+  logTime: { minWidth: 70, flexShrink: 0, ...typography.support, fontVariant: ["tabular-nums"] },
+  logDetail: { ...typography.support, marginTop: 2 },
+  detail: { ...typography.support },
   flex: { flex: 1, minWidth: 0 },
 });

@@ -42,7 +42,7 @@ export function LinuxComputerSetup({ target }: { target: Extract<ComputerTarget,
   const held = attachment?.status === "releaseAvailable" || attachment?.status === "fenced";
   return <section aria-label="Linux setup" className="space-y-5 pt-3">
     <div className="space-y-2">
-      <h4 className="text-sm font-medium text-foreground">Who is using it</h4>
+      <h4 className="text-body font-medium text-foreground">Who is using it</h4>
       <p className="break-all text-muted-foreground">{target.runtime} · <span className="font-mono">{target.id.slice(0, 12)}</span>. One agent at a time: its desktop, or a task. Let the current one finish before you change it.</p>
       {attachment ? <div role="status" className="space-y-1">
         <StateWord tone={held ? "attention" : "done"}>{held ? "Held" : attachment.status === "released" ? "Let go" : "Free"}</StateWord>
@@ -55,7 +55,7 @@ export function LinuxComputerSetup({ target }: { target: Extract<ComputerTarget,
       <Button size="sm" variant={attachment ? "ghost" : "secondary"} className={attachment ? "-ms-2.5" : undefined} disabled={busy} onClick={() => void run("Inspecting attachment", () => ownership())}>{attachment ? "Check again" : "Check who is using it"}</Button>
     </div>
     <div className="space-y-2">
-      <h4 className="text-sm font-medium text-foreground">Running tasks in it</h4>
+      <h4 className="text-body font-medium text-foreground">Running tasks in it</h4>
       {environment ? <LocalVmSetup key={`${environment.id}:${environment.generation}`} environment={environment}
         disabled={busy || state?.enabled !== true} hasActiveTasks={Object.values(state?.tasks ?? {}).some((task) => task.target.environmentId === environment.id && !taskFinished(task.status))}
         run={run} /> : <p className="text-muted-foreground">{state ? matches.length > 1 ? "Several saved setups match this container. Remove the ones you don’t use, then come back." : "This container is not set up for tasks yet. Its desktop can be used without it." : "Reading the saved setups…"}</p>}

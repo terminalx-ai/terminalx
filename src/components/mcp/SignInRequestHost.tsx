@@ -60,25 +60,25 @@ function SignInQuestion({ request, more, onFailed }: { request: SignInRequest; m
         onPointerDownOutside={(event) => event.preventDefault()}
         onInteractOutside={(event) => event.preventDefault()}
         onEscapeKeyDown={(event) => { event.preventDefault(); void answer(null); }}>
-        <DialogTitle className="text-base font-semibold text-foreground">Let <span className="break-words">{request.clientName}</span> use TerminalX?</DialogTitle>
-        <DialogDescription className="mt-1 text-sm text-muted-foreground">
+        <DialogTitle className="text-heading font-semibold text-foreground">Let <span className="break-words">{request.clientName}</span> use TerminalX?</DialogTitle>
+        <DialogDescription className="mt-1 text-body text-muted-foreground">
           Go on only if you started this sign-in yourself. The access goes to <span className="[overflow-wrap:anywhere] text-foreground">{destinationName(request.goesTo)}</span>.
         </DialogDescription>
         <div className="mt-4 flex flex-col gap-5">
           {!known && <Notice tone="attention" title="TerminalX does not know this app">Look twice at where the access goes.</Notice>}
           <AccessChoice access={access} onChange={setAccess} disabled={busy} />
           <div>
-            <p className="text-sm font-medium text-foreground">Which number does the page show?</p>
+            <p className="text-body font-medium text-foreground">Which number does the page show?</p>
             <div role="group" aria-label="Which number does the page show?" className="mt-2 grid grid-cols-3 gap-2">
               {request.numbers.map((number) => (
-                <Button key={number} variant="outline" disabled={!armed || busy} onClick={() => void answer(number)} className="h-16 text-2xl font-semibold tabular-nums">{number}</Button>
+                <Button key={number} variant="outline" disabled={!armed || busy} onClick={() => void answer(number)} className="h-16 text-title font-semibold tabular-nums">{number}</Button>
               ))}
             </div>
-            <p className="mt-2 text-xs text-muted-foreground">Press it to let the app in. Any other number refuses it.</p>
+            <p className="mt-2 text-support text-muted-foreground">Press it to let the app in. Any other number refuses it.</p>
           </div>
         </div>
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-xs text-faint">{more > 0 ? `${more} more after this` : "You can take it back in Settings, MCP servers."}</p>
+          <p className="text-support text-faint">{more > 0 ? `${more} more after this` : "You can take it back in Settings, MCP servers."}</p>
           <Button variant="ghost" disabled={busy} onClick={() => void answer(null)}>Refuse<Kbd>Esc</Kbd></Button>
         </div>
       </DialogContent>
@@ -90,8 +90,8 @@ function NotLetIn({ app, why, onClose }: { app: string; why: string; onClose: ()
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent width="max-w-[27rem]">
-        <DialogTitle className="text-base font-semibold text-foreground">{app} was not let in</DialogTitle>
-        <DialogDescription className="mt-1 text-sm text-muted-foreground">{why}</DialogDescription>
+        <DialogTitle className="text-heading font-semibold text-foreground">{app} was not let in</DialogTitle>
+        <DialogDescription className="mt-1 text-body text-muted-foreground">{why}</DialogDescription>
         <div className="mt-5 flex justify-end"><Button variant="accent" onClick={onClose}>Close</Button></div>
       </DialogContent>
     </Dialog>

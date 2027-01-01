@@ -425,7 +425,7 @@ export interface Landed {
   notVerified: string | null;
   /** Clean, merged and verified: one confirmation is enough. */
   safe: boolean;
-  /** What deleting would lose, in plain words; empty when it is safe. */
+  /** What deleting would lose, in plain words. When it is safe, only the ignored files that nothing else has. */
   losses: string[];
   /** Stands for exactly what this check found; a second confirmation is given for one digest. */
   digest: string;

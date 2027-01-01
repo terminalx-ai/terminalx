@@ -73,7 +73,7 @@ export function ConnectLinear({ onConnected }: { onConnected: () => void }) {
     <div className="flex flex-col items-center gap-2 px-6 py-10 text-center" data-testid="connect-linear">
       <LogoLinear className="size-7 text-foreground" aria-hidden />
       <p className="text-base font-medium text-foreground">Connect Linear</p>
-      <p className="max-w-[36ch] text-sm text-muted-foreground">Start sessions from your Linear issues. You sign in in your browser.</p>
+      <p className="max-w-[36ch] text-body text-muted-foreground">Start sessions from your Linear issues. You sign in in your browser.</p>
       {entering ? (
         <form
           className="mt-3 flex w-full max-w-sm flex-col gap-2"
@@ -92,7 +92,7 @@ export function ConnectLinear({ onConnected }: { onConnected: () => void }) {
             className="font-mono"
           />
           <div className="flex items-center justify-between gap-2">
-            <button type="button" className="rounded text-xs text-muted-foreground underline decoration-hairline-strong underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45" onClick={() => void openExternalWebUrl(LINEAR_KEYS_URL).catch(() => {})}>
+            <button type="button" className="rounded text-body text-muted-foreground underline decoration-hairline-strong underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45" onClick={() => void openExternalWebUrl(LINEAR_KEYS_URL).catch(() => {})}>
               Create a key in Linear
             </button>
             <Button size="sm" type="submit" disabled={!key.trim() || saving}>
@@ -101,7 +101,7 @@ export function ConnectLinear({ onConnected }: { onConnected: () => void }) {
             </Button>
           </div>
           {error && (
-            <p role="alert" className="text-left text-xs text-destructive">
+            <p role="alert" className="text-left text-body text-destructive">
               {error}
             </p>
           )}
@@ -114,7 +114,7 @@ export function ConnectLinear({ onConnected }: { onConnected: () => void }) {
           </Button>
           <Button size="sm" variant="ghost" onClick={() => setEntering(true)}>Use an API key instead</Button>
           {error && (
-            <p role="alert" className="text-xs text-destructive">
+            <p role="alert" className="text-body text-destructive">
               {error}
             </p>
           )}

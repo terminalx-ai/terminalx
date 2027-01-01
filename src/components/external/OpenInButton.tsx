@@ -163,10 +163,10 @@ export function OpenInSplitButton({
               <AppGlyph app={app} />
               <span className="min-w-0 flex-1 truncate">{app.name}</span>
               {isDefault && (
-                <span className="shrink-0 text-xs text-faint">Default · {bindingText("mod+o")}</span>
+                <span className="shrink-0 text-support text-faint">Default · {bindingText("mod+o")}</span>
               )}
               {index < 9 && (
-                <span aria-hidden className="shrink-0 w-3 text-end font-mono text-xs text-faint">
+                <span aria-hidden className="shrink-0 w-3 text-end font-mono text-code text-faint">
                   {index + 1}
                 </span>
               )}
@@ -174,7 +174,7 @@ export function OpenInSplitButton({
           );
         })
       ) : (
-        <DropdownMenuItem disabled className="text-xs text-faint">
+        <DropdownMenuItem disabled className="text-support text-faint">
           No editors or terminals found
         </DropdownMenuItem>
       )}
@@ -186,7 +186,7 @@ export function OpenInSplitButton({
       <DropdownMenuItem onSelect={handleCopyPath} data-testid="open-in-copy-path" className="gap-2">
         <Copy className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="flex-1">Copy path</span>
-        <span aria-hidden className="shrink-0 font-sans text-xs text-faint">
+        <span aria-hidden className="shrink-0 font-sans text-support text-faint">
           {bindingText("mod+alt+c")}
         </span>
       </DropdownMenuItem>
@@ -228,15 +228,15 @@ export function OpenInSplitButton({
 
   const isHeader = variant === "header";
   const partClass = isHeader
-    ? "inline-flex h-full shrink-0 items-center whitespace-nowrap text-xs text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-    : "inline-flex h-7 shrink-0 items-center whitespace-nowrap text-xs font-medium text-foreground outline-none hover:bg-(--control-hover) aria-expanded:bg-(--control-hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
+    ? "inline-flex h-full shrink-0 items-center whitespace-nowrap text-body text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+    : "inline-flex h-7 shrink-0 items-center whitespace-nowrap text-body font-medium text-foreground outline-none hover:bg-(--control-hover) aria-expanded:bg-(--control-hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
 
   return (
     <div
       data-testid="open-in-split-button"
       className={cn(
         "flex w-fit shrink-0 items-stretch overflow-hidden",
-        isHeader ? "border-r border-hairline" : "tx-control rounded-[9px]",
+        isHeader ? "border-r border-hairline" : "tx-control rounded-md",
         className,
       )}
     >
@@ -306,7 +306,7 @@ export function OpenInContextSubmenu({
               <AppGlyph app={app} />
               <span className="min-w-0 flex-1 truncate">{app.name}</span>
               {defaultApp?.id === app.id && (
-                <span className="shrink-0 text-xs text-faint">Default</span>
+                <span className="shrink-0 text-support text-faint">Default</span>
               )}
             </ContextMenuItem>
           ))

@@ -117,9 +117,9 @@ export function SnippetPickerDialog({
             }}
             onKeyDown={onSearchKeyDown}
             placeholder="Search snippets or ;keyword…"
-            className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-faint"
+            className="min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-faint"
           />
-          <Kbd className="shrink-0 text-xs text-muted-foreground">{keycaps("escape")[0]}</Kbd>
+          <Kbd className="shrink-0 text-support text-muted-foreground">{keycaps("escape")[0]}</Kbd>
         </div>
 
         <div id="snippet-picker-list" ref={listRef} role="listbox" aria-label="Snippets" className="max-h-72 overflow-y-auto scrollbar-thin p-1.5">
@@ -127,8 +127,8 @@ export function SnippetPickerDialog({
             <div className="flex flex-col items-center gap-2.5 px-4 py-8 text-center" data-testid="snippets-empty-state">
               <Bookmark aria-hidden className="size-5 text-faint" />
               <div className="space-y-1">
-                <p className="text-sm font-medium text-foreground">No snippets yet</p>
-                <p className="text-xs text-muted-foreground">Save prompts you reuse and trigger them with ;keyword or {bindingText(bindingsOf("composer.snippets")[0] ?? "mod+;")}.</p>
+                <p className="text-body font-medium text-foreground">No snippets yet</p>
+                <p className="text-support text-muted-foreground">Save prompts you reuse and trigger them with ;keyword or {bindingText(bindingsOf("composer.snippets")[0] ?? "mod+;")}.</p>
               </div>
               <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
                 <Button type="button" size="sm" onClick={() => setEditor({ mode: "new" })}>
@@ -149,7 +149,7 @@ export function SnippetPickerDialog({
             </div>
           ) : filtered.length === 0 ? (
             <div className="flex flex-col items-center gap-2.5 px-4 py-8 text-center" data-testid="snippets-no-match">
-              <p className="text-sm text-muted-foreground">No snippets match ;{cleanQuery}</p>
+              <p className="text-body text-muted-foreground">No snippets match ;{cleanQuery}</p>
               {keywordQuery && (
                 <Button
                   type="button"
@@ -172,16 +172,16 @@ export function SnippetPickerDialog({
                 onMouseEnter={() => setHighlighted(index)}
                 onClick={() => onInsert(snippet)}
                 className={cn(
-                  "group flex min-h-13 cursor-default items-center gap-2 rounded-lg px-3 py-1.5 text-sm",
+                  "group flex min-h-13 cursor-default items-center gap-2 rounded-lg px-3 py-1.5 text-body",
                   index === activeRow ? "bg-veil-strong text-foreground" : "text-foreground/90 hover:bg-veil-raised",
                 )}
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className="truncate font-medium">{snippet.name}</span>
-                    <span className="shrink-0 font-mono text-xs text-faint">;{snippet.keyword}</span>
+                    <span className="shrink-0 font-mono text-code text-faint">;{snippet.keyword}</span>
                   </div>
-                  <p className="mt-0.5 truncate text-xs text-muted-foreground">{snippet.body.split("\n")[0]}</p>
+                  <p className="mt-0.5 truncate text-support text-muted-foreground">{snippet.body.split("\n")[0]}</p>
                 </div>
                 <div className={cn("flex shrink-0 items-center gap-0.5 focus-within:opacity-100", index !== activeRow && "opacity-0")} onClick={(event) => event.stopPropagation()}>
                   <WithTooltip label="Edit"><Button
@@ -209,7 +209,7 @@ export function SnippetPickerDialog({
         </div>
 
         {(snippets.length > 0 || deleted) && (
-          <div className="flex min-h-10 items-center justify-between gap-2 border-t border-hairline px-4 py-1.5 text-xs text-muted-foreground">
+          <div className="flex min-h-10 items-center justify-between gap-2 border-t border-hairline px-4 py-1.5 text-support text-muted-foreground">
             {deleted ? (
               <span role="status" className="flex min-w-0 items-center gap-1">
                 <span className="truncate">Deleted {deleted.name}</span>

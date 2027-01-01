@@ -37,7 +37,7 @@ function SwitchDefaultControl({ choice, onChange, disabled, "aria-label": ariaLa
 }
 
 const REVIEWER_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
-const LOCAL_CMD_INPUT = "h-8 min-w-0 tx-field rounded-[10px] px-2.5 text-xs text-foreground outline-none disabled:opacity-60";
+const LOCAL_CMD_INPUT = "h-8 min-w-0 tx-field rounded-lg px-2.5 text-body text-foreground outline-none disabled:opacity-60";
 
 const REVIEWER_AGENTS = [
   { id: "claude", name: "Claude Code" },
@@ -98,8 +98,8 @@ const TRIAL_PROJECT_HELD = "This project is in Trial. Leave Trial first.";
 function Section({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
   return (
     <section aria-label={title} className="mt-5">
-      <h3 className="text-xs font-medium text-muted-foreground">{title}</h3>
-      {description && <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>}
+      <h3 className="text-body font-medium text-muted-foreground">{title}</h3>
+      {description && <p className="text-support leading-relaxed text-muted-foreground">{description}</p>}
       <div className="flex flex-col">{children}</div>
     </section>
   );
@@ -157,9 +157,9 @@ function StillInTrial({ automations }: { automations: Automation[] }) {
     <div className="py-2.5">
       <div data-testid="automations-in-trial" className="flex items-center justify-between gap-4 py-2.5">
         <div className="min-w-0">
-          <div className="text-xs font-medium">{one ? "1 automation still starts its runs in Trial" : `${automations.length} automations still start their runs in Trial`}</div>
-          <p className="break-words text-xs leading-relaxed text-muted-foreground">{automations.map((automation) => automation.name).join(", ")}. Switched to Auto, new runs merge once reviewed, with their checks passed.</p>
-          {error && <p role="alert" className="text-xs leading-relaxed text-destructive">{error}</p>}
+          <div className="text-body font-medium">{one ? "1 automation still starts its runs in Trial" : `${automations.length} automations still start their runs in Trial`}</div>
+          <p className="break-words text-support leading-relaxed text-muted-foreground">{automations.map((automation) => automation.name).join(", ")}. Switched to Auto, new runs merge once reviewed, with their checks passed.</p>
+          {error && <p role="alert" className="text-body leading-relaxed text-destructive">{error}</p>}
         </div>
         <Button size="sm" variant="secondary" className="shrink-0" disabled={switching} onClick={() => void switchOver()}>{one ? "Switch it to Auto" : "Switch them to Auto"}</Button>
       </div>
@@ -297,8 +297,8 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
     >
       <DialogContent width="max-w-[40rem]" className="rounded-[24px] border border-hairline-strong bg-popover shadow-elevated">
         <DialogHeader>
-          <DialogTitle className="text-sm font-semibold">Autopilot · {project.name}{machineId && ` on ${machineName}`}</DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">
+          <DialogTitle className="text-heading">Autopilot · {project.name}{machineId && ` on ${machineName}`}</DialogTitle>
+          <DialogDescription className="text-support text-muted-foreground">
             What happens after a session reports its work done: a pull request, a review by a second session, and a merge.{machineId && ` All of it on ${machineName}, where these settings are kept.`}
           </DialogDescription>
         </DialogHeader>
@@ -347,8 +347,8 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
               <div className="py-2.5">
                 <div data-testid="project-trial" className="flex items-center justify-between gap-4 py-2.5">
                   <div className="min-w-0">
-                    <div className="text-xs font-medium">This project is in Trial</div>
-                    <p className="text-xs leading-relaxed text-muted-foreground">{trialSummary(pipelines, project.path)} Switch to Auto to let new runs merge by themselves. Runs already in Trial stay in it until you leave it on each.</p>
+                    <div className="text-body font-medium">This project is in Trial</div>
+                    <p className="text-support leading-relaxed text-muted-foreground">{trialSummary(pipelines, project.path)} Switch to Auto to let new runs merge by themselves. Runs already in Trial stay in it until you leave it on each.</p>
                   </div>
                   <div className="flex shrink-0 flex-col items-stretch gap-1.5">
                     <Button size="sm" variant="secondary" disabled={off || settings.requirePerson || leaving} onClick={() => void leaveTrial(true)}>Switch to Auto</Button>
@@ -415,7 +415,7 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
           </Section>
 
           <details open={moreOpen} onToggle={(event) => setMoreOpen(event.currentTarget.open)} data-testid="autopilot-more-options" className="tx-quiet mt-5 rounded-xl px-3.5 py-2.5">
-            <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-details-marker]:hidden">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-body font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-details-marker]:hidden">
               <span className="inline-flex shrink-0 items-center gap-1.5">
                 {moreOpen ? <ChevronDown aria-hidden className="size-3.5" /> : <ChevronRight aria-hidden className="size-3.5" />}
                 More options
@@ -472,8 +472,8 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
             </>}
             <SettingRow disabled={off} label="Conflict resolution limit" description="Attempts per pull request, then the run stops and asks you."
               control={<Segmented aria-label="Conflict resolution limit" disabled={off} value={String(settings.maxResolutions ?? 3)} options={ROUNDS.map((value) => ({ value, label: value }))} onChange={(value) => void save({ maxResolutions: Number(value) })} />} />
-          <label className="flex flex-col gap-1 py-2 text-xs">
-            <span className="text-xs font-medium">Checks that never hold a merge</span>
+          <label className="flex flex-col gap-1 py-2 text-body">
+            <span className="text-body font-medium">Checks that never hold a merge</span>
             <span className="leading-relaxed text-muted-foreground">
               A part of the check’s name, one per line: for a job with no runner, say. Only for checks branch protection does not require; a required check always has to pass.
             </span>
@@ -486,11 +486,11 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
               placeholder="windows-latest"
               onChange={(event) => setIgnored(event.target.value)}
               onBlur={saveLists}
-              className="resize-y rounded-md bg-well px-2 py-1.5 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60"
+              className="resize-y rounded-md bg-well px-2 py-1.5 font-mono text-code outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60"
             />
           </label>
-            <label className="flex flex-col gap-1 py-2 text-xs">
-              <span className="text-xs font-medium">Paths always left for a person</span>
+            <label className="flex flex-col gap-1 py-2 text-body">
+              <span className="text-body font-medium">Paths always left for a person</span>
               <span className="leading-relaxed text-muted-foreground">One per line, written as in a .gitignore. Added to the kinds of change above.</span>
               <textarea
                 aria-label="Protected paths"
@@ -501,18 +501,18 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
                 placeholder={"saas/src/billing/\n*.plist"}
                 onChange={(event) => setPaths(event.target.value)}
                 onBlur={saveLists}
-                className="resize-y rounded-md bg-well px-2 py-1.5 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60"
+                className="resize-y rounded-md bg-well px-2 py-1.5 font-mono text-code outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60"
               />
             </label>
             </div>
           </details>
 
-          <p className="mt-4 text-xs text-muted-foreground">
+          <p className="mt-4 text-support text-muted-foreground">
             GitHub and Linear issue updates run without additional approval. Only deleting an issue requires explicit human approval.
           </p>
         </div>
 
-        {error && <div className="mt-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>}
+        {error && <div className="mt-2 rounded-md bg-destructive/10 px-3 py-2 text-body text-destructive">{error}</div>}
       </DialogContent>
     </Dialog>
   );
@@ -557,8 +557,8 @@ export function CloudIssuePipelineSettingsDialog({ project, open, onOpenChange }
     >
       <DialogContent width="max-w-[36rem]" className="rounded-[24px] border border-hairline-strong bg-popover shadow-elevated">
         <DialogHeader>
-          <DialogTitle className="text-sm font-semibold">Autopilot · {project.fullName}</DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">
+          <DialogTitle className="text-heading">Autopilot · {project.fullName}</DialogTitle>
+          <DialogDescription className="text-support text-muted-foreground">
             A session started from an issue in this project's cloud VMs is carried on to a pull request and a review by a second session there, and stops at Ready to merge. You merge it from the issue page, with your own GitHub sign-in. These settings are kept on this computer and go to the workspace with each issue session started from here.
           </DialogDescription>
         </DialogHeader>
@@ -608,8 +608,8 @@ export function CloudIssuePipelineSettingsDialog({ project, open, onOpenChange }
               />
             }
           />
-          <label className="flex flex-col gap-1 py-2 text-xs">
-            <span className="text-xs font-medium">Checks that never hold a merge</span>
+          <label className="flex flex-col gap-1 py-2 text-body">
+            <span className="text-body font-medium">Checks that never hold a merge</span>
             <span className="leading-relaxed text-muted-foreground">
               A part of the check’s name, one per line. Only for checks branch protection does not require; a required check always has to pass.
             </span>
@@ -622,7 +622,7 @@ export function CloudIssuePipelineSettingsDialog({ project, open, onOpenChange }
               placeholder="windows-latest"
               onChange={(event) => setIgnored(event.target.value)}
               onBlur={saveIgnored}
-              className="resize-y rounded-md bg-well px-2 py-1.5 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60"
+              className="resize-y rounded-md bg-well px-2 py-1.5 font-mono text-code outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60"
             />
           </label>
         </div>

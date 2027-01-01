@@ -397,6 +397,12 @@ fn transfer_args(args: &[&str]) -> bool {
     false
 }
 
+/// Whether these arguments fetch into the repository they run in. Git then
+/// checks every ref there is, so one that is damaged stops it.
+fn fetches(args: &[&str]) -> bool {
+    matches!(subcommand(args), Some("fetch" | "pull"))
+}
+
 /// Reject a dynamic ref, branch, remote, or revision range that could be
 /// interpreted by Git as an option flag.
 fn reject_dash_arg(kind: &str, value: &str) -> Result<()> {
@@ -416,10 +422,12 @@ pub(crate) fn fetch_admitted(cwd: &Path, branch: &str, timeout: std::time::Durat
     let _request = crate::github_process::scope();
     let mut command = git();
     crate::github_pat::apply_git_https_helper(&mut command, cwd);
+    checkpoints::refs::mend(cwd);
     command.current_dir(cwd).args(hooks_for(cwd, &["fetch"])).args(["fetch", "--quiet", "--no-recurse-submodules", "--end-of-options", "origin", branch]);
     let output = crate::github_process::git_verification_output(command, timeout)?;
     if !output.status.success() {
-        bail!("git fetch: {}", crate::github_pat::redact(String::from_utf8_lossy(&output.stderr).trim()));
+        let error = crate::github_pat::redact(String::from_utf8_lossy(&output.stderr).trim());
+        bail!("git fetch: {}", checkpoints::refs::explain(cwd, &error).unwrap_or(error));
     }
     Ok(())
 }
@@ -540,6 +548,7 @@ pub(crate) fn run_within_reporting_stalled(
     on_line: impl Fn(&str) + Send + 'static,
 ) -> std::result::Result<(), ReportingError> {
     let _request = crate::github_process::scope();
+    if fetches(args) { checkpoints::refs::mend(cwd); }
     let mut command = git();
     command.args(hooks_for(cwd, args));
     if subcommand(args).is_some_and(is_lfs_smudge_subcommand) {
@@ -558,7 +567,7 @@ pub(crate) fn run_within_reporting_stalled(
         Ok(stalled) => ReportingError::Stalled { after: stalled.after, detail: stalled.detail },
         Err(error) => ReportingError::Run(transfer_error(error)),
     })?;
-    transfer_result(out).map(|_| ()).map_err(ReportingError::Run)
+    transfer_result(cwd, out).map(|_| ()).map_err(ReportingError::Run)
 }
 
 fn transfer_error(error: anyhow::Error) -> RunError {
@@ -567,17 +576,19 @@ fn transfer_error(error: anyhow::Error) -> RunError {
     else { match error.downcast::<std::io::Error>() { Ok(error) => RunError::Spawn(error), Err(error) => RunError::Failed(error.to_string()) } }
 }
 
-fn transfer_result(out: std::process::Output) -> std::result::Result<String, RunError> {
+fn transfer_result(cwd: &Path, out: std::process::Output) -> std::result::Result<String, RunError> {
     if out.status.success() { return Ok(String::from_utf8_lossy(&out.stdout).into_owned()); }
     let err = String::from_utf8_lossy(&out.stderr);
+    if let Some(said) = checkpoints::refs::explain(cwd, &err) { return Err(RunError::Failed(said)); }
     Err(RunError::Failed(if err.trim().is_empty() { format!("exit {}", out.status) } else { err.trim().to_string() }))
 }
 
 pub(crate) fn transfer_output(cwd: &Path, args: &[&str], timeout: std::time::Duration) -> std::result::Result<String, RunError> {
     let _request = crate::github_process::scope();
+    if fetches(args) { checkpoints::refs::mend(cwd); }
     let mut command = git();
     command.current_dir(cwd).args(hooks_for(cwd, args)).args(args);
-    transfer_result(crate::github_process::git_output_admitted(command, timeout, crate::github_process::ticket()).map_err(transfer_error)?)
+    transfer_result(cwd, crate::github_process::git_output_admitted(command, timeout, crate::github_process::ticket()).map_err(transfer_error)?)
 }
 
 /// Run `command` to its end or to the deadline, whichever comes first, and
@@ -1398,7 +1409,7 @@ fn snapshot_files(cwd: &Path, paths: &[String], keep_bytes: bool) -> Result<chec
             std::fs::File::options().write(true).open(&tmp)?.set_modified(modified)?;
         }
         let mut c = git_in(cwd, &["add"]);
-        c.env("GIT_INDEX_FILE", &tmp).args(["add", "-A", "--", "."]);
+        c.env("GIT_INDEX_FILE", &tmp).args(checkpoints::refs::DURABLE_OBJECTS).args(["add", "-A", "--", "."]);
         let o = {
             let _permit = crate::git_limiter::acquire_current();
             capture_within(c, LOCAL_COMMAND_TIMEOUT)?
@@ -1413,6 +1424,7 @@ fn snapshot_files(cwd: &Path, paths: &[String], keep_bytes: bool) -> Result<chec
         for chunk in present_paths.chunks(200) {
             let mut c = git_in(cwd, &["add"]);
             c.env("GIT_INDEX_FILE", &tmp)
+                .args(checkpoints::refs::DURABLE_OBJECTS)
                 .arg("--literal-pathspecs")
                 .args(["add", "-f", "--"])
                 .args(chunk);
@@ -1439,7 +1451,7 @@ fn snapshot_files(cwd: &Path, paths: &[String], keep_bytes: bool) -> Result<chec
             }
         }
         let mut c = git_in(cwd, &["write-tree"]);
-        c.env("GIT_INDEX_FILE", &tmp).args(["write-tree"]);
+        c.env("GIT_INDEX_FILE", &tmp).args(checkpoints::refs::DURABLE_OBJECTS).args(["write-tree"]);
         let o = {
             let _permit = crate::git_limiter::acquire_current();
             capture_within(c, LOCAL_COMMAND_TIMEOUT)?
@@ -2881,6 +2893,8 @@ pub(crate) fn checkout_pr_worktree_from(project: &Path, name: &str, number: u64,
     let result = (|| {
         // Off before anything of the pull request is in the folder.
         if outside.is_some() { hooks_off(&path)?; }
+        // `gh` fetches by itself, past the functions here that look first.
+        checkpoints::refs::mend(&path);
         checkout(&path, number, &branch)?;
         if let Some(from) = outside { crate::outside_code::settle_worktree(&path, &branch, from)?; }
         let commit = run(&path, &["rev-parse", "HEAD"])?.trim().to_string();
@@ -3566,54 +3580,56 @@ pub fn apply_hunk(
     apply_patch(cwd, &hunk_patch(&diff, index)?, reverse)
 }
 
-fn hunk_starts(diff: &str) -> Vec<usize> {
-    let mut starts: Vec<usize> = diff.match_indices("\n@@ -").map(|(i, _)| i + 1).collect();
-    if diff.starts_with("@@ -") {
+// Patches are bytes from Git's diff to its apply: a file need not be UTF-8,
+// and text that was decoded on the way would be staged damaged.
+fn hunk_starts(diff: &[u8]) -> Vec<usize> {
+    let mut starts: Vec<usize> = diff.windows(5).enumerate().filter(|(_, at)| *at == b"\n@@ -").map(|(i, _)| i + 1).collect();
+    if diff.starts_with(b"@@ -") {
         starts.insert(0, 0);
     }
     starts
 }
 
-fn hunk_patch(diff: &str, index: usize) -> Result<String> {
+fn hunk_patch(diff: &[u8], index: usize) -> Result<Vec<u8>> {
     let starts = hunk_starts(diff);
     let header_end = starts.first().copied().ok_or_else(|| anyhow!("This file has no text hunks to apply."))?;
     let selected = starts.get(index).ok_or_else(|| anyhow!("That hunk is no longer available. Refresh the diff and try again."))?;
     let end = starts.get(index + 1).copied().unwrap_or(diff.len());
-    let patch = format!("{}{}", &diff[..header_end], &diff[*selected..end]);
-    Ok(keep_rename_path_for_hunk(&patch))
+    let mut patch = keep_rename_path_for_hunk(&diff[..header_end]);
+    patch.extend_from_slice(&diff[*selected..end]);
+    Ok(patch)
 }
 
-/// Apply a selected rename hunk as a content edit at the destination path.
-/// Keeping Git's rename metadata would move the whole file on reverse apply.
-fn keep_rename_path_for_hunk(patch: &str) -> String {
-    let Some(plus) = patch.lines().find(|line| {
-        line.starts_with("+++ b/") || line.starts_with("+++ \"b/")
-    }) else {
-        return patch.to_string();
+/// The header of a selected rename hunk, as a content edit at the destination
+/// path. Keeping Git's rename metadata would move the whole file on reverse apply.
+fn keep_rename_path_for_hunk(header: &[u8]) -> Vec<u8> {
+    let lines = || header.split_inclusive(|byte| *byte == b'\n');
+    let new_path = lines().find_map(|line| line.strip_prefix(b"+++ ").filter(|path| path.starts_with(b"b/") || path.starts_with(b"\"b/")));
+    let Some(new_path) = new_path.filter(|_| lines().any(|line| line.starts_with(b"rename from "))) else {
+        return header.to_vec();
     };
-    if !patch.lines().any(|line| line.starts_with("rename from ")) {
-        return patch.to_string();
-    }
-    let new_path = &plus[4..];
-    let old_path = if let Some(stripped) = new_path.strip_prefix("\"b/") {
-        format!("\"a/{stripped}")
-    } else {
-        format!("a/{}", new_path.strip_prefix("b/").unwrap_or(new_path))
+    let new_path = new_path.strip_suffix(b"\n").unwrap_or(new_path);
+    let (a, rest): (&[u8], &[u8]) = match new_path.strip_prefix(b"\"b/") {
+        Some(rest) => (b"\"a/", rest),
+        None => (b"a/", new_path.strip_prefix(b"b/").unwrap_or(new_path)),
     };
-    let mut lines = Vec::new();
-    for (i, line) in patch.lines().enumerate() {
-        match i {
-            0 => lines.push(format!("diff --git {old_path} {new_path}")),
-            _ if line.starts_with("similarity index ") || line.starts_with("rename from ") || line.starts_with("rename to ") => continue,
-            _ if line.starts_with("--- a/") || line.starts_with("--- \"a/") => lines.push(format!("--- {old_path}")),
-            _ if line.starts_with("+++ b/") || line.starts_with("+++ \"b/") => lines.push(format!("+++ {new_path}")),
-            _ => lines.push(line.to_string()),
+    let old_path = [a, rest].concat();
+    let dropped: [&[u8]; 3] = [b"similarity index ", b"rename from ", b"rename to "];
+    let mut kept = Vec::new();
+    let mut keep = |parts: &[&[u8]]| parts.iter().for_each(|part| kept.extend_from_slice(part));
+    for (i, line) in lines().enumerate() {
+        if i == 0 {
+            keep(&[b"diff --git ", &old_path, b" ", new_path, b"\n"]);
+        } else if line.starts_with(b"--- ") {
+            keep(&[b"--- ", &old_path, b"\n"]);
+        } else if !dropped.iter().any(|start| line.starts_with(start)) {
+            keep(&[line]);
         }
     }
-    lines.join("\n") + if patch.ends_with('\n') { "\n" } else { "" }
+    kept
 }
 
-fn apply_patch(cwd: &Path, patch: &str, reverse: bool) -> Result<()> {
+fn apply_patch(cwd: &Path, patch: &[u8], reverse: bool) -> Result<()> {
     use std::io::Write;
     use std::process::Stdio;
     let args: &[&str] = if reverse {
@@ -3629,7 +3645,7 @@ fn apply_patch(cwd: &Path, patch: &str, reverse: bool) -> Result<()> {
         .stderr(Stdio::piped());
     let mut child = command.spawn()?;
     let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("Git input unavailable"))?;
-    let write_result = stdin.write_all(patch.as_bytes());
+    let write_result = stdin.write_all(patch);
     drop(stdin);
     let output = child.wait_with_output()?;
     write_result?;
@@ -3651,11 +3667,19 @@ pub fn hunk_count(cwd: &Path, path: &str, old_path: Option<&str>, staged: bool) 
     Ok(hunk_starts(&diff).len())
 }
 
-fn hunk_diff(cwd: &Path, path: &str, old_path: Option<&str>, cached: bool) -> Result<String> {
+fn hunk_diff(cwd: &Path, path: &str, old_path: Option<&str>, cached: bool) -> Result<Vec<u8>> {
+    let read = |args: &[&str]| -> Result<Vec<u8>> {
+        let _permit = crate::git_limiter::acquire_current();
+        let mut command = git_in(cwd, args);
+        command.args(args);
+        let output = capture_within(command, LOCAL_COMMAND_TIMEOUT).with_context(|| format!("git {}", args.join(" ")))?;
+        anyhow::ensure!(output.status.success(), "git {}: {}", args.join(" "), String::from_utf8_lossy(&output.stderr).trim());
+        Ok(output.stdout)
+    };
     if !cached && !path_is_tracked(cwd, path) {
         if let Some(old) = old_path {
             let index = run(cwd, &["write-tree"])?.trim().to_string();
-            let previous = run(cwd, &["show", &format!("{index}:{old}")])?;
+            let previous = read(&["show", &format!("{index}:{old}")])?;
             let temp = tempfile::tempdir()?;
             let baseline = temp.path().join("baseline");
             std::fs::write(&baseline, previous)?;
@@ -3666,7 +3690,7 @@ fn hunk_diff(cwd: &Path, path: &str, old_path: Option<&str>, cached: bool) -> Re
                 ])
                 .output()?;
             anyhow::ensure!(matches!(output.status.code(), Some(0 | 1)), "git diff could not read the renamed file: {}", String::from_utf8_lossy(&output.stderr).trim());
-            return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+            return Ok(output.stdout);
         }
     }
     let mut args = vec![
@@ -3686,7 +3710,7 @@ fn hunk_diff(cwd: &Path, path: &str, old_path: Option<&str>, cached: bool) -> Re
         args.push(old);
     }
     args.push(path);
-    let diff = run(cwd, &args)?;
+    let diff = read(&args)?;
     if !diff.is_empty() || cached {
         return Ok(diff);
     }
@@ -3718,7 +3742,7 @@ fn hunk_diff(cwd: &Path, path: &str, old_path: Option<&str>, cached: bool) -> Re
         "git diff could not read the untracked file: {}",
         String::from_utf8_lossy(&output.stderr).trim()
     );
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(output.stdout)
 }
 
 fn path_is_tracked(cwd: &Path, path: &str) -> bool {
@@ -3807,6 +3831,7 @@ pub fn pull_rebase_configured(cwd: &Path) -> bool {
 }
 
 fn transfer(cwd: &Path, args: &[&str]) -> Result<String> {
+    if fetches(args) { checkpoints::refs::mend(cwd); }
     let mut command = git();
     command.args(hooks_for(cwd, args));
     crate::github_pat::apply_git_https_helper(&mut command, cwd);
@@ -3817,7 +3842,8 @@ fn transfer(cwd: &Path, args: &[&str]) -> Result<String> {
     command.current_dir(cwd).args(args);
     let out = crate::github_process::git_output_admitted(command, crate::github_process::TIMEOUT, crate::github_process::ticket())?;
     if !out.status.success() {
-        bail!("git {}: {}", args[0], crate::github_pat::redact(String::from_utf8_lossy(&out.stderr).trim()));
+        let error = crate::github_pat::redact(String::from_utf8_lossy(&out.stderr).trim());
+        bail!("git {}: {}", args[0], checkpoints::refs::explain(cwd, &error).unwrap_or(error));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -4158,6 +4184,35 @@ mod tests {
         unstage_all(p).unwrap();
         apply_hunk(p, "a.txt", None, 0, false).unwrap();
         assert_eq!(run(p, &["diff", "--cached", "--numstat", "--", "a.txt"]).unwrap().trim(), "1\t1\ta.txt");
+    }
+
+    fn a_staged_hunk_keeps_the_bytes_of_a_file_that_is_not_utf8() {
+        let dir = repo();
+        let p = dir.path();
+        let index_holds = |path: &str| git_in(p, &["show"]).args(["show", &format!(":{path}")]).output().unwrap().stdout;
+        let original: Vec<u8> = (1..=32).flat_map(|n| format!("line {n}\r\n").into_bytes()).collect();
+        let replaced = |from: &[u8], to: &[u8], bytes: &[u8]| {
+            let at = bytes.windows(from.len()).position(|part| part == from).unwrap();
+            [&bytes[..at], to, &bytes[at + from.len()..]].concat()
+        };
+        std::fs::write(p.join("a.txt"), &original).unwrap();
+        commit_all(p, "latin fixture", None).unwrap();
+        // "café" in Latin-1, and in a rename a removed line that looks like a header.
+        let first = replaced(b"line 2\r\n", b"caf\xe9\r\n", &original);
+        let both = replaced(b"line 30\r\n", b"-- a/\xe9\r\n", &first);
+        std::fs::write(p.join("a.txt"), &both).unwrap();
+        apply_hunk(p, "a.txt", None, 0, false).unwrap();
+        assert_eq!(index_holds("a.txt"), first);
+        apply_hunk(p, "a.txt", None, 0, true).unwrap();
+        assert_eq!(index_holds("a.txt"), original);
+
+        commit_all(p, "latin lines", None).unwrap();
+        std::fs::rename(p.join("a.txt"), p.join("renamed.txt")).unwrap();
+        let later = replaced(b"-- a/\xe9\r\n", b"last\r\n", &both);
+        std::fs::write(p.join("renamed.txt"), replaced(b"line 4\r\n", b"\xfc\r\n", &later)).unwrap();
+        apply_hunk(p, "renamed.txt", Some("a.txt"), 1, false).unwrap();
+        assert_eq!(index_holds("renamed.txt"), later);
+        assert_rename_is_staged(p);
     }
 
     fn working_change_sets_keep_conflicted_worktree_reviewable() {
@@ -5176,6 +5231,7 @@ mod tests {
         hunk_patches_support_untracked_and_renamed_files();
         hunk_boundaries_only_match_line_starts();
         hunk_staging_handles_missing_final_newline_and_crlf();
+        a_staged_hunk_keeps_the_bytes_of_a_file_that_is_not_utf8();
         working_change_sets_keep_conflicted_worktree_reviewable();
         a_branch_here_is_made_at_the_detached_commit_and_checked_out();
         pr_checkout_uses_the_fetched_head_and_cleans_up_a_failed_checkout();

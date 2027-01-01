@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -735,7 +736,7 @@ const styles = StyleSheet.create({
   headerCopy: { flex: 1, minWidth: 0, gap: 4 },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
   title: { fontSize: 20, fontWeight: "600", letterSpacing: -0.3 },
-  subtitle: { fontSize: 13, lineHeight: 18 },
+  subtitle: { ...typography.support },
   headerActions: { flexDirection: "row", alignItems: "center", gap: 8 },
   iconBtn: {
     width: 36,
@@ -754,7 +755,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     justifyContent: "center",
   },
-  filterChipText: { fontSize: 12, fontWeight: "600" },
+  filterChipText: { ...typography.support, fontWeight: "600" },
   noticeBanner: {
     flexDirection: "row",
     alignItems: "center",
@@ -764,9 +765,9 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  noticeText: { flex: 1, fontSize: 12, lineHeight: 17 },
+  noticeText: { flex: 1, ...typography.support },
   errorCard: { padding: 14, gap: 10 },
-  errorText: { fontSize: 13, lineHeight: 18 },
+  errorText: { ...typography.body },
   loadingCard: {
     padding: 20,
     flexDirection: "row",
@@ -778,12 +779,12 @@ const styles = StyleSheet.create({
   processRow: { flexDirection: "row", alignItems: "center", gap: 12 },
   processCopy: { flex: 1, minWidth: 0, gap: 3 },
   processTitleRow: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
-  processTitle: { fontSize: 15, fontWeight: "600", flexShrink: 1 },
-  processMeta: { fontSize: 12, lineHeight: 17 },
-  processMetrics: { fontSize: 12, fontWeight: "600" },
+  processTitle: { ...typography.body, fontWeight: "600", flexShrink: 1 },
+  processMeta: { ...typography.support },
+  processMetrics: { ...typography.support, fontWeight: "600" },
   pill: { flexDirection: "row", alignItems: "center", gap: 5 },
   pillDot: { width: 6, height: 6, borderRadius: 3 },
-  pillText: { fontSize: 12, fontWeight: "600" },
+  pillText: { ...typography.support, fontWeight: "600" },
   stopBtn: {
     minHeight: 34,
     paddingHorizontal: 11,
@@ -794,21 +795,21 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 5,
   },
-  stopBtnText: { fontSize: 12, fontWeight: "600" },
+  stopBtnText: { ...typography.support, fontWeight: "600" },
   confirmBox: {
     padding: 12,
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     gap: 10,
   },
-  confirmText: { fontSize: 13, lineHeight: 18 },
+  confirmText: { ...typography.body },
   confirmActions: { flexDirection: "row", gap: 8 },
   appCard: { padding: 14, gap: 10 },
   appHeader: { flexDirection: "row", alignItems: "center", gap: 6 },
-  appHeaderText: { fontSize: 12, fontWeight: "600" },
+  appHeaderText: { ...typography.support, fontWeight: "600" },
   appGrid: { flexDirection: "row", gap: 12 },
   appStat: { flex: 1, gap: 3 },
-  appStatLabel: { fontSize: 12 },
-  appStatValue: { fontSize: 13, fontWeight: "600" },
+  appStatLabel: { ...typography.support },
+  appStatValue: { ...typography.body, fontWeight: "600" },
   tabular: { fontVariant: ["tabular-nums"] },
 });

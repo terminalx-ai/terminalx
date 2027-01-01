@@ -249,3 +249,57 @@ fn a_caller_does_not_wait_forever_for_somebody_elses_change() {
     assert!(gave_up, "the first never gave up");
     assert_eq!(load().unwrap()[0].title, "first");
 }
+
+/// Whatever is written out anew, and whatever is taken over from the last
+/// write, the file holds what the list holds, and so does every lookup.
+#[test]
+fn a_part_that_is_written_never_differs_from_the_whole() {
+    use super::super::{close_tab, forget_shell_tabs, load, reopen_tab, save, set_parked, set_tab_layout, set_tabs_unread, shell_became_tab, update, update_session, update_tab, IndexFile, TabLayout, UnreadTab, INDEX_CACHE};
+    let _home = crate::store::temp_home();
+    let home = crate::store::root().unwrap();
+    let with_tabs = |id: &str| -> SessionEntry {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "projectPath": "/repo", "cwd": home.join(id), "title": id, "created": "now", "modified": "now", "futureField": { "deep": id },
+            "tabs": [{ "id": format!("{id}-1"), "harness": "claude", "created": "now" }, { "id": format!("{id}-2"), "harness": "codex", "created": "now" }]
+        })).unwrap()
+    };
+    save(&(0..12).map(|n| with_tabs(&format!("s{n}"))).collect::<Vec<_>>()).unwrap();
+    let path = file_path().unwrap();
+    // The same steps every time, in an order that mixes them.
+    let mut seed = 7_u64;
+    let mut next = |below: u64| { seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407); (seed >> 33) % below };
+    for step in 0..400 {
+        let id = format!("s{}", next(12));
+        let tab = format!("{id}-{}", next(2) + 1);
+        match next(12) {
+            0 | 1 => { let _ = update_tab(&id, &tab, |t| { t.context_max = Some(step); Ok(()) }); }
+            2 => { let _ = update_session(&id, |s| { s.title = format!("title {step} \u{e9}\""); Ok(()) }); }
+            3 => { let _ = update_session(&id, |s| { s.cwd = home.join(format!("moved-{step}")).to_string_lossy().into_owned(); Ok(()) }); }
+            4 => set_parked(&id, &tab, step % 2 == 0).unwrap(),
+            5 => { let _ = set_tabs_unread(&[UnreadTab { session_id: id.clone(), tab_id: tab.clone() }], step % 3 == 0); }
+            6 => { let _ = close_tab(&id, &tab, step % 4 != 0); }
+            7 => { let _ = reopen_tab(&id, &tab); }
+            8 => { set_tab_layout("/repo", TabLayout { order: vec![format!("agent:{tab}"), format!("terminal:{step}")], ..Default::default() }).unwrap(); }
+            9 => { shell_became_tab(&step.saturating_sub(1).to_string(), &tab).unwrap(); if step % 5 == 0 { forget_shell_tabs().unwrap(); } }
+            10 => { let _ = workspace_ports::ports(&home.join(&id).to_string_lossy()).unwrap(); }
+            _ => update(|sessions| {
+                if there_is(sessions, &id) { sessions.retain(|s| s.id != id); } else { sessions.insert(0, with_tabs(&id)); }
+                Ok(())
+            }).unwrap(),
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let read: IndexFile = serde_json::from_slice(&bytes).unwrap();
+        let cache = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let cached = cache.as_ref().unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), serde_json::to_value(&*cached.snapshot.file).unwrap(), "step {step}");
+        assert_eq!(serde_json::to_vec(&*cached.snapshot.file).unwrap(), bytes, "step {step}");
+        assert_eq!(cached.snapshot.by_id.len(), read.sessions.len(), "step {step}");
+        for (at, session) in read.sessions.iter().enumerate() { assert_eq!(cached.snapshot.by_id.get(&session.id), Some(&at), "step {step}"); }
+        if let Some(ports) = cached.snapshot.ports_index.get() { assert!(ports.agrees_with(&read), "step {step}"); }
+    }
+    assert!(!load().unwrap().is_empty());
+}
+
+fn there_is(sessions: &[SessionEntry], id: &str) -> bool {
+    sessions.iter().any(|session| session.id == id)
+}

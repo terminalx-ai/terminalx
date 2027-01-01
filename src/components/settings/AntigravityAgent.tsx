@@ -341,7 +341,7 @@ export function AntigravityAgent({
 
   return (
     <div>
-      <div className="mt-4 flex flex-wrap items-center gap-2 text-xs">
+      <div className="mt-4 flex flex-wrap items-center gap-2 text-body">
         {!installed && checking
           ? <ProcessingMark decorative className="-m-0.5 size-3" />
           : <span aria-hidden className={cn("size-2 shrink-0 rounded-full", installed ? "bg-add" : "bg-faint")} />}
@@ -357,7 +357,7 @@ export function AntigravityAgent({
             <Button
               size="xs"
               variant="ghost"
-              className="text-xs"
+              className="text-body"
               disabled={busy === "models"}
               onClick={() => void discoverLiveModels()}
             >
@@ -368,17 +368,17 @@ export function AntigravityAgent({
             <Button
               size="xs"
               variant="ghost"
-              className="text-xs"
+              className="text-body"
               disabled={busy === "usage"}
               onClick={() => void refreshUsage()}
             >
               {busy === "usage" ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />} Usage
             </Button>
           )}
-          <Button size="xs" variant="ghost" className="text-xs" onClick={() => void openExternalWebUrl(DOCS_URL)}>
+          <Button size="xs" variant="ghost" className="text-body" onClick={() => void openExternalWebUrl(DOCS_URL)}>
             <BookOpen /> Docs
           </Button>
-          <Button size="xs" variant="ghost" className="text-xs" disabled={checking} onClick={recheck}>
+          <Button size="xs" variant="ghost" className="text-body" disabled={checking} onClick={recheck}>
             {checking ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />} Refresh
           </Button>
         </span>
@@ -387,14 +387,14 @@ export function AntigravityAgent({
       <dl className="tx-quiet mt-2 rounded-lg">
         {([
           ["Protocol", "ACP v1/v2 stdio (`agy acp` · requires agy 1.5.1+)"],
-          ["Executable", harness.path ? <span className="font-mono text-xs">{shortPath(harness.path)}</span> : null],
+          ["Executable", harness.path ? <span className="font-mono text-code">{shortPath(harness.path)}</span> : null],
           ["Version", version ? <VersionLine harness="antigravity" version={version} /> : null],
         ] as [string, ReactNode][])
           .filter(([, v]) => v)
           .map(([label, val]) => (
             <div
               key={label}
-              className="grid h-8 grid-cols-[150px_1fr] items-center border-b border-hairline px-3 text-xs last:border-0"
+              className="grid h-8 grid-cols-[150px_1fr] items-center border-b border-hairline px-3 text-body last:border-0"
             >
               <dt className="text-muted-foreground">{label}</dt>
               <dd className="truncate">{val}</dd>
@@ -411,8 +411,8 @@ export function AntigravityAgent({
       <div className="tx-quiet mt-4 rounded-lg p-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0 flex-1 basis-64">
-            <p className="text-xs font-medium">Sign-in</p>
-            <p className="mt-0.5 text-xs text-muted-foreground">
+            <p className="text-body font-medium">Sign-in</p>
+            <p className="mt-0.5 text-support text-muted-foreground">
               Google signs you in on{" "}
               <button
                 type="button"
@@ -423,7 +423,7 @@ export function AntigravityAgent({
               </button>{" "}
               and shows a code to paste here. Or use an API key, below.
             </p>
-            <p className="mt-1 text-xs text-muted-foreground" data-testid="antigravity-local-scope-note">
+            <p className="mt-1 text-support text-muted-foreground" data-testid="antigravity-local-scope-note">
               Signs in on this computer. Cloud VMs sign in separately.
               {readyCloudWorkspace && (
                 <>
@@ -453,7 +453,7 @@ export function AntigravityAgent({
                 </Button>
               ) : signedIn ? (
                 <>
-                  <span className="inline-flex items-center gap-1 text-xs font-medium text-add" data-testid="antigravity-signed-in-status">
+                  <span className="inline-flex items-center gap-1 text-body font-medium text-add" data-testid="antigravity-signed-in-status">
                     <Check className="size-3" /> Signed in with Google account
                   </span>
                   <Button size="xs" variant="ghost" disabled={busy === "signIn"} onClick={() => void startSignIn()}>
@@ -484,14 +484,14 @@ export function AntigravityAgent({
               type="button"
               onClick={() => void selectMethod(m.id)}
               className={cn(
-                "rounded-md border px-2.5 py-2 text-left text-xs transition-colors",
+                "rounded-md border px-2.5 py-2 text-left text-body transition-colors",
                 activeMethod === m.id
                   ? "border-accent bg-accent/10 text-foreground"
                   : "border-hairline text-muted-foreground hover:text-foreground",
               )}
             >
               <div className="font-medium">{m.label}</div>
-              <div className="mt-0.5 text-xs text-muted-foreground">{m.description}</div>
+              <div className="mt-0.5 text-support text-muted-foreground">{m.description}</div>
             </button>
           ))}
         </div>
@@ -504,7 +504,7 @@ export function AntigravityAgent({
               value={gcpProject}
               onChange={(e) => setGcpProject(e.target.value)}
               onBlur={() => void selectMethod(activeMethod)}
-              className="h-8 rounded-md border border-hairline bg-background px-2.5 font-mono text-xs outline-none focus:ring-2 focus:ring-ring/40"
+              className="h-8 rounded-md border border-hairline bg-background px-2.5 font-mono text-code outline-none focus:ring-2 focus:ring-ring/40"
             />
             <input
               aria-label="GCP location"
@@ -512,13 +512,13 @@ export function AntigravityAgent({
               value={gcpLocation}
               onChange={(e) => setGcpLocation(e.target.value)}
               onBlur={() => void selectMethod(activeMethod)}
-              className="h-8 rounded-md border border-hairline bg-background px-2.5 font-mono text-xs outline-none focus:ring-2 focus:ring-ring/40"
+              className="h-8 rounded-md border border-hairline bg-background px-2.5 font-mono text-code outline-none focus:ring-2 focus:ring-ring/40"
             />
           </div>
         )}
 
         {usesApiKey && (
-          <div className="tx-quiet mt-3 rounded-md p-2.5 text-xs">
+          <div className="tx-quiet mt-3 rounded-md p-2.5 text-body">
             <div className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 font-medium">
                 <KeyRound className="size-3.5 text-muted-foreground" />
@@ -526,7 +526,7 @@ export function AntigravityAgent({
               </span>
               <button
                 type="button"
-                className="text-xs text-muted-foreground underline hover:text-foreground"
+                className="text-support text-muted-foreground underline hover:text-foreground"
                 onClick={() => void openExternalWebUrl(AI_STUDIO_KEY_URL)}
               >
                 Get API key
@@ -534,7 +534,7 @@ export function AntigravityAgent({
             </div>
             {authCfg?.hasApiKey && (
               <div className="tx-quiet mt-2 flex items-center justify-between gap-2 rounded px-2.5 py-1.5">
-                <span className="font-mono text-xs text-foreground">
+                <span className="font-mono text-code text-foreground">
                   Saved: {authCfg.apiKeyMasked ?? "••••••••"}
                 </span>
                 <Button
@@ -556,7 +556,7 @@ export function AntigravityAgent({
                   placeholder={activeMethod === "gemini-api-key" ? "AIza…" : "Paste Google / Vertex API key…"}
                   value={apiKeyDraft}
                   onChange={(e) => setApiKeyDraft(e.target.value)}
-                  className="h-7 w-full rounded border border-hairline bg-background pl-2 pr-7 font-mono text-xs outline-none focus:ring-2 focus:ring-ring/40"
+                  className="h-7 w-full rounded border border-hairline bg-background pl-2 pr-7 font-mono text-code outline-none focus:ring-2 focus:ring-ring/40"
                 />
                 <button
                   type="button"
@@ -575,14 +575,14 @@ export function AntigravityAgent({
                 {busy === "saveKey" ? <ProcessingMark size="icon" tone="current" decorative /> : null} Save key
               </Button>
             </div>
-            <p className="mt-1.5 text-xs text-muted-foreground">
+            <p className="mt-1.5 text-support text-muted-foreground">
               Stored with <span className="font-mono">0600</span> permissions outside <span className="font-mono">settings.json</span>; ambient shell <span className="font-mono">GEMINI_API_KEY</span> variables do not override this instance.
             </p>
           </div>
         )}
 
         {usesWebsiteOAuth && flow && flow.phase !== "idle" && (
-          <div className="tx-quiet mt-3 rounded-md p-2.5 text-xs">
+          <div className="tx-quiet mt-3 rounded-md p-2.5 text-body">
             {flow.phase === "starting" && (
               <div className="flex items-center gap-2 text-muted-foreground">
                 <ProcessingMark tone="current" decorative className="size-3.5" /> Starting <span className="font-mono">agy acp --login</span>…
@@ -590,7 +590,7 @@ export function AntigravityAgent({
             )}
             {flow.phase === "waiting" && (
               <div className="flex flex-col gap-2">
-                <p className="text-xs text-muted-foreground">
+                <p className="text-support text-muted-foreground">
                   1. Open Google sign-in below and complete login on{" "}
                   <span className="font-mono">antigravity.google/oauth-callback</span>.<br />
                   2. Paste the temporary code (or the completion page&apos;s full URL) shown by Antigravity.
@@ -615,7 +615,7 @@ export function AntigravityAgent({
                     placeholder="Paste code from antigravity.google/oauth-callback…"
                     value={pastedCode}
                     onChange={(e) => setPastedCode(e.target.value)}
-                    className="h-7 flex-1 rounded border border-hairline bg-background px-2 font-mono text-xs outline-none focus:ring-2 focus:ring-ring/40"
+                    className="h-7 flex-1 rounded border border-hairline bg-background px-2 font-mono text-code outline-none focus:ring-2 focus:ring-ring/40"
                   />
                   <Button
                     size="xs"
@@ -646,18 +646,18 @@ export function AntigravityAgent({
         )}
 
         {error && (
-          <p role="alert" className="mt-2 text-xs text-destructive">
+          <p role="alert" className="mt-2 text-body text-destructive">
             {error}
           </p>
         )}
       </div>
 
       {models.length > 0 && (
-        <div className="tx-quiet mt-3 rounded-lg p-3 text-xs">
+        <div className="tx-quiet mt-3 rounded-lg p-3 text-body">
           <p className="font-medium">Discovered models ({models.length})</p>
           <div className="mt-1.5 flex flex-wrap gap-1.5">
             {models.map((m) => (
-              <span key={m.id} className="tx-quiet rounded px-2 py-0.5 text-xs">
+              <span key={m.id} className="tx-quiet rounded px-2 py-0.5 text-body">
                 {m.label}
                 {m.efforts.length > 0 ? ` (${m.efforts.join("/")})` : ""}
               </span>
@@ -667,14 +667,14 @@ export function AntigravityAgent({
       )}
 
       {usage && (
-        <div className="tx-quiet mt-3 rounded-lg p-3 text-xs">
+        <div className="tx-quiet mt-3 rounded-lg p-3 text-body">
           <div className="flex items-center justify-between gap-2">
             <p className="font-medium text-foreground">Antigravity usage</p>
             {installed && (
               <Button
                 size="xs"
                 variant="ghost"
-                className="text-xs"
+                className="text-body"
                 disabled={busy === "usage"}
                 onClick={() => void refreshUsage()}
               >
@@ -683,7 +683,7 @@ export function AntigravityAgent({
             )}
           </div>
           {usage.error ? (
-            <p className="mt-1.5 text-xs text-destructive">{usage.error}</p>
+            <p className="mt-1.5 text-body text-destructive">{usage.error}</p>
           ) : visibleAllowances.length > 0 ? (
             <div className="mt-2.5 space-y-2.5">
               {visibleAllowances.map((a) => {
@@ -691,7 +691,7 @@ export function AntigravityAgent({
                 const resetText = formatAllowanceReset(a, now);
                 return (
                   <div key={a.id || a.label} className="space-y-1">
-                    <div className="flex items-baseline justify-between gap-2 text-xs">
+                    <div className="flex items-baseline justify-between gap-2 text-body">
                       <span className="min-w-0 truncate font-medium text-foreground">{a.label}</span>
                       <span className="shrink-0 tabular-nums text-muted-foreground">
                         <span className={cn("font-medium", allowanceUrgencyText(percent))}>{percent}% used</span>
@@ -716,7 +716,7 @@ export function AntigravityAgent({
               })}
             </div>
           ) : (
-            <pre className="mt-1.5 whitespace-pre-wrap font-mono text-xs text-muted-foreground">
+            <pre className="mt-1.5 whitespace-pre-wrap font-mono text-code text-muted-foreground">
               {usage.rawOutput || "No usage data reported."}
             </pre>
           )}

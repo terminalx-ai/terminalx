@@ -1,11 +1,12 @@
 import { useSyncExternalStore } from "react";
 import { recordRecentFile } from "@/lib/recentFiles";
 import { confirmInApp } from "@/lib/confirm";
+import { holdQuit } from "@/lib/quitWarning";
 import mediaTypes from "./mediaTypes.json";
 import { extOf, fileName, isAbsolute } from "@/lib/paths";
 import { showPanelFile } from "@/lib/panelTab";
 import type { ChangeRange } from "./changes";
-import type { PrAssociation } from "./api";
+import { api, type PrAssociation } from "./api";
 import { discardStashedBuffers } from "@/lib/workspaceFiles";
 import { clearSelectedReview, selectSessionTab } from "@/lib/terminal";
 import { isLocalKey } from "@/types/target";
@@ -311,8 +312,48 @@ if (typeof window !== "undefined") {
   window.addEventListener("beforeunload", flushReviewTabsPersistence);
 }
 
+let quitHold: { warning: string; release: () => void } | null = null;
+
+/** The names of the files with unsaved changes in this window, or in one of its sessions; a file open twice once. */
+export function unsavedFiles(sessionId?: string): string[] {
+  const dirty = state.editors.filter((e) => e.dirty && (sessionId === undefined || e.sessionId === sessionId));
+  return [...new Map(dirty.map((e) => [`${e.root}/${e.rel}`, fileName(e.rel)])).values()];
+}
+
+/**
+ * What a restart now would lose, in words for the person, or null. Asked of
+ * the backend, because each window knows its own unsaved files only. It also
+ * names other work that quitting asks about, such as a clean-up under way.
+ */
+export async function unsavedAnywhere(): Promise<string | null> {
+  const here = quitHold?.warning ?? null;
+  try {
+    return (await api.quitWarning()) ?? here;
+  } catch {
+    return here;
+  }
+}
+
+/** What a person is told before these files' unsaved changes go, or null when there are none. */
+export function unsavedWarning(names: string[]): string | null {
+  const listed = names.slice(0, 3).join(", ") + (names.length > 3 ? ` and ${names.length - 3} more` : "");
+  return !names.length ? null
+    : names.length === 1 ? `${names[0]} has unsaved changes. They are lost unless you save first.`
+    : `${names.length} files have unsaved changes: ${listed}. They are lost unless you save first.`;
+}
+
+/** Unsaved text lives in memory only, so quitting asks first while any file has some, and names them. */
+function holdQuitWhileUnsaved() {
+  const warning = unsavedWarning(unsavedFiles());
+  if (warning === (quitHold?.warning ?? null)) return;
+  const before = quitHold;
+  quitHold = warning ? { warning, release: holdQuit(warning) } : null;
+  before?.release();
+}
+
 function set(patch: Partial<State>) {
   state = { ...state, ...patch };
+  if (patch.editors) holdQuitWhileUnsaved();
   if (patch.editors || patch.active || patch.collapsed) {
     scheduleReviewTabsPersist();
   }

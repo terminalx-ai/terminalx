@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useRef, useState } from "react";
 import { BackHandler, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Stack } from "expo-router";
@@ -187,12 +188,12 @@ const styles = StyleSheet.create({
   page: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 24, gap: 14 },
   accepted: { justifyContent: "center" },
   cancel: { fontSize: 17 },
-  intro: { fontSize: 15, lineHeight: 21, marginHorizontal: 4 },
+  intro: { ...typography.body, marginHorizontal: 4 },
   account: { flexDirection: "row", alignItems: "flex-start", gap: 10, paddingHorizontal: 14, paddingVertical: 12 },
   avatar: { width: 28, height: 28, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center", marginTop: 1 },
   accountText: { flex: 1, minWidth: 0, gap: 2 },
   email: { fontSize: 16, lineHeight: 21 },
-  small: { fontSize: 13, lineHeight: 18 },
+  small: { ...typography.body },
   noCode: { marginHorizontal: 4, marginTop: -4 },
   foot: { paddingHorizontal: 16, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth },
 });

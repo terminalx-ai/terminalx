@@ -197,7 +197,7 @@ function BuiltInModelSelector({
 
   return (
     <div className="grid gap-2" data-testid="handoff-builtin-model-selector">
-      <div className="inline-flex w-fit rounded-md bg-veil-raised p-0.5 text-xs" role="radiogroup" aria-label="Target model mode">
+      <div className="inline-flex w-fit rounded-md bg-veil-raised p-0.5 text-body" role="radiogroup" aria-label="Target model mode">
         <button
           type="button"
           role="radio"
@@ -233,13 +233,13 @@ function BuiltInModelSelector({
       </div>
 
       {isKeepCurrent ? (
-        <div className="tx-quiet flex items-center gap-2 rounded-lg px-3 py-2 text-xs text-muted-foreground">
+        <div className="tx-quiet flex items-center gap-2 rounded-lg px-3 py-2 text-support text-muted-foreground">
           <AgentMark id={source.currentAgent} className="size-3.5 shrink-0" decorative brand />
           <span className="truncate">{currentSummary}</span>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-          <label className="grid gap-1 text-2xs text-muted-foreground">
+          <label className="grid gap-1 text-support text-muted-foreground">
             <span>Provider</span>
             <select
               aria-label="Target provider"
@@ -256,7 +256,7 @@ function BuiltInModelSelector({
                   effort: def?.defaultEffort ?? null,
                 });
               }}
-              className="h-8 rounded-md border border-hairline bg-shell px-2 text-xs text-foreground outline-none focus:ring-2 focus:ring-ring/40"
+              className="h-8 rounded-md border border-hairline bg-shell px-2 text-body text-foreground outline-none focus:ring-2 focus:ring-ring/40"
             >
               {availableHarnesses.map((harness) => (
                 <option key={harness.id} value={harness.id}>
@@ -266,7 +266,7 @@ function BuiltInModelSelector({
             </select>
           </label>
 
-          <label className="grid gap-1 text-2xs text-muted-foreground">
+          <label className="grid gap-1 text-support text-muted-foreground">
             <span>Model</span>
             <select
               aria-label="Target model"
@@ -282,7 +282,7 @@ function BuiltInModelSelector({
                   effort: info?.efforts?.length ? (info.defaultEffort ?? null) : null,
                 });
               }}
-              className="h-8 rounded-md border border-hairline bg-shell px-2 text-xs text-foreground outline-none focus:ring-2 focus:ring-ring/40"
+              className="h-8 rounded-md border border-hairline bg-shell px-2 text-body text-foreground outline-none focus:ring-2 focus:ring-ring/40"
             >
               <option value="">Provider default</option>
               {agentModels.map((model) => (
@@ -293,7 +293,7 @@ function BuiltInModelSelector({
             </select>
           </label>
 
-          <label className="grid gap-1 text-2xs text-muted-foreground">
+          <label className="grid gap-1 text-support text-muted-foreground">
             <span>Effort</span>
             <select
               aria-label="Target effort"
@@ -307,7 +307,7 @@ function BuiltInModelSelector({
                   effort: event.target.value || null,
                 })
               }
-              className="h-8 rounded-md border border-hairline bg-shell px-2 text-xs text-foreground outline-none focus:ring-2 focus:ring-ring/40 disabled:opacity-50"
+              className="h-8 rounded-md border border-hairline bg-shell px-2 text-body text-foreground outline-none focus:ring-2 focus:ring-ring/40 disabled:opacity-50"
             >
               <option value="">Default</option>
               {(selectedModelInfo?.efforts ?? []).map((effort) => (
@@ -592,14 +592,14 @@ export function ContinueOnDeviceDialog({
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <DialogTitle className="text-sm font-semibold tracking-tight text-foreground">
+              <DialogTitle className="text-heading tracking-tight text-foreground">
                 {inConflict ? "Destination has uncommitted changes" : "Continue on another device"}
               </DialogTitle>
               {inConflict && (
                 <StateWord tone="attention">Nothing overwritten</StateWord>
               )}
             </div>
-            <DialogDescription className="mt-1 text-xs leading-relaxed text-muted-foreground">
+            <DialogDescription className="mt-1 text-support leading-relaxed text-muted-foreground">
               {inConflict
                 ? `${phaseState.targetLabel} has changes of its own that would be lost. Look at the files below before you overwrite them.`
                 : "This chat goes on there, with your files and changes. Here it is locked, so that two copies do not work at once."}
@@ -620,11 +620,11 @@ export function ContinueOnDeviceDialog({
 
         {phaseState.kind === "conflict" ? (
           <div className="grid gap-4 px-5 py-4" data-testid="handoff-conflict-panel">
-            <div className="flex items-start gap-2.5 rounded-xl px-3.5 py-2.5 text-xs text-foreground bg-warning/8">
+            <div className="flex items-start gap-2.5 rounded-xl px-3.5 py-2.5 text-body text-foreground bg-warning/8">
               <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
               <div className="min-w-0 flex-1 leading-relaxed">
                 <p className="font-medium text-foreground">{phaseState.conflict.reason}</p>
-                <p className="mt-1 font-mono text-2xs text-muted-foreground">
+                <p className="mt-1 font-mono text-support text-muted-foreground">
                   Destination fingerprint:{" "}
                   <span data-testid="handoff-conflict-fingerprint" title={phaseState.conflict.actualFingerprint}>
                     {formatShortFingerprint(phaseState.conflict.actualFingerprint)}
@@ -634,16 +634,16 @@ export function ContinueOnDeviceDialog({
             </div>
 
             <div className="tx-quiet overflow-hidden rounded-xl">
-              <div className="flex items-center justify-between gap-2 border-b border-hairline px-3.5 py-2 text-2xs">
+              <div className="flex items-center justify-between gap-2 border-b border-hairline px-3.5 py-2 text-support">
                 <span className="font-medium text-foreground">
                   Conflicting files on {phaseState.targetLabel} ({phaseState.conflict.conflictingPaths.length})
                 </span>
-                <span className="truncate font-mono text-3xs text-faint" title={phaseState.conflict.targetPath}>
+                <span className="truncate font-mono text-support text-faint" title={phaseState.conflict.targetPath}>
                   {phaseState.conflict.targetPath}
                 </span>
               </div>
               <ul
-                className="max-h-36 divide-y divide-hairline overflow-y-auto font-mono text-2xs scrollbar-thin"
+                className="max-h-36 divide-y divide-hairline overflow-y-auto font-mono text-support scrollbar-thin"
                 data-testid="handoff-conflict-paths"
               >
                 {phaseState.conflict.conflictingPaths.map((dirtyPath) => (
@@ -651,7 +651,7 @@ export function ContinueOnDeviceDialog({
                     <span className="truncate text-foreground" title={dirtyPath}>
                       {dirtyPath}
                     </span>
-                    <span className="shrink-0 text-3xs text-warning">dirty</span>
+                    <span className="shrink-0 text-support text-warning">dirty</span>
                   </li>
                 ))}
               </ul>
@@ -687,15 +687,15 @@ export function ContinueOnDeviceDialog({
         ) : (
           <div className="grid gap-4 px-5 py-4">
             {/* Source summary chip */}
-            <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-body">
               <span className="text-faint">From</span>
-              <span className="tx-quiet inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-[8px] px-2.5 py-0.5 text-foreground">
+              <span className="tx-quiet inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-2.5 py-0.5 text-foreground">
                 <span className="truncate font-medium">{sourceOriginLabel(source)}</span>
                 <span aria-hidden className="text-faint">·</span>
                 <span className="truncate font-mono text-muted-foreground">{source.projectName}</span>
               </span>
               {source.branch && (
-                <span className="tx-quiet inline-flex max-w-[14rem] items-center gap-1 rounded-[8px] px-2 py-0.5 font-mono text-2xs text-muted-foreground">
+                <span className="tx-quiet inline-flex max-w-[14rem] items-center gap-1 rounded-md px-2 py-0.5 font-mono text-support text-muted-foreground">
                   <GitBranch className="size-3 shrink-0 text-faint" aria-hidden />
                   <span className="truncate">{source.branch}</span>
                 </span>
@@ -705,14 +705,14 @@ export function ContinueOnDeviceDialog({
             {/* Target Device Selection */}
             <div className="grid gap-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-foreground">Target device</span>
+                <span className="text-body font-medium text-foreground">Target device</span>
                 <Button
                   type="button"
                   size="xs"
                   variant="ghost"
                   disabled={loadingPreview || running}
                   onClick={() => void loadPreview()}
-                  className="h-6 gap-1 px-1.5 text-2xs text-muted-foreground"
+                  className="h-6 gap-1 px-1.5 text-support text-muted-foreground"
                   data-testid="handoff-refresh-fleet"
                 >
                   {loadingPreview ? <ProcessingMark size={12} tone="current" decorative /> : <RefreshCw className="size-3" aria-hidden />}
@@ -744,17 +744,17 @@ export function ContinueOnDeviceDialog({
                   <Sparkles className="mt-0.5 size-4 shrink-0 text-accent" aria-hidden />
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs font-medium text-foreground">
+                      <span className="text-body font-medium text-foreground">
                         Auto — best available device
                       </span>
                       {recommendedCandidate && (
-                        <span className="rounded-[8px] bg-accent/15 px-1.5 py-0.5 text-3xs font-medium text-accent">
+                        <span className="rounded-md bg-accent/15 px-1.5 py-0.5 text-support font-medium text-accent">
                           {recommendedCandidate.label}
                         </span>
                       )}
                     </div>
                     <p
-                      className="mt-0.5 text-2xs leading-relaxed text-muted-foreground"
+                      className="mt-0.5 text-support leading-relaxed text-muted-foreground"
                       data-testid="handoff-auto-explanation"
                     >
                       {loadingPreview
@@ -794,22 +794,22 @@ export function ContinueOnDeviceDialog({
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-xs font-medium text-foreground">
+                          <span className="truncate text-body font-medium text-foreground">
                             {host.label}
                           </span>
-                          <span className="text-xs text-faint">
+                          <span className="text-support text-faint">
                             {formatRouteLabel(host.route)}
                           </span>
                           <span
                             className={cn(
-                              "ml-auto text-xs",
+                              "ml-auto text-body",
                               host.eligible ? "text-add" : "text-faint",
                             )}
                           >
                             {host.eligible ? "Ready" : host.online ? "Ineligible" : "Offline"}
                           </span>
                         </div>
-                        <p className="mt-0.5 truncate text-2xs text-muted-foreground">
+                        <p className="mt-0.5 truncate text-support text-muted-foreground">
                           {host.eligible
                             ? formatResourceSummary(host)
                             : host.explanation || formatResourceSummary(host)}
@@ -823,7 +823,7 @@ export function ContinueOnDeviceDialog({
 
             {/* Target Provider + Model + Effort */}
             <div className="grid gap-1.5">
-              <span className="text-xs font-medium text-foreground">Agent &amp; model</span>
+              <span className="text-body font-medium text-foreground">Agent &amp; model</span>
               {renderModelSelector ? (
                 <div data-testid="handoff-custom-model-selector">
                   {renderModelSelector({
@@ -844,9 +844,9 @@ export function ContinueOnDeviceDialog({
 
             {/* Context Mode */}
             <div className="grid gap-1.5">
-              <span className="text-xs font-medium text-foreground">Context to transfer</span>
+              <span className="text-body font-medium text-foreground">Context to transfer</span>
               <div
-                className="grid grid-cols-2 gap-1 rounded-lg bg-veil-raised p-1 text-xs"
+                className="grid grid-cols-2 gap-1 rounded-lg bg-veil-raised p-1 text-body"
                 role="radiogroup"
                 aria-label="Context mode"
                 data-testid="handoff-context-mode"
@@ -866,7 +866,7 @@ export function ContinueOnDeviceDialog({
                   )}
                 >
                   <span className="block font-medium">Focused</span>
-                  <span className="block text-3xs text-muted-foreground">
+                  <span className="block text-support text-muted-foreground">
                     A short summary of the chat
                   </span>
                 </button>
@@ -885,7 +885,7 @@ export function ContinueOnDeviceDialog({
                   )}
                 >
                   <span className="block font-medium">Full</span>
-                  <span className="block text-3xs text-muted-foreground">
+                  <span className="block text-support text-muted-foreground">
                     The whole chat, with known secrets taken out
                   </span>
                 </button>
@@ -900,16 +900,16 @@ export function ContinueOnDeviceDialog({
                 data-testid="handoff-progress"
                 className="tx-quiet grid gap-2 rounded-xl px-3.5 py-3"
               >
-                <div className="flex items-center gap-2 text-xs text-foreground">
+                <div className="flex items-center gap-2 text-body text-foreground">
                   <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
                   <span className="min-w-0 flex-1 truncate">{phaseState.progress.message}</span>
                   {typeof phaseState.progress.percent === "number" && (
-                    <span className="shrink-0 font-mono text-2xs text-muted-foreground">
+                    <span className="shrink-0 font-mono text-support text-muted-foreground">
                       {Math.round(phaseState.progress.percent)}%
                     </span>
                   )}
                 </div>
-                <div className="flex items-center gap-2 text-3xs">
+                <div className="flex items-center gap-2 text-support">
                   {PROGRESS_STEPS.map((step, idx) => {
                     const done = idx < activeStepIndex;
                     const active = idx === activeStepIndex;
@@ -948,7 +948,7 @@ export function ContinueOnDeviceDialog({
               <div
                 role="alert"
                 data-testid="handoff-error"
-                className="rounded-xl px-3 py-2 text-xs text-pill-error-fg bg-pill-error-bg"
+                className="rounded-xl px-3 py-2 text-body text-pill-error-fg bg-pill-error-bg"
               >
                 <p>{phaseState.message}</p>
                 {phaseState.lockedBy && (

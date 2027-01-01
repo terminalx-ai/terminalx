@@ -147,11 +147,11 @@ export function LinkIssueDialog({
                 onChange={(e) => setJiraProject(e.target.value.toUpperCase())}
                 placeholder="ENG"
                 spellCheck={false}
-                className="h-8 w-20 rounded-[10px] font-mono text-xs"
+                className="h-8 w-20 rounded-lg font-mono text-code"
               />
             )
           )}
-          <label className="tx-field flex h-8 min-w-0 flex-1 basis-40 items-center gap-2 rounded-[10px] px-3">
+          <label className="tx-field flex h-8 min-w-0 flex-1 basis-40 items-center gap-2 rounded-lg px-3">
             <Search aria-hidden className="size-4 shrink-0 text-faint" />
             <input
               autoFocus
@@ -159,7 +159,7 @@ export function LinkIssueDialog({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search issues"
-              className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-faint"
+              className="min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-faint"
             />
             {loading && <ProcessingMark decorative className="size-3.5 shrink-0 text-faint" />}
           </label>
@@ -170,9 +170,9 @@ export function LinkIssueDialog({
               <IssueListItem issue={issue} onSelect={() => void link(issue)} />
             </li>
           ))}
-          {!loading && !error && list.length === 0 && <li className="px-2 py-6 text-center text-sm text-muted-foreground">{search.trim() ? `No open issue matches “${search.trim()}”.` : "No open issues here."}</li>}
+          {!loading && !error && list.length === 0 && <li className="px-2 py-6 text-center text-body text-muted-foreground">{search.trim() ? `No open issue matches “${search.trim()}”.` : "No open issues here."}</li>}
         </ul>
-        {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
+        {error && <p role="alert" className="mt-2 text-body text-destructive">{error}</p>}
         <DialogFooter>
           <Button variant="ghost" onClick={onClose} disabled={!!linking}>Cancel</Button>
         </DialogFooter>

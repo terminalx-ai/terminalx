@@ -511,15 +511,18 @@ impl<'a> Repository<'a> {
     /// has it, else as this machine has it. None when neither holds the file,
     /// or when no branch is known to be the default.
     fn declared(&self) -> &[Declared] {
-        self.declared.get_or_init(|| {
-            let Some(default) = declared_branch(&self.root) else { return Vec::new() };
-            let commit = [format!("refs/remotes/origin/{default}"), format!("refs/heads/{default}")]
-                .into_iter()
-                .find(|reference| git::run(&self.root, &["rev-parse", "--verify", "--quiet", &format!("{reference}^{{commit}}")]).is_ok());
-            let Some(commit) = commit else { return Vec::new() };
-            git::run(&self.root, &["cat-file", "blob", &format!("{commit}:{DECLARED_FILE}")]).map(|text| parse_declared(&text)).unwrap_or_default()
-        })
+        self.declared.get_or_init(|| declared_in(&self.root))
     }
+}
+
+/// [`Repository::declared`] of the repository at `root`.
+pub(crate) fn declared_in(root: &Path) -> Vec<Declared> {
+    let Some(default) = declared_branch(root) else { return Vec::new() };
+    let commit = [format!("refs/remotes/origin/{default}"), format!("refs/heads/{default}")]
+        .into_iter()
+        .find(|reference| git::run(root, &["rev-parse", "--verify", "--quiet", &format!("{reference}^{{commit}}")]).is_ok());
+    let Some(commit) = commit else { return Vec::new() };
+    git::run(root, &["cat-file", "blob", &format!("{commit}:{DECLARED_FILE}")]).map(|text| parse_declared(&text)).unwrap_or_default()
 }
 
 /// The branch [`DECLARED_FILE`] is read from: the one `origin/HEAD` names,
@@ -574,7 +577,7 @@ fn path_matches(pattern: &[String], path: &[&str]) -> bool {
 impl Declared {
     /// Whether the ignored entry `entry` (as `git ls-files` spells it: a
     /// folder ends in `/`) is this pattern or lies below it.
-    fn covers(&self, entry: &str) -> bool {
+    pub(crate) fn covers(&self, entry: &str) -> bool {
         let folder = entry.ends_with('/');
         let names: Vec<&str> = entry.trim_end_matches('/').split('/').collect();
         (1..=names.len()).any(|n| (!self.dir_only || n < names.len() || folder) && path_matches(&self.segments, &names[..n]))
@@ -628,7 +631,7 @@ fn named(names: &[String]) -> String {
     if more > 0 { format!("{} and {more} more", shown.join(", ")) } else { shown.join(", ") }
 }
 
-fn disposable(entry: &str) -> bool {
+pub(crate) fn disposable(entry: &str) -> bool {
     let name = entry.trim_end_matches('/').rsplit('/').next().unwrap_or(entry);
     DISPOSABLE_NAMES.contains(&name) || DISPOSABLE_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
 }

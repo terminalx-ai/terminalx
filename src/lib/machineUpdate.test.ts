@@ -149,6 +149,16 @@ describe("another computer asks this Mac to update its app", () => {
     ]);
   });
 
+  it("tells the other computer when someone here kept the app open for unsaved work", async () => {
+    mocks.checkForUpdate.mockImplementation(async () => {
+      setUpdate({ kind: "available", update: { version: "0.2.34" } });
+      return mocks.update;
+    });
+    mocks.installUpdate.mockImplementation(async () => undefined);
+    await update.answerAppUpdateRequest();
+    expect(reports().at(-1)).toMatchObject({ phase: "failed", message: expect.stringContaining("not saved") });
+  });
+
   it("reports up to date, and a failed check", async () => {
     mocks.checkForUpdate.mockResolvedValueOnce({ kind: "none" });
     await update.answerAppUpdateRequest();

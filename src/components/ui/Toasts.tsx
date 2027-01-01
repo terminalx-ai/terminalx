@@ -100,7 +100,7 @@ function ErrorToastCard({ toast }: { toast: ErrorToast }) {
       tone={success ? "done" : warning ? "attention" : "failed"}
       title={<>
         {toast.title ?? toast.action}
-        {toast.count > 1 && <span className="ms-1.5 text-xs font-normal text-faint" aria-label={`${toast.count} times`}>×{toast.count}</span>}
+        {toast.count > 1 && <span className="ms-1.5 text-support font-normal text-faint" aria-label={`${toast.count} times`}>×{toast.count}</span>}
       </>}
       onDismiss={() => dismissError(toast.id)}
       dismissLabel="Close"

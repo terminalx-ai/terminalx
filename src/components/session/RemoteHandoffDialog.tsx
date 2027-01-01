@@ -194,36 +194,36 @@ export function RemoteHandoffDialog({ handoff, source, agent, agents, initialMod
       <DialogContent width="max-w-[34rem]" className="p-6" showClose={!starting} onEscapeKeyDown={(e) => e.stopPropagation()}>
         <div data-testid="remote-handoff" className="contents">
         <DialogHeader className="pe-8">
-          <DialogTitle className="flex items-center gap-2 text-base font-semibold">
+          <DialogTitle className="flex items-center gap-2 text-heading font-semibold">
             <AgentMark id={selection.harness?.id ?? agent} className="size-4 shrink-0" decorative brand />
             <span>{title}</span>
           </DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">{description}</DialogDescription>
+          <DialogDescription className="text-support text-muted-foreground">{description}</DialogDescription>
         </DialogHeader>
         {prompted ? (
           <>
-            {selection.harness && <p role="status" className="mt-4 text-xs text-muted-foreground" data-testid="review-settings">
+            {selection.harness && <p role="status" className="mt-4 text-support text-muted-foreground" data-testid="review-settings">
               {agentName} · {selection.model?.label ?? (selection.modelId || "Agent default")}{review ? " · Plan (read-only)" : ""}
             </p>}
-            {!modelsRead && !error && <p role="status" className="mt-5 flex items-center gap-2 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" />Reading {where}'s models…</p>}
+            {!modelsRead && !error && <p role="status" className="mt-5 flex items-center gap-2 text-support text-faint"><ProcessingMark tone="current" decorative className="size-3" />Reading {where}'s models…</p>}
           </>
         ) : loading ? (
-          <p role="status" className="mt-5 flex items-center gap-2 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" />Preparing context on {where}…</p>
+          <p role="status" className="mt-5 flex items-center gap-2 text-support text-faint"><ProcessingMark tone="current" decorative className="size-3" />Preparing context on {where}…</p>
         ) : context && (
           <>
             <div role="group" aria-label="New chat settings" className="mt-5 flex flex-col gap-2">
-              <span className="text-xs font-medium text-foreground">Agent</span>
+              <span className="text-body font-medium text-foreground">Agent</span>
               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                 <SessionAgentControls selection={selection} disabled={starting || !!made} fill />
               </div>
             </div>
             <fieldset disabled={starting || !!made} className="mt-4 flex flex-col gap-2">
-              <legend className="mb-2 text-xs font-medium text-foreground">Context</legend>
-              <div className="grid h-8 grid-cols-2 gap-0.5 rounded-[10px] bg-(--control) p-0.5 text-xs">
+              <legend className="mb-2 text-body font-medium text-foreground">Context</legend>
+              <div className="grid h-8 grid-cols-2 gap-0.5 rounded-lg bg-(--control) p-0.5 text-body">
                 <Choice checked={mode === "focused"} onChange={() => setMode("focused")} label="Recent context" />
                 <Choice checked={mode === "full"} disabled={!context.transcriptPath} onChange={() => setMode("full")} label="Full transcript" />
               </div>
-              <p id="remote-full-context-help" className="text-xs text-faint">
+              <p id="remote-full-context-help" className="text-support text-faint">
                 {mode === "focused" ? "Recent status and the workspace; older history is read only when needed." : `Reads the whole saved history on ${where} first: slower, and uses more context.`}
                 {!context.transcriptPath && <> <span>{context.fullUnavailableReason ?? "The full transcript is not available."}</span></>}
                 {context.partialCapture && " Older content is left out."}
@@ -231,9 +231,9 @@ export function RemoteHandoffDialog({ handoff, source, agent, agents, initialMod
             </fieldset>
           </>
         )}
-        {starting && <p role="status" className="mt-4 text-sm text-muted-foreground">Opening a new {agentName} chat on {where}…</p>}
-        {made && <p className="mt-4 text-xs text-muted-foreground">The new chat is open; it says what went wrong.</p>}
-        {error && <p role="alert" className="mt-4 text-sm text-destructive">{error}</p>}
+        {starting && <p role="status" className="mt-4 text-body text-muted-foreground">Opening a new {agentName} chat on {where}…</p>}
+        {made && <p className="mt-4 text-support text-muted-foreground">The new chat is open; it says what went wrong.</p>}
+        {error && <p role="alert" className="mt-4 text-body text-destructive">{error}</p>}
         <DialogFooter className="mt-6">
           <Button variant="ghost" disabled={starting} onClick={close}>{made ? "Done" : "Cancel"}</Button>
           {!prompted && !loading && !context && <Button variant="secondary" onClick={() => setAttempt((n) => n + 1)}>Retry</Button>}
@@ -256,7 +256,7 @@ function newHandoffRequest(): string {
 
 function Choice({ checked, disabled, onChange, label }: { checked: boolean; disabled?: boolean; onChange: () => void; label: string }) {
   return (
-    <label className={cn("flex cursor-pointer items-center justify-center rounded-[8px] text-muted-foreground transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/40", checked && "bg-(--surface-thumb) font-medium text-foreground shadow-button", disabled && "cursor-not-allowed opacity-50")}>
+    <label className={cn("flex cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/40", checked && "bg-(--surface-thumb) font-medium text-foreground shadow-button", disabled && "cursor-not-allowed opacity-50")}>
       <input type="radio" name="remote-continuation-mode" checked={checked} disabled={disabled} onChange={onChange} aria-describedby="remote-full-context-help" className="sr-only" />
       {label}
     </label>

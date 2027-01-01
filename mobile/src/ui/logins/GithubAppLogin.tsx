@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useRef, useState } from "react";
 import { Keyboard, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Stack, usePreventRemove } from "expo-router";
@@ -296,8 +297,8 @@ const styles = StyleSheet.create({
   foot: { paddingHorizontal: 16, paddingTop: 10, gap: 8 },
   installRow: { minHeight: 60, paddingHorizontal: 14, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 10 },
   installName: { fontSize: 16, lineHeight: 21 },
-  installDetail: { fontSize: 13, lineHeight: 18, marginTop: 2 },
+  installDetail: { ...typography.support, marginTop: 2 },
   manageRow: { minHeight: 42, paddingHorizontal: 14, paddingVertical: 8, flexDirection: "row", alignItems: "center", gap: 8 },
-  manageLabel: { fontSize: 13, lineHeight: 18 },
+  manageLabel: { ...typography.body },
   tokenFallbackRow: { minHeight: 56, paddingHorizontal: 14, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 12 },
 });

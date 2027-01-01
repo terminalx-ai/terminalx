@@ -38,7 +38,7 @@ import { SshFleetSection } from "./SshFleetSection";
 import { takeMachinePageRequest, useMachinePageRequest } from "@/lib/machinePage";
 import { copyText } from "@/lib/clipboard";
 
-const heading = "text-sm font-semibold";
+const heading = "text-body font-semibold";
 const card = "flex min-h-14 items-center gap-3 px-4 py-3";
 const iconBox = "grid size-5 shrink-0 place-items-center";
 
@@ -56,7 +56,7 @@ export function MachinesSettings({ showIntroduction = true }: { showIntroduction
 /** What data privacy mode turns off here: the runtime opens no listener, and no machine connection is made. */
 function MachinesPrivacyState() {
   return (
-    <div role="status" className="tx-quiet grid gap-1 rounded-xl px-4 py-3.5 text-xs text-muted-foreground" data-testid="machines-privacy">
+    <div role="status" className="tx-quiet grid gap-1 rounded-xl px-4 py-3.5 text-support text-muted-foreground" data-testid="machines-privacy">
       <p className="font-medium text-foreground">{PRIVACY_MESSAGE}</p>
       <p>{ThisComputer} neither operates other computers nor lets them operate it. Nothing listens for them, and no connection to a machine is made. Paired machines and computers stay paired for when it is off.</p>
     </div>
@@ -135,8 +135,8 @@ function MachinesList({ onOpen, showIntroduction }: { onOpen: (machineId: string
                 onFailed={setMachineHostError}
               />
             )}
-            {host.ready && view && !view.status && <p className="pb-3 text-xs text-muted-foreground">The TerminalX runtime cannot be reached, so {thisComputer} cannot be operated right now.</p>}
-            {view?.status?.error && <p role="alert" className="pb-3 text-xs text-destructive">{view.status.error}</p>}
+            {host.ready && view && !view.status && <p className="pb-3 text-support text-muted-foreground">The TerminalX runtime cannot be reached, so {thisComputer} cannot be operated right now.</p>}
+            {view?.status?.error && <p role="alert" className="pb-3 text-body text-destructive">{view.status.error}</p>}
           </div>
           {/* Where this Mac listens for computers and phones (PRO-487). Shown with the switch off too: the phone listener follows it. */}
           {listenStatus && (
@@ -214,7 +214,7 @@ function ThisMac({ machineId }: { machineId: string | null }) {
         Shown to other computers as <span className="text-foreground">{name?.name ?? "…"}</span>
         {label && (
           <>
-            {" "}· fingerprint <span className="font-mono text-xs" title={`A label for ${thisComputer}’s key. Pairing compares a separate four-group fingerprint.`}>{label}</span>
+            {" "}· fingerprint <span className="font-mono text-code" title={`A label for ${thisComputer}’s key. Pairing compares a separate four-group fingerprint.`}>{label}</span>
           </>
         )}
       </span>
@@ -236,7 +236,7 @@ function ThisMac({ machineId }: { machineId: string | null }) {
           onKeyDown={(event) => {
             if (event.key === "Escape") setDraft(null);
           }}
-          className="h-7 w-full max-w-64 min-w-0 flex-1 rounded-md border border-hairline-strong bg-well px-2.5 text-xs outline-none transition-colors focus-visible:border-ring/50 focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="h-7 w-full max-w-64 min-w-0 flex-1 rounded-md border border-hairline-strong bg-well px-2.5 text-body outline-none transition-colors focus-visible:border-ring/50 focus-visible:ring-2 focus-visible:ring-ring/40"
         />
         <Button type="submit" size="sm" variant="secondary" disabled={saving || !typed || typed === name?.name}>
           {saving ? <ProcessingMark size="icon" tone="current" decorative /> : null} Save
@@ -260,7 +260,7 @@ function ThisMac({ machineId }: { machineId: string | null }) {
           ) : undefined
         }
       />
-      {error && <p role="alert" className="pb-2 text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="pb-2 text-body text-destructive">{error}</p>}
     </>
   );
 }
@@ -309,8 +309,8 @@ function PairingCode() {
       </div>
       {live && left > 0 && (
         <div className="grid gap-1.5" data-testid="machine-pairing-code">
-          <code className="block break-all rounded-[10px] bg-(--control) px-3 py-2 font-mono text-xs leading-[19px]">{live.code}</code>
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <code className="block break-all rounded-lg bg-(--control) px-3 py-2 font-mono text-code leading-[1.4]">{live.code}</code>
+          <div className="flex items-center gap-2 text-support text-muted-foreground">
             <span>Expires in {minutesSeconds(left)} · works once</span>
             <span className="sr-only" aria-live="polite">
               {left <= 60_000 ? "Pairing code expires in less than a minute." : "Pairing code ready."}
@@ -323,7 +323,7 @@ function PairingCode() {
       )}
       {otherLive && otherLeft > 0 && <p className={soft}>A code made earlier works for {minutesSeconds(otherLeft)} more. Creating a new code ends it.</p>}
       {paused && (
-        <p role="status" className="text-xs text-warning">Pairing is paused after too many wrong codes. Try again in {minutesSeconds(pausedLeft)}.</p>
+        <p role="status" className="text-body text-warning">Pairing is paused after too many wrong codes. Try again in {minutesSeconds(pausedLeft)}.</p>
       )}
       {error && <MachineHostError error={error} onRestarted={() => void create()} onFailed={setError} />}
     </div>
@@ -353,7 +353,7 @@ function YourMachines({ onOpen }: { onOpen: (machineId: string) => void }) {
           <Plus /> Add a machine
         </Button>
       </div>
-      {store.error && <p role="alert" className="mt-2 text-xs text-destructive">{store.error}</p>}
+      {store.error && <p role="alert" className="mt-2 text-body text-destructive">{store.error}</p>}
       {store.machines.length > 0 && (
         <ul className="tx-quiet mt-2.5 divide-y divide-hairline overflow-hidden rounded-xl" aria-label="Your machines">
           {store.machines.map((machine) => (
@@ -374,10 +374,10 @@ function YourMachines({ onOpen }: { onOpen: (machineId: string) => void }) {
  * with 21.06's numbered steps.
  */
 function MachinesFirstRun() {
-  const step = "text-xs leading-[18px] text-muted-foreground";
+  const step = "text-support leading-[1.4] text-muted-foreground";
   return (
     <div className="tx-quiet mt-2.5 rounded-xl px-4 py-3.5" data-testid="machines-first-run">
-      <p className="text-sm font-medium">No machines yet</p>
+      <p className="text-body font-medium">No machines yet</p>
       <p className={cn(soft, "mt-0.5")}>Add a Mac, a Windows PC or a Linux server that runs TerminalX. Its sessions run there, and {thisComputer} shows them in the sidebar.</p>
       <ol className="mt-3 grid gap-3" aria-label="How to add a machine">
         <StepRow n={1} title="Get the other computer ready">
@@ -417,7 +417,7 @@ function CardState({ state }: { state: MachineConnectionState }) {
     disconnected: "Disconnected",
   };
   return (
-    <span className={cn("flex items-center gap-1 text-xs font-normal", toneText(machineTone(state)))} data-testid="machine-card-state">
+    <span className={cn("flex items-center gap-1 text-body font-normal", toneText(machineTone(state)))} data-testid="machine-card-state">
       <MachineStateMark state={state} />
       {label[state.state]}
     </span>
@@ -478,14 +478,14 @@ export function MachineCard({ machine, onOpen, onRemove }: { machine: PairedMach
         </span>
         <span className="min-w-0 flex-1">
           {/* In a narrow row the state goes below the name instead of pushing it out. */}
-          <span className={cn("flex min-w-0 flex-wrap items-center gap-x-2 text-xs font-medium", dim && "text-muted-foreground")}>
-            <span className="truncate text-sm">{machine.name}</span>
+          <span className={cn("flex min-w-0 flex-wrap items-center gap-x-2 text-body font-medium", dim && "text-muted-foreground")}>
+            <span className="truncate text-body">{machine.name}</span>
             <CardState state={shown} />
           </span>
-          <span className="block truncate text-xs text-muted-foreground" data-testid="paired-machine-line">{cardLine(machine, shown, running)}</span>
-          {needsUpdate && update.note && <span className="block truncate text-xs text-muted-foreground" data-testid="paired-machine-update-note">{update.note}</span>}
+          <span className="block truncate text-support text-muted-foreground" data-testid="paired-machine-line">{cardLine(machine, shown, running)}</span>
+          {needsUpdate && update.note && <span className="block truncate text-support text-muted-foreground" data-testid="paired-machine-update-note">{update.note}</span>}
         </span>
-        {label && <span className="shrink-0 font-mono text-xs text-faint">{label}</span>}
+        {label && <span className="shrink-0 font-mono text-code text-faint">{label}</span>}
         <ChevronRight className="size-3.5 shrink-0 text-faint" aria-hidden />
       </button>
       {needsUpdate && <UpdateButton action={update} variant="outline" className="absolute right-16 top-1/2 -translate-y-1/2" />}
@@ -515,7 +515,7 @@ export function MachineCard({ machine, onOpen, onRemove }: { machine: PairedMach
 }
 
 function ComputerList({ computers, busy }: { computers: PairedComputer[]; busy: boolean }) {
-  if (computers.length === 0) return <p className="mt-3 text-xs text-faint">No computer can operate {thisComputer}.</p>;
+  if (computers.length === 0) return <p className="mt-3 text-support text-faint">No computer can operate {thisComputer}.</p>;
   return (
     <ul className="tx-quiet mt-2.5 divide-y divide-hairline overflow-hidden rounded-xl" aria-label={`Computers that can operate ${thisComputer}`}>
       {computers.map((computer) => (
@@ -554,7 +554,7 @@ function ComputerRow({ computer, busy }: { computer: PairedComputer; busy: boole
     setConfirming(false);
   };
   const label = keyLabel(computer.keyId);
-  const key = label && <span className="ms-auto shrink-0 font-mono text-xs text-faint">{label}</span>;
+  const key = label && <span className="ms-auto shrink-0 font-mono text-code text-faint">{label}</span>;
   const held = computer.disconnectedAt != null;
   return (
     <li className={cn(card, "flex-wrap")} data-testid="operating-computer">
@@ -562,8 +562,8 @@ function ComputerRow({ computer, busy }: { computer: PairedComputer; busy: boole
         <PlatformIcon platform={computer.platform} className="size-4 text-muted-foreground" />
       </span>
       <div className="min-w-0 grow basis-68">
-        <div className="flex min-w-0 items-center gap-2 text-xs font-medium">
-          <span className="truncate text-sm">{computer.label}</span>
+        <div className="flex min-w-0 items-center gap-2 text-body font-medium">
+          <span className="truncate text-body">{computer.label}</span>
           {computer.connected && !held && (
             <span data-testid="computer-connected"><StateWord tone="done">Connected now</StateWord></span>
           )}
@@ -571,16 +571,16 @@ function ComputerRow({ computer, busy }: { computer: PairedComputer; busy: boole
             <span data-testid="computer-disconnected"><StateWord tone="attention">Disconnected</StateWord></span>
           )}
         </div>
-        <div className="truncate text-xs text-muted-foreground">{computerLine(computer)}</div>
+        <div className="truncate text-support text-muted-foreground">{computerLine(computer)}</div>
       </div>
       {confirming && key}
       {confirming ? (
         <div className="flex w-full flex-wrap items-center gap-2 pb-1 pl-8" role="group" aria-label={`Revoke ${computer.label}`}>
-          <span className="mr-auto min-w-0 text-xs text-muted-foreground">
+          <span className="mr-auto min-w-0 text-support text-muted-foreground">
             Ends {computer.label}’s credential and closes its connection. It does not undo what it already did on {thisComputer}.
           </span>
           {phones.length > 0 && (
-            <Checkbox label="Remove its phones too" checked={phonesToo} disabled={busy} onChange={setPhonesToo} className="w-full text-xs">
+            <Checkbox label="Remove its phones too" checked={phonesToo} disabled={busy} onChange={setPhonesToo} className="w-full text-body">
               Also remove {phones.length === 1 ? "the phone" : "the phones"} let in from it: {phones.map((phone) => phone.label).join(", ")}
             </Checkbox>
           )}
@@ -686,16 +686,16 @@ function ActivityLog() {
 
   return (
     <div className="mt-5" data-testid="machine-activity">
-      <h4 className="text-sm font-medium">What they did</h4>
+      <h4 className="text-body font-medium">What they did</h4>
       <p className={cn(soft, "mt-0.5")}>The last 200 connections, sessions, terminals and changes to access. Never what was typed or what a file holds.</p>
-      {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
-      {entries && entries.length === 0 && !error && <p className="mt-2 text-xs text-faint">Nothing yet.</p>}
+      {error && <p role="alert" className="mt-2 text-body text-destructive">{error}</p>}
+      {entries && entries.length === 0 && !error && <p className="mt-2 text-support text-faint">Nothing yet.</p>}
       {entries && entries.length > 0 && (
         <ul className="tx-quiet mt-2 max-h-72 divide-y divide-hairline overflow-y-auto scrollbar-thin rounded-xl" aria-label={`Activity on ${thisComputer}`}>
           {entries.map((entry, index) => (
-            <li key={`${entry.at}-${index}`} className="flex items-baseline gap-3 px-4 py-2 text-xs" data-kind={entry.kind}>
+            <li key={`${entry.at}-${index}`} className="flex items-baseline gap-3 px-4 py-2 text-body" data-kind={entry.kind}>
               <span className="min-w-0 flex-1 truncate">{activityText(entry)}</span>
-              <time className="shrink-0 text-xs text-faint" dateTime={new Date(entry.at).toISOString()}>{seenText(entry.at)}</time>
+              <time className="shrink-0 text-support text-faint" dateTime={new Date(entry.at).toISOString()}>{seenText(entry.at)}</time>
             </li>
           ))}
         </ul>

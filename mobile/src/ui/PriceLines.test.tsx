@@ -52,12 +52,12 @@ it("draws the two prices from the quote, then who bills and how long the price h
   expect(rows()).toHaveLength(2);
   expect(rows()[0].textContent).toBe(`Per active hour${priceText(18_000, "USD")}`);
   expect(rows()[1].textContent).toBe(`Always on, 30 days${priceText(12_960_000, "USD")}`);
-  expect(page.styleOf(page.byText("Per active hour"))).toMatchObject({ fontSize: 15, color: "#ababab" });
+  expect(page.styleOf(page.byText("Per active hour"))).toMatchObject({ fontSize: 14, color: "#ababab" });
   expect(page.styleOf(page.byText(priceText(18_000, "USD")))).toMatchObject({ fontWeight: "600", color: "#ffffff", fontVariant: ["tabular-nums"] });
   expect(page.styleOf(rows()[0]).borderTopWidth).toBeUndefined();
   expect(page.styleOf(rows()[1])).toMatchObject({ borderTopWidth: 1, borderTopColor: "#ffffff26" });
   expect(holds()!.textContent).toBe(`${NOTE} This price holds for 4:38.`);
-  expect(page.styleOf(holds())).toMatchObject({ fontSize: 13, lineHeight: 18, color: "#ababab" });
+  expect(page.styleOf(holds())).toMatchObject({ fontSize: 12, lineHeight: 16, color: "#ababab" });
   expect(rows()[0].getAttribute("aria-label")).toBe(`Per active hour: ${priceText(18_000, "USD")}`);
 });
 

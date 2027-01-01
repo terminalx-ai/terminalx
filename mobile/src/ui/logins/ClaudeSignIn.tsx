@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, StyleSheet, Text, View } from "react-native";
 import * as WebBrowser from "expo-web-browser";
@@ -360,6 +361,6 @@ export function ClaudeSignIn({
 const styles = StyleSheet.create({
   center: { alignItems: "center", gap: 8, paddingTop: 70, paddingHorizontal: 16 },
   title: { fontSize: 17, fontWeight: "600", textAlign: "center" },
-  detail: { fontSize: 15, lineHeight: 21, textAlign: "center" },
-  how: { fontSize: 15, lineHeight: 21, marginHorizontal: 4 },
+  detail: { ...typography.support, textAlign: "center" },
+  how: { ...typography.body, marginHorizontal: 4 },
 });

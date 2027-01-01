@@ -32,13 +32,13 @@ export function TicketAutomationSummary({ automation }: { automation: Pick<Cloud
   if (!counts && !spend) return null;
   const capped = spend !== null && ticketCapReached(spend);
   return (
-    <div data-testid="ticket-automation-summary" className="flex flex-col gap-0.5 text-xs">
+    <div data-testid="ticket-automation-summary" className="flex flex-col gap-0.5 text-body">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {counts && <span className={cn(counts.needsYou ? "font-medium text-foreground" : "text-muted-foreground")}>{ticketCountsText(counts)}</span>}
         {spend && <span className="tabular-nums text-muted-foreground">{ticketSpendText(spend)}</span>}
         {capped && <StateWord tone="attention">Daily cap reached</StateWord>}
       </div>
-      {capped && <p className="text-xs text-muted-foreground">Nothing new starts and no sleeping VM is woken by itself until the 24 hours move on, or somebody raises the cap.</p>}
+      {capped && <p className="text-support text-muted-foreground">Nothing new starts and no sleeping VM is woken by itself until the 24 hours move on, or somebody raises the cap.</p>}
     </div>
   );
 }
@@ -93,7 +93,7 @@ export function TicketRunRow({ run, ticket, spend, busy, onStop, onStartNow, onO
     ? `Work that was not pushed is still on this VM${run.archiveAt ? ` until ${whenText(run.archiveAt)}, then in the archive` : ""}.`
     : null;
   return (
-    <li data-testid={`automation-run-${run.id}`} className="flex min-w-0 flex-col gap-1 border-t border-hairline py-2.5 text-xs">
+    <li data-testid={`automation-run-${run.id}`} className="flex min-w-0 flex-col gap-1 border-t border-hairline py-2.5 text-body">
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
         <div className="flex min-w-0 flex-1 basis-56 items-start gap-2">
           <span className="flex w-28 shrink-0 flex-col items-start gap-0.5">
@@ -101,7 +101,7 @@ export function TicketRunRow({ run, ticket, spend, busy, onStop, onStartNow, onO
             {ticket.vmAsleep && <span className="ps-3 text-muted-foreground">VM asleep</span>}
             {ticket.vmStillOn && <span className="ps-3 font-medium text-foreground">VM still on</span>}
           </span>
-          <span className="min-w-0 text-xs font-medium text-foreground wrap-anywhere">
+          <span className="min-w-0 text-body font-medium text-foreground wrap-anywhere">
             {ticket.ticket
               ? <WebLink url={ticket.ticket.url} label={`Open ticket #${ticket.ticket.number} on GitHub`}><span className="min-w-0 wrap-anywhere">#{ticket.ticket.number} {ticket.ticket.title}</span></WebLink>
               : "Ticket not named by the server"}

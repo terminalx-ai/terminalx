@@ -266,6 +266,9 @@ export class HostConnection {
   }
 
   /** The path the usable connection runs over; null while there is none. */
+  /** Scope an answer to the pairing active when the person pressed. */
+  activeHostId(): string | undefined { return this.active?.host.id; }
+
   transport(): "direct" | "relay" | null {
     return this.client?.getTransport() ?? null;
   }

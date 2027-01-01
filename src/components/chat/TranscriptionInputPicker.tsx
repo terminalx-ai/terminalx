@@ -44,7 +44,7 @@ function InputChoices({ choice, onPicked }: { choice: InputChoice; onPicked: () 
   const { input, busy, missing, noInputs, noDefault, needsDefault, detail } = choice;
   return (
     <>
-      <p className="px-2 py-1.5 text-xs text-muted-foreground">Audio input for the next recording</p>
+      <p className="px-2 py-1.5 text-support text-muted-foreground">Audio input for the next recording</p>
       <DropdownMenuRadioGroup value={input.loaded ? input.selected ?? "" : undefined} onValueChange={(value) => {
         onPicked();
         if (!busy) void selectTranscriptionInput(value || null);
@@ -59,11 +59,11 @@ function InputChoices({ choice, onPicked }: { choice: InputChoice; onPicked: () 
           </DropdownMenuRadioItem>
         ))}
       </DropdownMenuRadioGroup>
-      {input.loading && <p role="status" className="px-2 py-1.5 text-xs text-muted-foreground">Looking for audio inputs…</p>}
-      {noInputs && <p role="status" className="px-2 py-1.5 text-xs text-muted-foreground">No audio inputs available. Connect a microphone and reopen this picker.</p>}
-      {!missing && !noInputs && needsDefault && noDefault && <p role="status" className="px-2 py-1.5 text-xs text-muted-foreground">{detail}</p>}
-      {missing && <p role="status" className="px-2 py-1.5 text-xs text-muted-foreground">{detail} Your saved preference is unchanged.</p>}
-      {input.error && <p role="alert" className="px-2 py-1.5 text-xs text-destructive">{input.error} Reopen to retry.</p>}
+      {input.loading && <p role="status" className="px-2 py-1.5 text-support text-muted-foreground">Looking for audio inputs…</p>}
+      {noInputs && <p role="status" className="px-2 py-1.5 text-support text-muted-foreground">No audio inputs available. Connect a microphone and reopen this picker.</p>}
+      {!missing && !noInputs && needsDefault && noDefault && <p role="status" className="px-2 py-1.5 text-support text-muted-foreground">{detail}</p>}
+      {missing && <p role="status" className="px-2 py-1.5 text-support text-muted-foreground">{detail} Your saved preference is unchanged.</p>}
+      {input.error && <p role="alert" className="px-2 py-1.5 text-body text-destructive">{input.error} Reopen to retry.</p>}
     </>
   );
 }
@@ -108,7 +108,7 @@ export function TranscriptionInputPicker({ compact = false }: { compact?: boolea
           aria-label={`Transcription audio input: ${label}`}
           title={busy ? `${detail} Device changes are disabled until recording and saving finish.` : detail}
           // Compact: it shrinks to its chevron and stops there (`min-w-7`), clipping its label inside its own box so nothing is drawn over the control next to it.
-          className={`gap-1 ${compact ? "min-w-7 max-w-36 shrink overflow-hidden px-1.5 text-xs" : "min-w-0 max-w-64"}`}>
+          className={`gap-1 ${compact ? "min-w-7 max-w-36 shrink overflow-hidden px-1.5 text-body" : "min-w-0 max-w-64"}`}>
           <span className="min-w-0 truncate">{label}</span>
           <ChevronDown className="size-3 shrink-0 text-faint" />
         </Button>
@@ -124,7 +124,7 @@ export function TranscriptionInputPicker({ compact = false }: { compact?: boolea
       >
         <InputChoices choice={choice} onPicked={() => setOpen(false)} />
       </DropdownMenuContent>
-      {input.error && !open && <span role="alert" className="max-w-36 text-xs text-destructive" title={input.error}>Input error. Reopen to retry.</span>}
+      {input.error && !open && <span role="alert" className="max-w-36 text-body text-destructive" title={input.error}>Input error. Reopen to retry.</span>}
     </DropdownMenu>
   );
 }

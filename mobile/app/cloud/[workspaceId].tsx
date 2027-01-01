@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type ScrollViewInstance } from "react-native";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
@@ -1209,34 +1210,34 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   centred: { justifyContent: "center" },
   banner: { flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 16, paddingVertical: 10 },
-  bannerText: { flex: 1, fontSize: 13, lineHeight: 18 },
+  bannerText: { flex: 1, ...typography.body },
   // The title and, under it, the state and the role in plain words.
   // An icon button with a full 44 pt target.
-  reconnectText: { fontSize: 12, fontWeight: "600" },
+  reconnectText: { ...typography.support, fontWeight: "600" },
   goneBar: { flexDirection: "column", alignItems: "stretch", gap: 6 },
   goneActions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },
   goneActionsStacked: { flexDirection: "column" },
   startBar: { flexDirection: "row", alignItems: "center", gap: 10, marginHorizontal: 12, marginTop: 8, borderWidth: StyleSheet.hairlineWidth, borderRadius: 18, borderCurve: "continuous", paddingHorizontal: 14, paddingVertical: 12 },
   startTitle: { fontSize: 15, fontWeight: "600", lineHeight: 20 },
-  startDetail: { fontSize: 13, lineHeight: 18, marginTop: 2 },
-  presence: { fontSize: 12, lineHeight: 17, paddingHorizontal: 16, paddingTop: 6 },
+  startDetail: { ...typography.support, marginTop: 2 },
+  presence: { ...typography.support, paddingHorizontal: 16, paddingTop: 6 },
   // Wraps on a narrow phone: the buttons go under the driver's name rather than squeezing it.
   wheel: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4, paddingLeft: 16, paddingRight: 6, borderBottomWidth: StyleSheet.hairlineWidth },
-  wheelText: { flexGrow: 1, flexShrink: 1, minWidth: 120, fontSize: 13, fontWeight: "600" },
+  wheelText: { flexGrow: 1, flexShrink: 1, minWidth: 120, ...typography.body, fontWeight: "600" },
   wheelAction: { minHeight: 44, paddingHorizontal: 10, justifyContent: "center" },
-  wheelActionText: { fontSize: 13, fontWeight: "600" },
+  wheelActionText: { ...typography.body, fontWeight: "600" },
   notes: { paddingHorizontal: 16, paddingVertical: 10, gap: 8, borderBottomWidth: StyleSheet.hairlineWidth },
-  notesHint: { fontSize: 12, lineHeight: 17 },
+  notesHint: { ...typography.support },
   notesList: { maxHeight: 180 },
-  noteLine: { fontSize: 15, lineHeight: 20, paddingVertical: 3 },
-  notice: { fontSize: 13, lineHeight: 18, paddingHorizontal: 16, paddingVertical: 6 },
+  noteLine: { ...typography.support, paddingVertical: 3 },
+  notice: { ...typography.body, paddingHorizontal: 16, paddingVertical: 6 },
   tabs: { flexGrow: 0 },
   tabsContent: { paddingHorizontal: 16, paddingVertical: 8, gap: 8 },
   tab: { minHeight: 36, maxWidth: 220, paddingHorizontal: 13, paddingVertical: 8, borderRadius: 10, justifyContent: "center" },
-  tabText: { fontSize: 15, fontWeight: "600" },
+  tabText: { ...typography.body, fontWeight: "600" },
   pending: { alignItems: "flex-end", gap: 4, marginTop: 12 },
-  pendingText: { maxWidth: "88%", borderRadius: 18, borderBottomRightRadius: 8, paddingHorizontal: 14, paddingVertical: 11, fontSize: 15, lineHeight: 22, overflow: "hidden", opacity: 0.7 },
-  pendingState: { fontSize: 12, lineHeight: 17 },
+  pendingText: { maxWidth: "88%", borderRadius: 18, borderBottomRightRadius: 8, paddingHorizontal: 14, paddingVertical: 11, ...typography.body, overflow: "hidden", opacity: 0.7 },
+  pendingState: { ...typography.support },
   composer: { borderTopWidth: StyleSheet.hairlineWidth, padding: 10, paddingBottom: 12, gap: 6 },
   composeLine: { flexDirection: "row", alignItems: "flex-end", gap: 9 },
   input: { flex: 1, maxHeight: 120, minHeight: 42, paddingHorizontal: 10, paddingVertical: 9, fontSize: 16 },
@@ -1274,7 +1275,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 4,
   },
-  viewToggleText: { fontSize: 13 },
+  viewToggleText: { ...typography.body },
   offlineBanner: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
@@ -1293,10 +1294,10 @@ const styles = StyleSheet.create({
   },
   offlineCopy: { flex: 1, minWidth: 0, gap: 4 },
   offlineHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 },
-  offlineTitle: { fontSize: 13, fontWeight: "600" },
+  offlineTitle: { ...typography.body, fontWeight: "600" },
   offlineBadge: {  },
   offlineBadgeText: { fontSize: 12, fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }) },
-  offlineText: { fontSize: 13, lineHeight: 18 },
+  offlineText: { ...typography.body },
   offlineWakeBtn: {
     alignSelf: "flex-start",
     minHeight: 34,
@@ -1307,7 +1308,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
     justifyContent: "center",
   },
-  offlineWakeText: { fontSize: 13, fontWeight: "600" },
+  offlineWakeText: { ...typography.body, fontWeight: "600" },
   attachmentsRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -1329,7 +1330,7 @@ const styles = StyleSheet.create({
   // A file says its name in a size that can be read, so its tile is as wide as that needs.
   attachmentFile: { width: "auto", maxWidth: 190 },
   attachmentFileBox: { height: 54, flexDirection: "row", alignItems: "center", paddingLeft: 12, paddingRight: 18, gap: 8 },
-  attachmentFileName: { fontSize: 13, flexShrink: 1 },
+  attachmentFileName: { ...typography.body, flexShrink: 1 },
   removeAttachment: {
     position: "absolute",
     top: -5,
@@ -1342,7 +1343,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   attachmentQuota: { alignItems: "flex-end", gap: 2 },
-  quotaCount: { fontSize: 12, fontWeight: "500", fontVariant: ["tabular-nums"] },
+  quotaCount: { ...typography.support, fontWeight: "500", fontVariant: ["tabular-nums"] },
   quotaSize: { fontSize: 12, fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontVariant: ["tabular-nums"] },
   sourceStrip: { flexDirection: "row", gap: 6 },
   sourceButton: {
@@ -1356,7 +1357,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 2,
   },
-  sourceLabel: { fontSize: 12, fontWeight: "500" },
+  sourceLabel: { ...typography.support, fontWeight: "500" },
   dictationBar: {
     flexDirection: "row",
     alignItems: "center",
@@ -1368,7 +1369,7 @@ const styles = StyleSheet.create({
   },
   dictationIcon: { width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center" },
   liveMicBadge: {  },
-  liveMicText: { fontSize: 12, fontWeight: "600" },
+  liveMicText: { ...typography.support, fontWeight: "600" },
   dictationStop: { width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center" },
   composerToolbar: {
     flexDirection: "row",
@@ -1389,7 +1390,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 5,
   },
-  controlChipPrimary: { fontSize: 13, fontWeight: "600", flexShrink: 1 },
-  controlChipMuted: { fontSize: 13 },
-  controlChipMode: { fontSize: 13, fontWeight: "500", flexShrink: 1 },
+  controlChipPrimary: { ...typography.body, fontWeight: "600", flexShrink: 1 },
+  controlChipMuted: { ...typography.support },
+  controlChipMode: { ...typography.body, fontWeight: "500", flexShrink: 1 },
 });

@@ -155,7 +155,7 @@ import {
   type SmartInput,
 } from "@/lib/commandPalette";
 import { api, errorMessage, files, gh, issues, type FileHit, type Issue, type PullRequest } from "@/lib/api";
-import { openFile } from "@/lib/editors";
+import { openFile, unsavedFiles, unsavedWarning } from "@/lib/editors";
 import { runShortcut, useHotkey } from "@/lib/hotkeys";
 import { issuePromptWithComments, issueWorktreeName, pullRequestPrompt } from "@/lib/issueSession";
 import { pipelineSettings, startPipeline, useSessionPipelines, withPipelines } from "@/lib/issuePipeline";
@@ -340,6 +340,8 @@ interface PaletteRow {
   kind: "session" | "session-tab" | "workspace" | "project" | "file" | "command" | "smart-session" | "smart-start" | "smart-workspace";
   primary: string;
   secondary: string;
+  /** Wrap long secondary text onto multiple lines instead of clipping it on a single line. */
+  wrapSecondary?: boolean;
   primaryRanges: MatchRange[];
   secondaryRanges: MatchRange[];
   chord?: string;
@@ -1434,6 +1436,17 @@ export function CommandPalette({
       const target = confirmRemoveSession;
       if (!target) return [{ id: "confirm-remove", label: "Session is no longer available", rows: [] }];
       const line = { kind: "command" as const, layout: "line" as const, primaryRanges: [], secondaryRanges: [], closeBefore: false };
+      const unsaved = unsavedWarning(unsavedFiles(target.id));
+      const deleteRow: PaletteRow = {
+        ...line,
+        ...(unsaved ? { layout: undefined, wrapSecondary: true } : {}),
+        id: "palette:confirm-delete",
+        primary: "Delete session permanently",
+        secondary: unsaved ? `Remove transcript and attachments. ${unsaved}` : "Remove transcript and attachments",
+        icon: Trash2,
+        destructive: true,
+        run: () => runConfirmedRemoval(() => deleteSession(target.id)),
+      };
       const rows: PaletteRow[] = target.archived
         ? [
             {
@@ -1444,15 +1457,7 @@ export function CommandPalette({
               icon: ArchiveRestore,
               run: () => runConfirmedRemoval(() => archiveSession(target.id, false)),
             },
-            {
-              ...line,
-              id: "palette:confirm-delete",
-              primary: "Delete session permanently",
-              secondary: "Remove transcript and attachments",
-              icon: Trash2,
-              destructive: true,
-              run: () => runConfirmedRemoval(() => deleteSession(target.id)),
-            },
+            deleteRow,
             {
               ...line,
               id: "palette:confirm-cancel",
@@ -1471,15 +1476,7 @@ export function CommandPalette({
               icon: Archive,
               run: () => runConfirmedRemoval(() => archiveWithUndo(target.id)),
             },
-            {
-              ...line,
-              id: "palette:confirm-delete",
-              primary: "Delete session permanently",
-              secondary: "Remove transcript and attachments",
-              icon: Trash2,
-              destructive: true,
-              run: () => runConfirmedRemoval(() => deleteSession(target.id)),
-            },
+            deleteRow,
             {
               ...line,
               id: "palette:confirm-cancel",
@@ -2078,7 +2075,7 @@ export function CommandPalette({
         overlayClassName="bg-(--scrim)"
         data-testid="command-palette-dialog"
         className={cn(
-          "bottom-auto top-24 max-h-[min(40rem,calc(100dvh-8rem))] gap-0 overflow-hidden rounded-[16px] border-0 bg-popover p-0 shadow-[0_24px_80px_rgba(0,0,0,0.52),inset_0_0_0_0.5px_var(--border)]",
+          "bottom-auto top-24 max-h-[min(40rem,calc(100dvh-8rem))] gap-0 overflow-hidden rounded-xl border-0 bg-popover p-0 shadow-[0_24px_80px_rgba(0,0,0,0.52),inset_0_0_0_0.5px_var(--border)]",
           orgFooter && "flex flex-col",
         )}
         onOpenAutoFocus={(event) => {
@@ -2109,14 +2106,14 @@ export function CommandPalette({
             aria-controls="command-palette-results"
             aria-activedescendant={selectableRows[selected]?.id}
             {...NO_AUTOCORRECT_INPUT_PROPS}
-            className="h-full min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-faint"
+            className="h-full min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-faint"
           />
           {searching && <ProcessingMark label="Searching" className="size-3.5 shrink-0 text-faint" />}
           <Keycap>{keycaps("escape")[0]}</Keycap>
         </div>
 
         {subview ? (
-          <div className="flex h-10 shrink-0 items-center gap-2 px-3.5 text-xs">
+          <div className="flex h-10 shrink-0 items-center gap-2 px-3.5 text-body">
             <button
               type="button"
               className="flex h-6 shrink-0 items-center gap-1 rounded-full bg-veil-strong px-2.5 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
@@ -2146,7 +2143,7 @@ export function CommandPalette({
                   aria-selected={tab === item.id}
                   tabIndex={-1}
                   className={cn(
-                    "flex h-7 shrink-0 items-center rounded-[9px] px-2.5 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                    "flex h-7 shrink-0 items-center rounded-md px-2.5 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                     tab === item.id
                       ? "bg-(--control-hover) text-foreground"
                       : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
@@ -2181,7 +2178,7 @@ export function CommandPalette({
           </>
         )}
 
-        {error && <div role="alert" className="mx-3 mt-2 max-h-24 shrink-0 overflow-y-auto rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>}
+        {error && <div role="alert" className="mx-3 mt-2 max-h-24 shrink-0 overflow-y-auto rounded-md bg-destructive/10 px-3 py-2 text-body text-destructive">{error}</div>}
 
         <div className="relative flex min-h-0 flex-auto flex-col overflow-hidden">
         <div ref={listRef} id="command-palette-results" role="listbox" aria-label="Results" className={cn(
@@ -2193,19 +2190,19 @@ export function CommandPalette({
             <section key={group.id} role="group" {...(group.label ? { "aria-labelledby": `palette-group-${group.id}` } : { "aria-label": group.id === "sections" ? "Sections" : "More" })}>
               {group.note && (
                 <div role="status" className="py-5 text-center">
-                  <p className="text-xs text-muted-foreground">{group.note.title}</p>
-                  <p className="mt-0.5 text-xs text-faint">{group.note.detail}</p>
+                  <p className="text-support text-muted-foreground">{group.note.title}</p>
+                  <p className="mt-0.5 text-support text-faint">{group.note.detail}</p>
                 </div>
               )}
               {group.divider && (at > 0 || group.note) && group.rows.length > 0 && <div className="my-1.5 border-t border-hairline" />}
               {group.label && (
-                <h2 id={`palette-group-${group.id}`} className="truncate px-3 pb-1.5 pt-3 text-xs font-medium text-faint">
+                <h2 id={`palette-group-${group.id}`} className="truncate px-3 pb-1.5 pt-3 text-body font-medium text-faint">
                   {group.label}
                   {group.labelDetail && <> · <span className="normal-case tracking-normal">{group.labelDetail}</span></>}
                 </h2>
               )}
               {group.emptyText && !group.rows.length && (
-                <p role="status" className="flex h-9 items-center gap-2 px-2.5 text-xs text-faint">
+                <p role="status" className="flex h-9 items-center gap-2 px-2.5 text-support text-faint">
                   <Search className="size-3.5 shrink-0" aria-hidden />
                   {group.emptyText}
                 </p>
@@ -2233,7 +2230,7 @@ export function CommandPalette({
           ))}
           {empty && (
             <div className="px-5 py-10 text-center">
-              <p role="status" className="text-sm text-muted-foreground">
+              <p role="status" className="text-body text-muted-foreground">
                 {scope === "settings"
                   ? `No settings match ${query.trim()}`
                   : scope === "sessions"
@@ -2253,12 +2250,12 @@ export function CommandPalette({
                     setScope("settings");
                     inputRef.current?.focus();
                   }}
-                  className="tx-control mt-2 inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                  className="tx-control mt-2 inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-support text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
                 >
                   Search settings instead
                 </button>
               ) : scope === "all" && !subview ? (
-                <p className="mt-1 text-xs text-faint">Try a session, branch, project, file path, setting, issue, pull request or command.</p>
+                <p className="mt-1 text-support text-faint">Try a session, branch, project, file path, setting, issue, pull request or command.</p>
               ) : scope === "sessions" && !subview && activeSessionChipId !== "all" ? (
                 <button
                   type="button"
@@ -2266,7 +2263,7 @@ export function CommandPalette({
                     setFilterState(setActivePaletteFilter(filterOwner, "all"));
                     inputRef.current?.focus();
                   }}
-                  className="tx-control mt-2 inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                  className="tx-control mt-2 inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-support text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
                 >
                   Show all sessions
                 </button>
@@ -2281,7 +2278,7 @@ export function CommandPalette({
         />
         </div>
 
-        <div className={cn("flex shrink-0 items-center px-4 text-xs text-faint",
+        <div className={cn("flex shrink-0 items-center px-4 text-support text-faint",
           orgFooter ? "min-h-10 flex-wrap gap-x-4 gap-y-1 py-2" : "min-h-10 flex-wrap gap-x-3 gap-y-1 py-1.5")}>
           {subview === "move" ? (
             // Design 07.13 and 07.14: what Enter does to the row under the cursor, and the way back.
@@ -2324,7 +2321,7 @@ export function CommandPalette({
 
 /** Subtle keyboard shortcut cap for a command chord. */
 function Keycap({ children }: { children: React.ReactNode }) {
-  return <kbd className="shrink-0 rounded-md border border-hairline-strong bg-veil-card px-1.5 py-0.5 font-sans text-xs font-medium leading-none text-muted-foreground shadow-[0_1px_0_var(--hairline)]">{children}</kbd>;
+  return <kbd className="shrink-0 rounded-md border border-hairline-strong bg-veil-card px-1.5 py-0.5 font-sans text-support font-medium leading-none text-muted-foreground shadow-[0_1px_0_var(--hairline)]">{children}</kbd>;
 }
 
 function PaletteResultRow({
@@ -2388,9 +2385,9 @@ function PaletteResultRow({
                 onRenameCancel();
               }
             }}
-            className="h-6 min-w-0 flex-1 rounded border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+            className="h-6 min-w-0 flex-1 rounded border border-border bg-background px-2 text-dense text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
           />
-          <span className="shrink-0 text-2xs text-faint">↵ save · esc cancel</span>
+          <span className="shrink-0 text-support text-faint">↵ save · esc cancel</span>
         </form>
       </div>
     );
@@ -2407,7 +2404,7 @@ function PaletteResultRow({
         onFocus={() => onHover(index)}
         onClick={() => onSelect(row)}
         className={cn(
-          "mt-1 flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-xs outline-none",
+          "mt-1 flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-body outline-none",
           selected ? "bg-selected text-foreground shadow-button" : "text-faint hover:bg-veil-raised hover:text-foreground",
         )}
       >
@@ -2434,11 +2431,11 @@ function PaletteResultRow({
       >
         <CornerDownRight className="size-3 shrink-0 text-faint" aria-hidden />
         {row.agentId && <AgentMark id={row.agentId} className="size-3.5 shrink-0" decorative />}
-        <span className="min-w-0 truncate text-xs text-foreground">
+        <span className="min-w-0 truncate text-body text-foreground">
           <HighlightedText text={row.primary} ranges={row.primaryRanges} />
         </span>
         {row.secondary && (
-          <span className="ml-auto shrink-0 truncate pl-2 text-xs text-faint">
+          <span className="ml-auto shrink-0 truncate pl-2 text-support text-faint">
             <HighlightedText text={row.secondary} ranges={row.secondaryRanges} />
           </span>
         )}
@@ -2465,38 +2462,38 @@ function PaletteResultRow({
       onFocus={() => onHover(index)}
       onClick={() => onSelect(row)}
       className={cn(
-        "flex w-full items-center rounded-xl px-3 text-left outline-none transition-colors",
-        row.layout ? "h-9 gap-2.5" : "gap-3 py-2",
+        "flex w-full rounded-xl px-3 text-left outline-none transition-colors",
+        row.wrapSecondary ? "items-start gap-3 py-2" : row.layout ? "h-9 items-center gap-2.5" : "items-center gap-3 py-2",
         selected ? "bg-(--control-hover) text-foreground" : "text-muted-foreground hover:bg-veil-raised",
       )}
     >
       {row.layout ? <>
         {row.current !== undefined ? (
           <span aria-hidden className={cn(
-            "grid size-6 shrink-0 place-items-center rounded-lg text-2xs font-bold",
+            "grid size-6 shrink-0 place-items-center rounded-lg text-support font-bold",
             row.current && row.organizationInitial ? "bg-accent text-accent-foreground" : "bg-veil-raised text-muted-foreground",
           )}>
             {row.organizationInitial ?? <Icon className="size-3.5" />}
           </span>
         ) : busy ? <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
-          : row.emoji ? <span aria-hidden className="flex size-3.5 shrink-0 items-center justify-center text-xs leading-none">{row.emoji}</span>
+          : row.emoji ? <span aria-hidden className="flex size-3.5 shrink-0 items-center justify-center text-dense leading-none">{row.emoji}</span>
             : row.project ? <ProjectGlyph project={row.project} size={14} />
               : <Icon className={cn("size-3.5 shrink-0", row.destructive ? "text-destructive" : "text-muted-foreground")} />}
-        <span className={cn("min-w-0 truncate text-sm", row.destructive ? "text-destructive" : "text-foreground", row.layout === "line" && "max-w-[70%] shrink-0")}>
+        <span className={cn("min-w-0 truncate text-body", row.destructive ? "text-destructive" : "text-foreground", row.layout === "line" && "max-w-[70%] shrink-0")}>
           <HighlightedText text={row.primary} ranges={row.primaryRanges} />
         </span>
         {row.layout === "page" ? (
-          <span className="ml-auto min-w-0 max-w-[60%] shrink truncate pl-3 text-right text-xs text-faint">
+          <span className="ml-auto min-w-0 max-w-[60%] shrink truncate pl-3 text-right text-support text-faint">
             <HighlightedText text={row.secondary} ranges={row.secondaryRanges} />
           </span>
         ) : <>
           {row.secondary && (
-            <span className="min-w-0 truncate text-xs text-faint">
+            <span title={row.secondary} className="min-w-0 truncate text-support text-faint">
               <HighlightedText text={row.secondary} ranges={row.secondaryRanges} />
             </span>
           )}
-          {row.current && <span className="shrink-0 text-xs text-faint">{row.secondary && "· "}current</span>}
-          <span className="ml-auto flex shrink-0 items-center gap-2 text-xs text-faint">
+          {row.current && <span className="shrink-0 text-support text-faint">{row.secondary && "· "}current</span>}
+          <span className="ml-auto flex shrink-0 items-center gap-2 text-support text-faint">
             {row.trailing && <span className="font-mono">{row.trailing}</span>}
             {row.current && <Check aria-hidden className="size-3.5 text-foreground" />}
             {row.chord && <Keycap>{chordCap(row.chord)}</Keycap>}
@@ -2512,26 +2509,26 @@ function PaletteResultRow({
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-center gap-1.5">
-            <span className="min-w-0 truncate text-sm font-medium text-foreground">
+            <span className="min-w-0 truncate text-body font-medium text-foreground">
               <HighlightedText text={row.primary} ranges={row.primaryRanges} />
             </span>
-            {row.issueId && <span className="shrink-0 font-mono text-2xs text-faint">{row.issueId}</span>}
+            {row.issueId && <span className="shrink-0 font-mono text-support text-faint">{row.issueId}</span>}
             {row.unread && <span role="img" aria-label="Unread" className="size-1.5 shrink-0 rounded-full bg-info" />}
           </span>
-          <span className="block truncate text-xs text-faint">
+          <span className="block truncate text-support text-faint">
             <HighlightedText text={row.secondary} ranges={row.secondaryRanges} />
           </span>
         </span>
         {row.chord && <Keycap>{chordCap(row.chord)}</Keycap>}
       </> : <>
-      <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
+      <span className={cn("flex size-5 shrink-0 items-center justify-center", row.destructive ? "text-destructive" : "text-muted-foreground", row.wrapSecondary && "mt-1")}>
         {busy ? <ProcessingMark tone="current" decorative className="size-3.5" /> : row.agentId ? <AgentMark id={row.agentId} className="size-4" decorative /> : row.project ? <ProjectGlyph project={row.project} /> : <Icon className="size-4" />}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-sm font-medium text-foreground">
+        <span className={cn("block truncate text-body font-medium", row.destructive ? "text-destructive" : "text-foreground")}>
           <HighlightedText text={row.primary} ranges={row.primaryRanges} />
         </span>
-        <span className="block truncate text-xs text-faint">
+        <span title={row.secondary} className={cn("block text-support text-faint", row.wrapSecondary ? "whitespace-normal wrap-anywhere" : "truncate")}>
           <HighlightedText text={row.secondary} ranges={row.secondaryRanges} />
         </span>
       </span>

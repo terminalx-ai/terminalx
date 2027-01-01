@@ -3,6 +3,8 @@ use super::*;
 use std::collections::{BTreeSet, HashMap};
 #[path = "checkpoint_bytes.rs"]
 pub(crate) mod bytes;
+#[path = "checkpoint_refs.rs"]
+pub(crate) mod refs;
 #[path = "checkpoint_retention.rs"]
 mod retention;
 #[cfg(test)]
@@ -91,6 +93,22 @@ pub fn pinned_kept(cwd: &Path, session: &str, turn: &str, edge: &str) -> Option<
 
 pub fn exists(cwd: &Path, session: &str, turn: &str, edge: &str) -> Result<bool> {
     Ok(run_ok(cwd, &["show-ref", "--verify", "--quiet", &reference(session, turn, edge)?]))
+}
+
+/// [`exists`] for a name that is written more than once: whether it still pins
+/// `tree`. An older value can come back when the newest one was damaged.
+pub fn holds(cwd: &Path, session: &str, turn: &str, edge: &str, tree: &str) -> bool {
+    reference(session, turn, edge).is_ok_and(|name| run(cwd, &["rev-parse", "--verify", "--quiet", &name]).is_ok_and(|id| id.trim() == tree))
+}
+
+/// Whether one of these edges was found damaged.
+pub fn was_damaged(cwd: &Path, session: &str, turn: &str, edges: &[&str]) -> bool {
+    edges.iter().any(|edge| reference(session, turn, edge).is_ok_and(|name| refs::was_damaged(cwd, &name)))
+}
+
+/// Why the checkpoint edge that [`exists`] did not find is not there.
+pub fn why_gone(cwd: &Path, session: &str, turn: &str, edges: &[&str], expired: &str) -> String {
+    if was_damaged(cwd, session, turn, edges) { "This checkpoint was damaged when the computer stopped.".into() } else { expired.into() }
 }
 
 /// The pictures pinned in a repository, asked for once: [`exists`] starts Git for each.

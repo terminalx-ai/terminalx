@@ -1884,7 +1884,7 @@ impl ControlService {
                 let input = build_input(&params, None)?;
                 let created = automations::save_definition(&host, None, input)
                     .map_err(|e| ControlError::invalid(format!("{e:#}")))?;
-                Ok(json!({ "automation": created }))
+                Ok(json!({ "automation": created, "days": automations::cron_days(&created.schedule) }))
             }
             "automations.update" => {
                 let selector = automation_selector(&params)?;
@@ -1892,7 +1892,7 @@ impl ControlService {
                 let input = build_input(&params, Some(&existing))?;
                 let updated = automations::save_definition(&host, Some(&existing.id), input)
                     .map_err(|e| ControlError::invalid(format!("{e:#}")))?;
-                Ok(json!({ "automation": updated }))
+                Ok(json!({ "automation": updated, "days": automations::cron_days(&updated.schedule) }))
             }
             "automations.setEnabled" => {
                 let selector = automation_selector(&params)?;
@@ -3875,7 +3875,7 @@ impl ControlService {
         if !force {
             let canonical = |path: &str| crate::paths::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
             let landed = crate::landed::check(&canonical(&project.path), &canonical(&worktree.path), crate::landed::Fetch::Fresh);
-            if !landed.safe {
+            if !landed.loses_nothing() {
                 let losses = if landed.losses.is_empty() { "It is not known to be clean and merged.".to_string() } else { landed.losses.join("\n") };
                 return Err(ControlError::new(
                     "needs_force",

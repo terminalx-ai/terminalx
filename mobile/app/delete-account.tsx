@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { KeyboardAvoidingView, Linking, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from "react-native";
 import { Stack, useRouter } from "expo-router";
@@ -219,21 +220,21 @@ const styles = StyleSheet.create({
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },
   loading: { padding: 16, alignItems: "stretch", justifyContent: "center" },
   page: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 24, gap: 12 },
-  lede: { fontSize: 15, lineHeight: 21, marginTop: 2, marginHorizontal: 4 },
+  lede: { ...typography.body, marginTop: 2, marginHorizontal: 4 },
   row: { flexDirection: "row", alignItems: "flex-start", gap: 10, paddingHorizontal: 14, paddingVertical: 11 },
   blockRow: { paddingVertical: 12 },
   mark: { width: 22, alignItems: "center", marginTop: 1 },
   flex: { flex: 1, minWidth: 0, gap: 2 },
-  rowTitle: { fontSize: 15, lineHeight: 20 },
+  rowTitle: { ...typography.body },
   blockTitle: { fontSize: 16, lineHeight: 21, fontWeight: "600" },
   action: { flexDirection: "row", marginTop: 10 },
-  small: { fontSize: 13, lineHeight: 18 },
+  small: { ...typography.body },
   pad: { padding: 14 },
-  kept: { fontSize: 15, lineHeight: 21 },
+  kept: { ...typography.body },
   reauth: { gap: 12 },
-  body: { fontSize: 15, lineHeight: 21, marginHorizontal: 4 },
+  body: { ...typography.body, marginHorizontal: 4 },
   signedIn: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 4, marginHorizontal: 4 },
-  signedInText: { fontSize: 15 },
+  signedInText: { ...typography.body },
   foot: { paddingHorizontal: 16, paddingTop: 10, gap: 8, borderTopWidth: StyleSheet.hairlineWidth },
   footNote: { textAlign: "center", marginHorizontal: 6 },
   outcome: { alignItems: "center", gap: 10, paddingHorizontal: 24, paddingTop: 40, paddingBottom: 24 },

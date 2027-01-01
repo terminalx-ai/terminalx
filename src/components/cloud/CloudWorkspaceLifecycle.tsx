@@ -219,8 +219,8 @@ export function CloudWorkspaceLifecycleDialog({
     <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
       <DialogContent width="max-w-[34rem]" data-testid="cloud-lifecycle-dialog">
         <DialogHeader>
-          <DialogTitle className="pe-8 text-base font-semibold break-words">{actions.length > 1 ? workspace.name : `${LABELS[action]} ${workspace.name}?`}</DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">{SAID[action]}</DialogDescription>
+          <DialogTitle className="pe-8 text-heading font-semibold break-words">{actions.length > 1 ? workspace.name : `${LABELS[action]} ${workspace.name}?`}</DialogTitle>
+          <DialogDescription className="text-support text-muted-foreground">{SAID[action]}</DialogDescription>
         </DialogHeader>
         {actions.length > 1 && (
           <Segmented
@@ -243,14 +243,14 @@ export function CloudWorkspaceLifecycleDialog({
         />
 
         {action === "archive" && choices.length > 1 && (
-          <div className="mt-4 flex flex-wrap items-center gap-3 text-xs" data-testid="cloud-lifecycle-retention">
+          <div className="mt-4 flex flex-wrap items-center gap-3 text-body" data-testid="cloud-lifecycle-retention">
             <span className="text-muted-foreground">Keep it for</span>
             <Segmented aria-label="Keep it for" value={String(retentionDays)} onChange={(next) => setChosenDays(Number(next))} options={choices.map((days) => ({ value: String(days), label: daysText(days) }))} />
           </div>
         )}
 
         {destructive && (
-          <section className="mt-4 flex flex-col gap-1.5 border-t border-hairline pt-4 text-xs text-muted-foreground" aria-label="Before this action" data-testid="cloud-lifecycle-facts">
+          <section className="mt-4 flex flex-col gap-1.5 border-t border-hairline pt-4 text-support text-muted-foreground" aria-label="Before this action" data-testid="cloud-lifecycle-facts">
             {(server === undefined || (runtime === null && server !== undefined)) && <StateWord tone="working" live>Checking for running and unpublished work…</StateWord>}
             {serverError && <span className="text-destructive">{serverError}</span>}
             {risks.activeTurns > 0 && <Warn text={`${risks.activeTurns} agent turn${risks.activeTurns === 1 ? " is" : "s are"} running.`} />}
@@ -304,14 +304,14 @@ export function CloudWorkspaceLifecycleDialog({
         )}
 
         {action === "delete" && !permanentDelete && (
-          <p className="mt-2 text-xs text-destructive">This provider connection cannot delete VMs permanently; archive it instead.</p>
+          <p className="mt-2 text-body text-destructive">This provider connection cannot delete VMs permanently; archive it instead.</p>
         )}
         {needsForce && (
           <Checkbox
             checked={force}
             onChange={setForce}
             label="Stop the running agent work"
-            className="mt-3 items-start gap-2 text-xs text-foreground [&>span:first-child]:mt-0.5"
+            className="mt-3 items-start gap-2 text-body text-foreground [&>span:first-child]:mt-0.5"
           >
             <span>
               Stop the running agent work and {action === "archive" ? "archive" : "delete"} anyway. A turn that is still running is interrupted.
@@ -323,7 +323,7 @@ export function CloudWorkspaceLifecycleDialog({
             checked={acknowledged}
             onChange={setAcknowledged}
             label="I understand this cannot be undone"
-            className="mt-3 items-start gap-2 text-xs text-foreground [&>span:first-child]:mt-0.5"
+            className="mt-3 items-start gap-2 text-body text-foreground [&>span:first-child]:mt-0.5"
           >
             <span>
               I understand this cannot be undone: the machine, its disk and snapshots, and the saved conversations are removed
@@ -331,7 +331,7 @@ export function CloudWorkspaceLifecycleDialog({
             </span>
           </Checkbox>
         )}
-        {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
+        {error && <p className="mt-2 text-body text-destructive">{error}</p>}
 
         <DialogFooter>
           <Button variant="ghost" onClick={onClose} disabled={busy}>
@@ -350,7 +350,7 @@ function ActionSummary({ action, retentionDays, removedOnDelete, resume }: { act
   const until = dateText(Date.now() + retentionDays * DAY_MS);
   return (
     <div data-testid="cloud-lifecycle-summary" data-action={action}>
-      <Facts className="text-xs" facts={[
+      <Facts className="text-body" facts={[
         {
           label: "Data",
           value: action === "stop" ? "Kept: the files in the VM, its repositories among them, and the saved conversations."
@@ -450,7 +450,7 @@ export function DeletionProgress({
   const left = operation.cleanup ? remaining(operation.cleanup) : [];
   const failure = operation.state === "failed" ? deleteFailure(operation, item.workspace.provider, { idRead: readId === operation.id }) : null;
   return (
-    <div className="flex flex-col gap-1 text-xs" data-testid="cloud-deletion-progress" data-state={operation.state}>
+    <div className="flex flex-col gap-1 text-body" data-testid="cloud-deletion-progress" data-state={operation.state}>
       <span className={failure ? "text-destructive" : "text-muted-foreground"}>
         {running
           ? items.length

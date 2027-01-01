@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { KeyboardAvoidingView, Linking, Platform, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { usePreventRemove, useRouter } from "expo-router";
@@ -243,7 +244,7 @@ const styles = StyleSheet.create({
   card: { padding: 16, gap: 14 },
   input: { borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, minHeight: 44, padding: 8 },
   option: { flexDirection: "row", alignItems: "center", gap: 12 },
-  optionLabel: { flex: 1, fontSize: 15 },
+  optionLabel: { flex: 1, ...typography.body },
   choices: { gap: 6 },
   buttons: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
 });

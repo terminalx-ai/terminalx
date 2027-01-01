@@ -51,8 +51,8 @@ export function SetupCheckCoach({ tabId, children }: { tabId: string; children: 
           data-testid="setup-check-coach"
           className="z-(--z-menu) w-72 rounded-xl bg-popover p-3.5 text-popover-foreground tx-elevated outline-none"
         >
-          <div className="text-sm font-medium">Send this to check your new computer</div>
-          <p className="mt-0.5 text-xs text-muted-foreground">The agent installs what's missing and runs each repo's tests. Edit the message first if you like.</p>
+          <div className="text-body font-medium">Send this to check your new computer</div>
+          <p className="mt-0.5 text-support text-muted-foreground">The agent installs what's missing and runs each repo's tests. Edit the message first if you like.</p>
           <Button size="sm" variant="secondary" className="mt-2.5" onClick={coach.dismiss}>Got it</Button>
           <PopoverPrimitive.Arrow className="fill-popover" />
         </PopoverPrimitive.Content>

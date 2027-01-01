@@ -77,19 +77,19 @@ export function SettingRowActions({ id, title, label = title, userKeys, reset: o
         {(userFile || ownReset) && <DropdownMenuItem aria-label="Reset to default" aria-describedby={fallback ? defaultLabel : undefined}
           disabled={ownReset ? ownReset.disabled : !set.length || busy} onSelect={ownReset ? ownReset.onReset : reset}>
           <RotateCcw /> <span>Reset to default</span>
-          {fallback && <span id={defaultLabel} className="ml-auto whitespace-nowrap pl-3 text-xs font-normal text-faint">{fallback}</span>}
+          {fallback && <span id={defaultLabel} className="ml-auto whitespace-nowrap pl-3 text-support font-normal text-faint">{fallback}</span>}
         </DropdownMenuItem>}
         <DropdownMenuItem aria-label="Copy setting link" aria-describedby={idLabel} onSelect={() => void copy()}>
           <Link /> <span>Copy setting link</span>
-          <span id={idLabel} className="ml-auto whitespace-nowrap pl-3 text-xs font-normal text-faint">{id}</span>
+          <span id={idLabel} className="ml-auto whitespace-nowrap pl-3 text-support font-normal text-faint">{id}</span>
         </DropdownMenuItem>
         {userFile && <>
           <DropdownMenuItem disabled className="items-start">
             <FolderInput className="mt-0.5" />
-            <span className="flex flex-col"><span>Save for this project…</span><span className="text-xs font-normal text-faint">This setting is per person only</span></span>
+            <span className="flex flex-col"><span>Save for this project…</span><span className="text-support font-normal text-faint">This setting is per person only</span></span>
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <div className="px-2 py-1.5 text-xs text-muted-foreground">Saved in <span className="font-mono">{userFile.displayPath || userFile.path}</span></div>
+          <div className="px-2 py-1.5 text-support text-muted-foreground">Saved in <span className="font-mono">{userFile.displayPath || userFile.path}</span></div>
         </>}
       </DropdownMenuContent>
     </DropdownMenu>

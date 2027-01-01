@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useMemo, useState } from "react";
 import {
   KeyboardAvoidingView,
@@ -631,7 +632,7 @@ const styles = StyleSheet.create({
   },
   headerTitles: { flex: 1, gap: 1 },
   headerTitle: { fontSize: 20, fontWeight: "600" },
-  headerSub: { fontSize: 13 },
+  headerSub: { ...typography.body },
   fallbackWrap: { padding: 16, gap: 12 },
   content: { paddingHorizontal: 16, paddingTop: 6, gap: 14 },
   stepperRow: { flexDirection: "row", gap: 6 },
@@ -646,15 +647,15 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 5,
   },
-  stepPillText: { fontSize: 12 },
+  stepPillText: { ...typography.support },
   errorBanner: {
     borderRadius: 12,
     borderWidth: 1,
     padding: 12,
   },
-  errorText: { fontSize: 13, fontWeight: "500" },
+  errorText: { ...typography.body, fontWeight: "500" },
   section: { gap: 10 },
-  sectionLabel: { fontSize: 15, fontWeight: "600", marginLeft: 4 },
+  sectionLabel: { ...typography.body, fontWeight: "600", marginLeft: 4 },
   templateGrid: { gap: 10 },
   templateCard: {
     flexDirection: "row",
@@ -664,14 +665,14 @@ const styles = StyleSheet.create({
     borderRadius: 14,
   },
   templateBody: { flex: 1, gap: 3 },
-  templateTitle: { fontSize: 15, fontWeight: "600" },
-  templateDesc: { fontSize: 12, lineHeight: 17 },
+  templateTitle: { ...typography.body, fontWeight: "600" },
+  templateDesc: { ...typography.support },
   formCard: { padding: 14, gap: 14 },
   previewHead: { flexDirection: "row", alignItems: "center", gap: 10 },
   previewTitle: { fontSize: 16, fontWeight: "600" },
-  previewSub: { fontSize: 12 },
+  previewSub: { ...typography.support },
   field: { gap: 6 },
-  fieldLabel: { fontSize: 12, fontWeight: "500" },
+  fieldLabel: { ...typography.support, fontWeight: "500" },
   iconLabel: { flexDirection: "row", alignItems: "center", gap: 6, flex: 1 },
   input: {
     minHeight: 44,
@@ -704,7 +705,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  chipText: { fontSize: 13, fontWeight: "600" },
+  chipText: { ...typography.body, fontWeight: "600" },
   accessList: { gap: 8 },
   accessCard: {
     padding: 10,
@@ -712,8 +713,8 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     gap: 2,
   },
-  accessTitle: { fontSize: 15, fontWeight: "600" },
-  accessDetail: { fontSize: 12 },
+  accessTitle: { ...typography.body, fontWeight: "600" },
+  accessDetail: { ...typography.support },
   quietBox: {
     padding: 12,
     borderRadius: 12,

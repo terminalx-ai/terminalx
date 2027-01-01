@@ -94,7 +94,7 @@ export function CleanupRunView({ run }: { run: CleanupRun }) {
           >
             <div className="h-full rounded-full bg-info transition-[width] duration-300" style={{ width: `${sum.total ? (sum.done / sum.total) * 100 : 0}%` }} />
           </div>
-          <div role="status" className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs">
+          <div role="status" className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-body">
             <span className="text-foreground">
               {sum.done} of {plural(sum.total, "worktree", "worktrees")} done
             </span>
@@ -103,7 +103,7 @@ export function CleanupRunView({ run }: { run: CleanupRun }) {
               {sum.removed} removed · {sum.skipped} skipped · {sum.failed} failed
             </span>
           </div>
-          <div aria-label="Being cleaned up now" className="mt-3 flex min-h-9 items-start gap-2.5 text-xs">
+          <div aria-label="Being cleaned up now" className="mt-3 flex min-h-9 items-start gap-2.5 text-body">
             <ProcessingMark tone="info" decorative className="mt-0.5 size-4 shrink-0" />
             {run.stopping && !current ? (
               <span className="text-muted-foreground">Stopping…</span>
@@ -111,13 +111,13 @@ export function CleanupRunView({ run }: { run: CleanupRun }) {
               <>
                 <span className="min-w-0 flex-1">
                   <span className="flex items-baseline gap-2">
-                    <span className="truncate text-sm text-foreground">{current.name}</span>
-                    <span className="flex shrink-0 items-center gap-1 text-2xs text-muted-foreground">
+                    <span className="truncate text-body text-foreground">{current.name}</span>
+                    <span className="flex shrink-0 items-center gap-1 text-support text-muted-foreground">
                       {current.hostKind === "cloud" ? <Cloud aria-hidden className="size-3" /> : <Monitor aria-hidden className="size-3" />}
                       on {current.hostName}
                     </span>
                   </span>
-                  <span className="block truncate font-mono text-2xs text-faint">{current.path}</span>
+                  <span className="block truncate font-mono text-support text-faint">{current.path}</span>
                 </span>
                 <span className="shrink-0 text-muted-foreground">{run.current?.step ? STEP_LABEL[run.current.step] : "Working"}…</span>
               </>
@@ -126,13 +126,13 @@ export function CleanupRunView({ run }: { run: CleanupRun }) {
             )}
           </div>
           {run.stopping && (
-            <p role="status" className="mt-2 text-2xs text-muted-foreground">
+            <p role="status" className="mt-2 text-support text-muted-foreground">
               Stopping. The worktree being removed is finished first; the rest are left as they are.
             </p>
           )}
         </div>
       ) : (
-        <p role="status" className="mb-3 shrink-0 text-sm text-foreground">
+        <p role="status" className="mb-3 shrink-0 text-body text-foreground">
           {resultText(sum)}
         </p>
       )}
@@ -149,7 +149,7 @@ export function CleanupRunView({ run }: { run: CleanupRun }) {
           follow.current = area.scrollHeight - area.scrollTop - area.clientHeight < 32;
         }}
       >
-        {running && run.outcomes.length === 0 && <p className="py-2 text-xs text-muted-foreground">Each worktree is listed here as soon as it is done.</p>}
+        {running && run.outcomes.length === 0 && <p className="py-2 text-support text-muted-foreground">Each worktree is listed here as soon as it is done.</p>}
         <ul aria-label="Results" className="flex flex-col divide-y divide-hairline">
           {run.outcomes.map((outcome) => {
             const key = candidateKey(outcome.hostId, outcome.path);
@@ -158,21 +158,21 @@ export function CleanupRunView({ run }: { run: CleanupRun }) {
             return (
               <li key={key} className="py-2">
                 <div className="flex items-baseline gap-2">
-                  <span className="truncate text-sm text-foreground">{row?.name ?? outcome.path}</span>
-                  {row && <span className="shrink-0 text-2xs text-muted-foreground">on {row.hostName}</span>}
+                  <span className="truncate text-body text-foreground">{row?.name ?? outcome.path}</span>
+                  {row && <span className="shrink-0 text-support text-muted-foreground">on {row.hostName}</span>}
                   <StateWord tone={good ? "done" : outcome.outcome === "skipped" ? "attention" : "failed"} className="ml-auto shrink-0">{OUTCOME_LABEL[outcome.outcome]}</StateWord>
                   {outcome.freedBytes > 0 && (
-                    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                    <span className="shrink-0 text-support tabular-nums text-muted-foreground">
                       {outcome.freedEstimated ? "about " : ""}
                       {formatSize(outcome.freedBytes)}
                     </span>
                   )}
                 </div>
-                {outcome.reason && <div className="text-2xs text-muted-foreground">{outcome.reason}</div>}
-                {outcome.archiveFailure?.detail && !outcome.archiveFailure.timedOut && <div className="wrap-anywhere text-2xs text-muted-foreground">It printed “{outcome.archiveFailure.detail}”.</div>}
+                {outcome.reason && <div className="text-support text-muted-foreground">{outcome.reason}</div>}
+                {outcome.archiveFailure?.detail && !outcome.archiveFailure.timedOut && <div className="wrap-anywhere text-support text-muted-foreground">It printed “{outcome.archiveFailure.detail}”.</div>}
                 {outcome.hostId === "local" && outcome.archiveFailure && <Button variant="secondary" size="xs" className="mt-1" onClick={() => setLog(outcome.archiveFailure!)}>Open log</Button>}
                 {good && (
-                  <div className="text-2xs text-muted-foreground">
+                  <div className="text-support text-muted-foreground">
                     {[
                       outcome.keptBranch && `Branch ${outcome.keptBranch} kept`,
                       outcome.sessionsKept.length > 0 && `${plural(outcome.sessionsKept.length, "conversation", "conversations")} kept`,

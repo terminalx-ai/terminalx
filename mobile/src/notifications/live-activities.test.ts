@@ -192,6 +192,7 @@ describe("PRO-628 state mapping & Superdesign 28.01-28.03 alignment", () => {
       mapSessionSummaryToLiveState(
         makeSessionSummary({
           rowStatus: { tabs: [{ status: "waiting", activity: "needs_permission" }] },
+          tabs: [{ id: "tab-1", harness: "claude", status: "waiting" }],
         }),
       ),
     ).toBe("needs_approval");
@@ -200,6 +201,7 @@ describe("PRO-628 state mapping & Superdesign 28.01-28.03 alignment", () => {
       mapSessionSummaryToLiveState(
         makeSessionSummary({
           rowStatus: { tabs: [{ status: "waiting", activity: "review_plan" }] },
+          tabs: [{ id: "tab-1", harness: "claude", status: "waiting" }],
         }),
       ),
     ).toBe("needs_approval");
@@ -208,6 +210,7 @@ describe("PRO-628 state mapping & Superdesign 28.01-28.03 alignment", () => {
       mapSessionSummaryToLiveState(
         makeSessionSummary({
           rowStatus: { tabs: [{ status: "waiting", activity: "needs_answer" }] },
+          tabs: [{ id: "tab-1", harness: "claude", status: "waiting" }],
         }),
       ),
     ).toBe("needs_answer");

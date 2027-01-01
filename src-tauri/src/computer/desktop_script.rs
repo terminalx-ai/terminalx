@@ -10,8 +10,7 @@ use std::path::PathBuf;
 pub use bridge::{script_path, Platform};
 
 pub struct DesktopScriptProvider {
-    platform: Platform,
-    script: PathBuf,
+    worker: bridge::PersistentWorker,
     app_identifier: Option<String>,
     capabilities: Option<Value>,
     snapshots: snapshot::SnapshotStore,
@@ -20,8 +19,7 @@ pub struct DesktopScriptProvider {
 impl DesktopScriptProvider {
     pub fn new(platform: Platform, script: PathBuf) -> Self {
         Self {
-            platform,
-            script,
+            worker: bridge::PersistentWorker::new(platform, script),
             app_identifier: None,
             capabilities: None,
             snapshots: Default::default(),
@@ -33,7 +31,7 @@ impl DesktopScriptProvider {
         self
     }
 
-    fn call_bridge(&self, request: &Value) -> Result<Value, ComputerError> {
+    fn call_bridge(&mut self, request: &Value) -> Result<Value, ComputerError> {
         let mut enriched = request.clone();
         if let Some(object) = enriched.as_object_mut() {
             object.insert(
@@ -41,7 +39,7 @@ impl DesktopScriptProvider {
                 super::own_app_context(self.app_identifier.as_deref()),
             );
         }
-        bridge::call(self.platform, &self.script, &enriched)
+        self.worker.call(&enriched)
     }
 
     fn ensure_capability(&mut self, group: &str, key: &str) -> Result<(), ComputerError> {
@@ -63,17 +61,18 @@ impl DesktopScriptProvider {
     fn remember_and_render(
         &mut self,
         query: &str,
-        response: &Value,
+        mut response: Value,
         params: &Value,
     ) -> Result<Value, ComputerError> {
-        let snapshot = &response["snapshot"];
-        if !snapshot.is_object() {
-            return Err(ComputerError::accessibility(
-                "desktop provider returned no snapshot",
-            ));
-        }
-        let result = snapshot::render(snapshot, params["noScreenshot"] == true)?;
-        self.snapshots.remember(query, snapshot, params);
+        let snapshot = response
+            .as_object_mut()
+            .and_then(|obj| obj.remove("snapshot"))
+            .filter(Value::is_object)
+            .ok_or_else(|| {
+                ComputerError::accessibility("desktop provider returned no snapshot")
+            })?;
+        let result = snapshot::render(&snapshot, params["noScreenshot"] == true)?;
+        self.snapshots.remember_owned(query, snapshot, params);
         Ok(result)
     }
 }
@@ -156,14 +155,14 @@ impl ComputerProvider for DesktopScriptProvider {
     fn snapshot(&mut self, params: Value) -> Result<Value, ComputerError> {
         let query = app(&params)?;
         let response = self.call_bridge(&snapshot_request("get_app_state", &params))?;
-        self.remember_and_render(query, &response, &params)
+        self.remember_and_render(query, response, &params)
     }
 
     fn action(&mut self, method: ActionMethod, params: Value) -> Result<Value, ComputerError> {
         super::validation::validate_action_params(method, &params)?;
         let query = app(&params)?;
         let current = self.snapshots.current(query, &params);
-        if let Some(bounds) = current.as_ref().and_then(|s| s.get("windowBounds")) {
+        if let Some(bounds) = current.as_deref().and_then(snapshot::CachedSnapshot::window_bounds) {
             super::validation::validate_window_bounds_coordinates(method, &params, bounds)?;
         }
         let mut request = snapshot_request(bridge_tool(method), &params);
@@ -174,17 +173,17 @@ impl ComputerProvider for DesktopScriptProvider {
             ("fromElementIndex", "fromElement"),
             ("toElementIndex", "toElement"),
         ] {
-            if let Some(element) = snapshot::element(current.as_ref(), params.get(param))? {
+            if let Some(element) = snapshot::element(current.as_deref(), params.get(param))? {
                 request[field] = element;
             }
         }
         self.ensure_capability("actions", method.capability_key())?;
         if !params["windowId"].is_number() && !params["windowIndex"].is_number() {
             if let Some(current) = &current {
-                if current["windowId"].is_number() {
-                    request["windowId"] = current["windowId"].clone();
-                } else if current["windowIndex"].is_number() {
-                    request["windowIndex"] = current["windowIndex"].clone();
+                if current.window_id().is_number() {
+                    request["windowId"] = current.window_id().clone();
+                } else if current.window_index().is_number() {
+                    request["windowIndex"] = current.window_index().clone();
                 }
             }
         }
@@ -215,24 +214,25 @@ impl ComputerProvider for DesktopScriptProvider {
             &params,
             &response,
             &request["element"],
-            current.as_ref(),
+            current.as_deref(),
         );
         let mut cache_params = params.clone();
         if action["verification"]["state"] == "unverified"
             && action["verification"]["reason"] == "window_changed"
         {
             self.snapshots
-                .forget_window_target(query, &params, current.as_ref());
+                .forget_window_target(query, &params, current.as_deref());
             cache_params.as_object_mut().unwrap().remove("windowId");
             cache_params.as_object_mut().unwrap().remove("windowIndex");
         }
-        let mut result = self.remember_and_render(query, &response, &cache_params)?;
+        let mut result = self.remember_and_render(query, response, &cache_params)?;
         result["action"] = action;
         super::normalize_action_result(&mut result);
         Ok(result)
     }
 
     fn shutdown(&mut self) {
+        self.worker.shutdown();
         self.snapshots.clear();
         self.capabilities = None;
     }
@@ -254,7 +254,7 @@ fn action_metadata(
     params: &Value,
     response: &Value,
     target: &Value,
-    current: Option<&Value>,
+    current: Option<&snapshot::CachedSnapshot>,
 ) -> Value {
     let path = match method {
         ActionMethod::PasteText => "clipboard",
@@ -281,7 +281,7 @@ fn action_metadata(
             action[field] = response["snapshot"]
                 .get(snapshot_field)
                 .filter(|v| !v.is_null())
-                .or_else(|| current.and_then(|s| s.get(snapshot_field)))
+                .or_else(|| current.and_then(|s| s.field(snapshot_field)))
                 .cloned()
                 .unwrap_or(Value::Null);
         }

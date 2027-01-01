@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import type { Tokens } from "marked";
@@ -162,7 +163,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: "row" },
   // As the board's cells: room on the right of each, none on the left, so the first column lines up with the card's text.
   cell: { paddingLeft: 0, paddingRight: 14, paddingVertical: 8 },
-  text: { fontSize: 15, lineHeight: 20 },
+  text: { ...typography.prose },
   // The header row and the first column, which names each row.
   header: { fontWeight: "600" },
   fade: { position: "absolute", top: 0, bottom: 0, width: FADE_WIDTH },
@@ -175,5 +176,5 @@ const styles = StyleSheet.create({
   fullTitle: { flex: 1, fontSize: 17, fontWeight: "600" },
   fullContent: { paddingHorizontal: 16, paddingBottom: 32 },
   fullGrid: { flexGrow: 1 },
-  hint: { fontSize: 13, lineHeight: 18, marginTop: 14 },
+  hint: { ...typography.support, marginTop: 14 },
 });

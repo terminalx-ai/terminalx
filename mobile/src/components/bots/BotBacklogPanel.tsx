@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { AlertCircle, RotateCcw, Send, Square } from "lucide-react-native";
@@ -486,24 +487,24 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 8,
   },
-  composerHint: { fontSize: 12, flex: 1 },
+  composerHint: { ...typography.support, flex: 1 },
   feedbackBox: {
     borderRadius: 12,
     borderWidth: 1,
     paddingHorizontal: 12,
     paddingVertical: 10,
   },
-  feedbackText: { fontSize: 13, fontWeight: "500" },
+  feedbackText: { ...typography.body, fontWeight: "500" },
   itemBlock: { padding: 14, gap: 10 },
   itemHead: { flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 8 },
   itemHeadLeft: { flex: 1, gap: 4 },
   badgeRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  itemNum: { fontSize: 12, fontFamily: MONO_FONT, fontWeight: "600" },
+  itemNum: { ...typography.code, fontFamily: MONO_FONT, fontWeight: "600" },
   statePill: {  },
-  stateText: { fontSize: 12, fontWeight: "600" },
+  stateText: { ...typography.support, fontWeight: "600" },
   itemTitle: { fontSize: 15, fontWeight: "600", lineHeight: 20 },
-  itemSummary: { fontSize: 13, lineHeight: 18 },
-  spendText: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  itemSummary: { ...typography.support },
+  spendText: { ...typography.code, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
   undeliveredStrip: {
     flexDirection: "row",
     alignItems: "center",
@@ -515,9 +516,9 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   undeliveredLeft: { flex: 1, flexDirection: "row", alignItems: "center", gap: 6 },
-  undeliveredText: { flex: 1, fontSize: 12, fontWeight: "500" },
+  undeliveredText: { flex: 1, ...typography.support, fontWeight: "500" },
   resendBtn: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
-  resendText: { fontSize: 12, fontWeight: "600" },
+  resendText: { ...typography.support, fontWeight: "600" },
   commentRow: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
   commentInput: {
     flex: 1,
@@ -537,7 +538,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     borderRadius: 10,
   },
-  smallActionText: { fontSize: 12, fontWeight: "600" },
+  smallActionText: { ...typography.support, fontWeight: "600" },
   closedRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -547,8 +548,8 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
   },
   closedInfo: { flex: 1, gap: 2 },
-  closedMeta: { fontSize: 12 },
-  closedTitle: { fontSize: 15, fontWeight: "500" },
+  closedMeta: { ...typography.support },
+  closedTitle: { ...typography.body, fontWeight: "500" },
   reopenBtn: {
     flexDirection: "row",
     alignItems: "center",

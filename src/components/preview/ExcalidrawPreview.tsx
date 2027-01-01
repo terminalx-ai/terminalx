@@ -360,7 +360,7 @@ export function ExcalidrawPreview({
           )}
         >
           <AlertTriangle className="size-4 text-warning" />
-          <span className="text-xs">Can’t be drawn</span>
+          <span className="text-body">Can’t be drawn</span>
         </div>
       );
     }
@@ -382,7 +382,7 @@ export function ExcalidrawPreview({
         <div
           data-testid="excalidraw-thumbnail-empty"
           className={cn(
-            "flex h-full w-full items-center justify-center text-xs text-faint",
+            "flex h-full w-full items-center justify-center text-support text-faint",
             className,
           )}
         >
@@ -435,11 +435,11 @@ export function ExcalidrawPreview({
     >
       <div
         data-testid="excalidraw-toolbar"
-        className="flex h-9 shrink-0 items-center gap-1.5 px-2.5 text-xs"
+        className="flex h-9 shrink-0 items-center gap-1.5 px-2.5 text-body"
       >
         <div className="ml-auto flex items-center gap-1">
           {fitMode ? null : (
-            <span data-testid="excalidraw-zoom-level" className="min-w-10 text-end text-xs text-muted-foreground tabular-nums">{Math.round(zoom * 100)}%</span>
+            <span data-testid="excalidraw-zoom-level" className="min-w-10 text-end text-support text-muted-foreground tabular-nums">{Math.round(zoom * 100)}%</span>
           )}
           <WithTooltip label="Zoom out">
             <Button

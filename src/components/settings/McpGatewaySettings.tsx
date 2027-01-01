@@ -35,9 +35,9 @@ import { SETTINGS_CARD_CONTAINER_CLASS, SettingsFold } from "./SettingsCard";
 import { RegisteredSetting } from "./settingsRegistry";
 
 const inputClass =
-  "tx-field h-8 rounded-[10px] bg-transparent px-3 text-xs outline-none placeholder:text-faint disabled:opacity-50";
+  "tx-field h-8 rounded-lg bg-transparent px-3 text-body outline-none placeholder:text-faint disabled:opacity-50";
 const selectClass =
-  "h-7 rounded-md border border-hairline bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60";
+  "h-7 rounded-md border border-hairline bg-background px-2 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60";
 
 function formatError(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -311,12 +311,12 @@ export function McpGatewaySettings() {
       </div>
 
       {error && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-body text-destructive">
           {error}
         </p>
       )}
       {notice && (
-        <p role="status" className="text-xs text-muted-foreground">
+        <p role="status" className="text-support text-muted-foreground">
           {notice}
         </p>
       )}
@@ -324,7 +324,7 @@ export function McpGatewaySettings() {
         <div
           role="status"
           className={cn(
-            "flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-xs",
+            "flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-body",
             testResult.status === "connected"
               ? "border-add/30 bg-add/10 text-foreground"
               : testResult.status === "needs_auth"
@@ -351,7 +351,7 @@ export function McpGatewaySettings() {
       )}
 
       {config === null ? (
-        <p className="text-xs text-muted-foreground">Reading the gateway’s settings…</p>
+        <p className="text-support text-muted-foreground">Reading the gateway’s settings…</p>
       ) : (
         <div className={SETTINGS_CARD_CONTAINER_CLASS}>
           <RegisteredSetting
@@ -372,7 +372,7 @@ export function McpGatewaySettings() {
           >
             <summary
               className={cn(
-                "flex cursor-pointer list-none items-center gap-1.5 rounded py-2 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-details-marker]:hidden",
+                "flex cursor-pointer list-none items-center gap-1.5 rounded py-2 text-body font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-details-marker]:hidden",
                 autoExpanded && "hidden",
               )}
             >
@@ -413,7 +413,7 @@ export function McpGatewaySettings() {
                   }}
                   className={cn(inputClass, "w-72 max-w-full font-mono")}
                 />
-                {endpointError && <span className="text-xs text-destructive">{endpointError}</span>}
+                {endpointError && <span className="text-body text-destructive">{endpointError}</span>}
               </div>
             }
           />
@@ -433,7 +433,7 @@ export function McpGatewaySettings() {
                   }}
                   className={cn(inputClass, "w-48 font-mono")}
                 />
-                {serverNameError && <span className="text-xs text-destructive">{serverNameError}</span>}
+                {serverNameError && <span className="text-body text-destructive">{serverNameError}</span>}
               </div>
             }
           />
@@ -453,22 +453,22 @@ export function McpGatewaySettings() {
                   }}
                   className={cn(inputClass, "w-48")}
                 />
-                {defaultProfileError && <span className="text-xs text-destructive">{defaultProfileError}</span>}
+                {defaultProfileError && <span className="text-body text-destructive">{defaultProfileError}</span>}
               </div>
             }
           />
 
-          <div className="px-4 py-3.5">
+          <div className="px-4 py-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="text-sm font-medium text-foreground">
+                <div className="text-body font-medium text-foreground">
                   <span>Token</span>
                 </div>
-                <p className="mt-0.5 text-xs text-muted-foreground">
+                <p className="mt-0.5 text-support text-muted-foreground">
                   Kept in {secretStoreShort}, never in the settings file. A profile can have its own.
                 </p>
               </div>
-              <div className="flex items-center gap-2 text-xs">
+              <div className="flex items-center gap-2 text-body">
                 <span className="text-muted-foreground">
                   {view?.hasDefaultToken ? "Token saved" : "No token yet"}
                 </span>
@@ -517,7 +517,7 @@ export function McpGatewaySettings() {
                 {Object.entries(view.profileTokens).map(([profileName, saved]) => (
                   <li
                     key={profileName}
-                    className="tx-quiet inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs"
+                    className="tx-quiet inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-body"
                   >
                     <span className="font-mono">{profileName}</span>
                     <span className={saved ? "text-add" : "text-muted-foreground"}>
@@ -682,7 +682,7 @@ function SharedLoopbackGatewayCard() {
     <SettingsFold title="Servers all sessions share" note={pendingAdditions.length ? `${pendingAdditions.length} waiting for your approval` : "One copy of each runs, not one per session"} open={open ?? pendingAdditions.length > 0} onOpenChange={setOpen}>
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-support text-muted-foreground">
           <span data-testid="loopback-gateway-state">
             <StateWord tone={loopback?.running ? "done" : "neutral"}>
               {loadState === "loading" ? "Checking…" : loadState === "unavailable" ? "Not available" : loopback?.running ? "Running" : "Waiting for a session"}
@@ -704,7 +704,7 @@ function SharedLoopbackGatewayCard() {
               data-testid="loopback-pending-additions"
               className="flex flex-col gap-2 rounded-lg bg-warning/10 p-3"
             >
-              <div className="flex items-center gap-2 text-xs font-medium text-foreground">
+              <div className="flex items-center gap-2 text-body font-medium text-foreground">
                 <ShieldAlert aria-hidden className="size-3.5 shrink-0 text-warning" />
                 <span>
                   {pendingAdditions.length === 1 ? "An agent wants to add a server" : `Agents want to add ${pendingAdditions.length} servers`}
@@ -714,16 +714,16 @@ function SharedLoopbackGatewayCard() {
                 {pendingAdditions.map((addition) => (
                   <li
                     key={addition.approvalId}
-                    className="tx-quiet flex flex-wrap items-center justify-between gap-2 rounded-md px-3 py-2 text-xs"
+                    className="tx-quiet flex flex-wrap items-center justify-between gap-2 rounded-md px-3 py-2 text-body"
                   >
                     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                       <span className="font-mono font-medium text-foreground">
                         {addition.name}
                       </span>
-                      <span className="tx-quiet rounded px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+                      <span className="tx-quiet rounded px-1.5 py-0.5 font-mono text-code text-muted-foreground">
                         {formatTransportKind(addition.transportKind)}
                       </span>
-                      <span className="min-w-0 truncate font-mono text-xs text-faint">
+                      <span className="min-w-0 truncate font-mono text-code text-faint">
                         {addition.target}
                       </span>
                     </div>
@@ -742,11 +742,11 @@ function SharedLoopbackGatewayCard() {
 
           {loopback.upstreams.length > 0 ? (
             <div className="tx-quiet overflow-hidden rounded-xl">
-              <div className="flex items-center justify-between border-b border-hairline px-3 py-2 text-xs text-faint">
+              <div className="flex items-center justify-between border-b border-hairline px-3 py-2 text-support text-faint">
                 <span>Server</span>
                 <span>Used by</span>
               </div>
-              <ul className="divide-y divide-hairline text-xs">
+              <ul className="divide-y divide-hairline text-body">
                 {loopback.upstreams.map((upstream) => (
                   <li
                     key={upstream.serverId}
@@ -766,7 +766,7 @@ function SharedLoopbackGatewayCard() {
                         {upstream.name}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2.5 text-xs text-muted-foreground">
+                    <div className="flex items-center gap-2.5 text-support text-muted-foreground">
                       <span className="tx-quiet rounded px-2 py-0.5 font-mono">
                         {formatTransportKind(upstream.transportKind)}
                       </span>
@@ -779,7 +779,7 @@ function SharedLoopbackGatewayCard() {
               </ul>
             </div>
           ) : (
-            <p className="text-xs text-muted-foreground">
+            <p className="text-support text-muted-foreground">
               None are running. They start with the first session that needs them.
             </p>
           )}
@@ -869,27 +869,27 @@ function OverrideEditor({
   const rows = Object.entries(entries);
   return (
     <div className="py-3">
-      <div className="text-xs font-medium text-foreground">{title}</div>
-      <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>
+      <div className="text-body font-medium text-foreground">{title}</div>
+      <p className="mt-0.5 text-support text-muted-foreground">{description}</p>
       {rows.length > 0 && (
         <ul className="mt-2 flex flex-col gap-1.5">
           {rows.map(([key, override]) => (
             <li
               key={key}
-              className="tx-quiet flex flex-wrap items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs"
+              className="tx-quiet flex flex-wrap items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-body"
             >
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="truncate font-mono font-medium">{key}</span>
-                <span className="rounded bg-veil-strong px-1.5 py-0.5 text-xs text-muted-foreground">
+                <span className="rounded bg-veil-strong px-1.5 py-0.5 text-support text-muted-foreground">
                   {toChoice(override.enabled)}
                 </span>
                 {override.profile && (
-                  <span className="text-xs text-muted-foreground">
+                  <span className="text-support text-muted-foreground">
                     profile: <span className="font-mono text-foreground">{override.profile}</span>
                   </span>
                 )}
                 {override.endpointUrl && (
-                  <span className="truncate font-mono text-xs text-muted-foreground">
+                  <span className="truncate font-mono text-code text-muted-foreground">
                     {override.endpointUrl}
                   </span>
                 )}
@@ -951,7 +951,7 @@ function OverrideEditor({
           Add
         </Button>
       </div>
-      {localError && <p className="mt-1 text-xs text-destructive">{localError}</p>}
+      {localError && <p className="mt-1 text-body text-destructive">{localError}</p>}
     </div>
   );
 }

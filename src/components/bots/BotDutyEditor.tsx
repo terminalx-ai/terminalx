@@ -27,8 +27,8 @@ const WAKE_GROUPS: { value: WakeGroup; label: string }[] = [
   { value: "watch", label: "Wait until" },
 ];
 
-const INPUT = "h-8 w-full rounded-md border border-hairline bg-background px-2.5 text-xs outline-none ring-offset-background focus:border-ring focus:ring-2 focus:ring-ring/30";
-const LABEL = "flex flex-col gap-1.5 text-xs font-medium";
+const INPUT = "h-8 w-full rounded-md border border-hairline bg-background px-2.5 text-body outline-none ring-offset-background focus:border-ring focus:ring-2 focus:ring-ring/30";
+const LABEL = "flex flex-col gap-1.5 text-body font-medium";
 const DAYS = [["MO", "Monday"], ["TU", "Tuesday"], ["WE", "Wednesday"], ["TH", "Thursday"], ["FR", "Friday"], ["SA", "Saturday"], ["SU", "Sunday"]];
 
 /**
@@ -89,11 +89,11 @@ export function BotDutyEditor({ bot, bots, duty, home, initial, start = "schedul
 
   return (
     <div className="@container flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-5 scrollbar-thin" data-testid="duty-editor">
-      <button type="button" onClick={() => onClose(null)} className="flex w-fit items-center gap-1 rounded-md text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">
+      <button type="button" onClick={() => onClose(null)} className="flex w-fit items-center gap-1 rounded-md text-support text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">
         <ChevronLeft className="size-3.5" /> {duty ? duty.name : "Duties"}
       </button>
-      <h2 className="mt-3 text-sm font-semibold text-foreground">{builtin ? `Change ${duty?.name}` : duty ? "Change the duty" : `Add a duty for ${bot.name}`}</h2>
-      <p className="mt-0.5 text-xs text-muted-foreground">
+      <h2 className="mt-3 text-body font-semibold text-foreground">{builtin ? `Change ${duty?.name}` : duty ? "Change the duty" : `Add a duty for ${bot.name}`}</h2>
+      <p className="mt-0.5 text-support text-muted-foreground">
         {builtin
           ? builtin === "tidyMemory"
             ? `Built in. ${bot.name} merges its duplicate notes and removes the ones newer notes contradict, as one change you can undo in Memory.`
@@ -110,16 +110,16 @@ export function BotDutyEditor({ bot, bots, duty, home, initial, start = "schedul
         )}
 
         <div className="col-span-2 flex flex-col gap-1.5 border-t border-hairline pt-3">
-          <span className="text-xs font-medium">Wakes on</span>
+          <span className="text-body font-medium">Wakes on</span>
           {group === "unknown" ? (
-            <span role="note" className="text-xs text-faint">An event this version does not know: it is kept as it is and not checked here.</span>
+            <span role="note" className="text-support text-faint">An event this version does not know: it is kept as it is and not checked here.</span>
           ) : (
             <Segmented<WakeGroup> aria-label="Wakes on" value={group} onChange={(next) => patch({ wake: wakeForGroup(next, bot) })} options={WAKE_GROUPS} />
           )}
         </div>
         {input.wake ? (group !== "unknown" && <BotDutyWake bot={bot} bots={bots} home={home} wake={input.wake} onChange={(wake) => patch({ wake })} />) : <>
         <div className="col-span-2 flex flex-col gap-1.5">
-          <span className="text-xs text-faint">{describeSchedule(input.schedule)} · {input.schedule.timezone}</span>
+          <span className="text-support text-faint">{describeSchedule(input.schedule)} · {input.schedule.timezone}</span>
           <Segmented<ScheduleKind> aria-label="Schedule type" value={input.schedule.kind} onChange={setScheduleKind} options={[{ value: "preset", label: "Preset" }, { value: "cron", label: "Cron" }]} />
         </div>
         {input.schedule.kind === "preset" ? (
@@ -128,7 +128,7 @@ export function BotDutyEditor({ bot, bots, duty, home, initial, start = "schedul
               <span>Repeats</span>
               <OnyxSelect
                 aria-label="Repeats"
-                className="h-8 text-xs"
+                className="h-8 text-body"
                 value={input.schedule.preset ?? "weekdays"}
                 onValueChange={(next) => setPreset(next as SchedulePreset)}
                 options={[
@@ -174,7 +174,7 @@ export function BotDutyEditor({ bot, bots, duty, home, initial, start = "schedul
                   <OnyxTimePicker
                     aria-label="Time"
                     variant="field"
-                    className="h-8 text-xs"
+                    className="h-8 text-body"
                     value={`${String(input.schedule.hour ?? 9).padStart(2, "0")}:${String(input.schedule.minute ?? 0).padStart(2, "0")}`}
                     onChange={(next) => {
                       const [hour, minute] = next.split(":").map(Number);
@@ -212,15 +212,15 @@ export function BotDutyEditor({ bot, bots, duty, home, initial, start = "schedul
             value={input.prompt}
             onChange={(event) => patch({ prompt: event.target.value })}
             rows={5}
-            className="w-full resize-y rounded-lg border border-hairline bg-background px-3 py-2 text-xs leading-relaxed outline-none focus:border-ring focus:ring-2 focus:ring-ring/30"
+            className="w-full resize-y rounded-lg border border-hairline bg-background px-3 py-2 text-body leading-relaxed outline-none focus:border-ring focus:ring-2 focus:ring-ring/30"
             placeholder="Say which jobs are slow and why. Say nothing new when nothing changed."
           />
         </label>}
 
         {builtin ? (
-          <p className="col-span-2 border-t border-hairline pt-3 text-xs text-faint">Its report is a note in {bot.name}'s home chat. Nothing reaches your notifications unless it is urgent.</p>
+          <p className="col-span-2 border-t border-hairline pt-3 text-support text-faint">Its report is a note in {bot.name}'s home chat. Nothing reaches your notifications unless it is urgent.</p>
         ) : <div className="col-span-2 flex flex-col gap-1.5 border-t border-hairline pt-3" role="radiogroup" aria-label="Reports to">
-          <span className="text-xs font-medium">Reports to</span>
+          <span className="text-body font-medium">Reports to</span>
           <div className="flex flex-wrap gap-1.5" data-testid="duty-reports-to">
             {REPORT_TARGETS.map((target) => {
               const chip = (
@@ -232,7 +232,7 @@ export function BotDutyEditor({ bot, bots, duty, home, initial, start = "schedul
                   disabled={!target.ready}
                   onClick={() => patch({ reportsTo: target.id })}
                   className={cn(
-                    "h-7 rounded-md border px-2.5 text-xs",
+                    "h-7 rounded-md border px-2.5 text-body",
                     input.reportsTo === target.id ? "border-primary bg-primary/10 text-foreground" : "border-hairline text-muted-foreground hover:bg-veil",
                     !target.ready && "cursor-not-allowed opacity-50 hover:bg-transparent",
                   )}
@@ -242,9 +242,9 @@ export function BotDutyEditor({ bot, bots, duty, home, initial, start = "schedul
               );
               return target.ready ? chip : <WithTooltip key={target.id} label="Coming with the channels a bot can report to"><span className="inline-flex">{chip}</span></WithTooltip>;
             })}
-            {unknownTarget && <span className="flex h-7 items-center rounded-md border border-primary bg-primary/10 px-2.5 text-xs text-foreground">{input.reportsTo}</span>}
+            {unknownTarget && <span className="flex h-7 items-center rounded-md border border-primary bg-primary/10 px-2.5 text-body text-foreground">{input.reportsTo}</span>}
           </div>
-          <span className="text-xs text-faint">
+          <span className="text-support text-faint">
             {input.reportsTo === "lead"
               ? "A note in its lead's home chat. Nothing reaches your notifications unless it is urgent."
               : input.reportsTo === "slack"
@@ -257,7 +257,7 @@ export function BotDutyEditor({ bot, bots, duty, home, initial, start = "schedul
           </span>
         </div>}
 
-        <label className="col-span-2 flex items-center justify-between gap-3 border-t border-hairline pt-3 text-xs">
+        <label className="col-span-2 flex items-center justify-between gap-3 border-t border-hairline pt-3 text-body">
           <span><span className="block font-medium">On</span><span className="text-faint">Switched off, it wakes only when you run it.</span></span>
           <Switch aria-label="Duty on" checked={input.enabled} onCheckedChange={(enabled) => patch({ enabled })} />
         </label>

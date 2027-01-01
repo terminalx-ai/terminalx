@@ -1074,7 +1074,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
         />
       </div>
 
-      {error && <div className="mx-2 mt-1.5 shrink-0 rounded-control px-2.5 py-1.5 text-xs text-pill-error-fg ring-1 ring-inset ring-pill-error-border">{error}</div>}
+      {error && <div className="mx-2 mt-1.5 shrink-0 rounded-control px-2.5 py-1.5 text-body text-pill-error-fg ring-1 ring-inset ring-pill-error-border">{error}</div>}
 
       <SidebarOrderError />
       <SidebarVisibilityContext.Provider value={visibility}>
@@ -1130,7 +1130,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
               <button
                 type="button"
                 onClick={newChat}
-                className="tx-control mt-1 flex w-full flex-col items-center gap-1.5 rounded-panel px-3.5 py-6 text-center text-xs text-faint outline-none transition-colors hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+                className="tx-control mt-1 flex w-full flex-col items-center gap-1.5 rounded-panel px-3.5 py-6 text-center text-support text-faint outline-none transition-colors hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
               >
                 <SquarePen className="size-4" />
                 Start a chat. It joins a project as soon as it works in one.
@@ -1237,13 +1237,13 @@ export function ArchivedFooterEntry({ count, onOpen }: { count: number; onOpen: 
         if (event.detail > 0) event.currentTarget.blur();
         onOpen();
       }}
-      className="mx-2 mb-1 flex h-8 shrink-0 items-center gap-2 rounded-lg px-2.5 text-sm text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+      className="mx-2 mb-1 flex h-8 shrink-0 items-center gap-2 rounded-lg px-2.5 text-body text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
     >
       <Archive aria-hidden className="size-4 shrink-0 text-faint" />
       <span className="min-w-0 flex-1 truncate text-left">Archived</span>
       <span
         data-testid="sidebar-archived-count"
-        className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-[8px] bg-veil-raised px-1.5 font-mono text-xs tabular-nums text-muted-foreground"
+        className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md bg-veil-raised px-1.5 font-mono text-code tabular-nums text-muted-foreground"
       >
         {count}
       </span>
@@ -1381,14 +1381,14 @@ export function ArchivedSidebarView({
               if (event.detail > 0) event.currentTarget.blur();
               onBack();
             }}
-            className="shrink-0 gap-1.5 rounded-lg px-2 text-xs font-medium text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+            className="shrink-0 gap-1.5 rounded-lg px-2 text-body font-medium text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
           >
             <ArrowLeft className="size-3.5" />
             <span>Active</span>
           </Button>
           <span
             title={`Archived (${sessions.length})`}
-            className="ml-auto min-w-0 truncate pr-1 text-xs font-medium tabular-nums text-muted-foreground"
+            className="ml-auto min-w-0 truncate pr-1 text-body font-medium tabular-nums text-muted-foreground"
           >
             Archived ({sessions.length})
           </span>
@@ -1404,7 +1404,7 @@ export function ArchivedSidebarView({
             aria-label="Filter archived sessions"
             {...NO_AUTOCORRECT_INPUT_PROPS}
             data-testid="sidebar-archived-search"
-            className="h-8 w-full min-w-0 rounded-lg border border-border-subtle bg-well pl-8 pr-7 text-xs text-foreground placeholder:text-placeholder outline-none transition-colors focus:border-ring/60 focus:ring-2 focus:ring-inset focus:ring-ring/30"
+            className="h-8 w-full min-w-0 rounded-lg border border-border-subtle bg-well pl-8 pr-7 text-body text-foreground placeholder:text-placeholder outline-none transition-colors focus:border-ring/60 focus:ring-2 focus:ring-inset focus:ring-ring/30"
           />
           {query && (
             <button
@@ -1423,19 +1423,19 @@ export function ArchivedSidebarView({
       </div>
 
       {sessions.length === 0 ? (
-        <div className="flex flex-col items-center gap-2 px-3 py-8 text-center text-xs text-faint" data-testid="sidebar-archived-empty">
+        <div className="flex flex-col items-center gap-2 px-3 py-8 text-center text-support text-faint" data-testid="sidebar-archived-empty">
           <p>No archived sessions.</p>
           <Button
             variant="ghost"
             size="xs"
             onClick={onBack}
-            className="h-7 rounded-lg px-2.5 text-xs font-medium text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+            className="h-7 rounded-lg px-2.5 text-body font-medium text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
           >
             Back to active
           </Button>
         </div>
       ) : shownCount === 0 ? (
-        <div className="flex flex-col items-center gap-2 px-3 py-8 text-center text-xs text-faint" data-testid="sidebar-archived-no-matches">
+        <div className="flex flex-col items-center gap-2 px-3 py-8 text-center text-support text-faint" data-testid="sidebar-archived-no-matches">
           <p className="max-w-full break-words leading-relaxed">
             No archived sessions matching “<span className="text-muted-foreground">{query.trim()}</span>”.
           </p>
@@ -1447,7 +1447,7 @@ export function ArchivedSidebarView({
               setQuery("");
               searchInputRef.current?.focus();
             }}
-            className="h-7 rounded-lg px-2.5 text-xs font-medium text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+            className="h-7 rounded-lg px-2.5 text-body font-medium text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
           >
             Clear search
           </Button>
@@ -1456,10 +1456,10 @@ export function ArchivedSidebarView({
         <>
           {grouped.sections.map(({ section, items }) => (
             <section key={section.id} aria-label={`${section.name} section`} data-local-section={section.id} className="mb-2.5 last:mb-0">
-              <div className="flex h-7 items-center gap-2 px-2.5 text-xs font-medium text-muted-foreground">
-                {section.emoji ? <span aria-hidden className="max-w-6 truncate text-xs leading-none">{section.emoji}</span> : <Layers aria-hidden className="size-3.5 shrink-0 text-accent" />}
+              <div className="flex h-7 items-center gap-2 px-2.5 text-body font-medium text-muted-foreground">
+                {section.emoji ? <span aria-hidden className="max-w-6 truncate text-dense leading-none">{section.emoji}</span> : <Layers aria-hidden className="size-3.5 shrink-0 text-accent" />}
                 <span className="min-w-0 flex-1 truncate">{section.name}</span>
-                <span className="shrink-0 font-mono text-xs tabular-nums text-faint">{items.length}</span>
+                <span className="shrink-0 font-mono text-code tabular-nums text-faint">{items.length}</span>
               </div>
               <ul className="flex flex-col [--indent:10px]">
                 {groupByStatus ? (
@@ -1476,10 +1476,10 @@ export function ArchivedSidebarView({
           ))}
           {grouped.groups.map((group) => (
             <div key={group.path} role="group" aria-label={group.name} className="mb-2.5 last:mb-0">
-              <div className="flex h-7 items-center gap-2 px-2.5 text-xs font-medium text-muted-foreground" title={group.path}>
+              <div className="flex h-7 items-center gap-2 px-2.5 text-body font-medium text-muted-foreground" title={group.path}>
                 {group.project ? <ProjectGlyph project={group.project} size={14} /> : <Folder className="size-3.5 shrink-0 text-faint" />}
                 <span className="min-w-0 flex-1 truncate">{group.name}</span>
-                <span className="shrink-0 font-mono text-xs tabular-nums text-faint">{group.sessions.length}</span>
+                <span className="shrink-0 font-mono text-code tabular-nums text-faint">{group.sessions.length}</span>
               </div>
               <ul className="flex flex-col [--indent:10px]">
                 {groupByStatus ? (
@@ -1496,9 +1496,9 @@ export function ArchivedSidebarView({
           ))}
           {grouped.chats.length > 0 && (
             <section aria-label="Chats" className="mb-2.5 last:mb-0">
-              <div className="flex h-7 items-center gap-2 px-2.5 text-xs font-medium text-faint">
+              <div className="flex h-7 items-center gap-2 px-2.5 text-dense font-medium text-faint">
                 <span className="min-w-0 flex-1 truncate">Chats</span>
-                <span className="shrink-0 font-mono text-xs tabular-nums text-faint">{grouped.chats.length}</span>
+                <span className="shrink-0 font-mono text-code tabular-nums text-faint">{grouped.chats.length}</span>
               </div>
               <ul className="flex flex-col">
                 {groupByStatus ? (
@@ -1622,7 +1622,7 @@ function SidebarIconFooter({
 /** What the list says when the sidebar's filter leaves nothing in it, and the way back to everything. */
 export function FilteredEmpty({ text }: { text: string }) {
   return (
-    <div className="px-3 py-6 text-center text-xs text-faint" data-testid="sidebar-filter-empty">
+    <div className="px-3 py-6 text-center text-support text-faint" data-testid="sidebar-filter-empty">
       {text}{" "}
       <button type="button" className="rounded-sm underline underline-offset-2 outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40" onClick={() => { setSidebarFilter("all"); setPrefs({ sidebarProject: null }); }}>
         Show all sessions
@@ -1637,7 +1637,7 @@ export function FilteredEmpty({ text }: { text: string }) {
 export function ListHeading({ label, note, actions, className }: { label: string; note?: string; actions?: ReactNode; className?: string }) {
   return (
     <div className={cn("flex h-7 min-w-0 items-center gap-1 pl-2.5 pr-1", className)} data-testid="list-heading">
-      <h2 className="min-w-0 truncate text-xs font-medium text-faint">
+      <h2 className="min-w-0 truncate text-dense font-medium text-faint">
         {label}
         {note && <span className="ml-1 font-normal"> · {note}</span>}
       </h2>
@@ -1691,7 +1691,7 @@ export function ListSection({
   const [expanded, toggle] = useFold(`list:${id}`, true);
   const open = expanded || forceOpen || !heading;
   const labelStart = labelEnd && label.endsWith(` · ${labelEnd}`) ? label.slice(0, -labelEnd.length - 3) : null;
-  const labelClass = mark && "text-xs font-medium text-muted-foreground transition-colors group-hover/row:text-foreground";
+  const labelClass = mark && "text-dense font-medium text-muted-foreground transition-colors group-hover/row:text-foreground";
   return (
     <section aria-labelledby={heading ? `list-${id}` : undefined} aria-label={heading ? undefined : label} className="mb-3.5 last:mb-0" {...rest}>
       {heading && (
@@ -1719,19 +1719,19 @@ export function ListSection({
               title={title}
               className={cn(
                 "flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg pl-2.5 text-left outline-none",
-                !mark && "text-xs font-medium text-faint hover:text-muted-foreground",
+                !mark && "text-dense font-medium text-faint hover:text-muted-foreground",
               )}
             >
               {mark}
               {labelStart === null ? <span data-list-name className={cn("min-w-0 truncate", labelClass)}>{label}</span> : (
                 // Too narrow for it all: the start is cut first, down to a few letters, then the note. A long address is cut at its own start.
-                <span data-list-name className={cn("grid min-w-min shrink-[999] whitespace-pre", labelClass)} style={{ gridTemplateColumns: `minmax(${Math.min(labelStart.length, 4)}ch, max-content) max-content max-content` }}>
+                <span data-list-name className={cn("grid min-w-min shrink-[999] whitespace-pre", labelClass)} style={{ gridTemplateColumns: `minmax(${Math.min(labelStart.length, 3)}ch, max-content) max-content max-content` }}>
                   <span className="truncate">{labelStart}</span>
                   <span>{" · "}</span>
                   <span className="max-w-[8ch] truncate [direction:rtl]"><bdi dir="ltr">{labelEnd}</bdi></span>
                 </span>
               )}
-              {note && <span className={cn("min-w-0 max-w-[48%] truncate text-xs font-normal text-faint", labelStart === null && "shrink-0", yieldsToRowActions)}>{note}</span>}
+              {note && <span className={cn("min-w-0 max-w-[48%] truncate text-support font-normal text-faint", labelStart === null && "shrink-0", yieldsToRowActions)}>{note}</span>}
             </button>
           </WithTooltip>
           {description && <span id={descriptionId} className="sr-only">{description}</span>}
@@ -2072,7 +2072,7 @@ const ProjectGroup = memo(function ProjectGroup({
             aria-label={openOverviewOnClick && group.project ? `${group.name} overview` : group.name}
             className="flex h-full min-w-0 flex-1 items-center rounded-sm text-left outline-none"
           >
-            <span className={cn("min-w-0 flex-1 truncate text-sm font-normal transition-colors", openOverviewOnClick && overviewOpen ? "text-foreground" : "text-muted-foreground group-hover/row:text-foreground")}>{group.name}</span>
+            <span className={cn("min-w-0 flex-1 truncate text-body font-normal transition-colors", openOverviewOnClick && overviewOpen ? "text-foreground" : "text-muted-foreground group-hover/row:text-foreground")}>{group.name}</span>
           </button>
           <RowActions trailingInset={open ? "none" : "chevron"} open={menu.open}>
             <DropdownMenuTrigger asChild {...menu.trigger}>
@@ -2221,14 +2221,14 @@ const ProjectGroup = memo(function ProjectGroup({
               type="button"
               data-testid="project-show-more"
               onClick={expandAllRows}
-              className="flex h-8 w-full min-w-0 items-center rounded-lg pl-[calc(1rem+var(--indent,0px))] pr-2 text-left text-sm text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+              className="flex h-8 w-full min-w-0 items-center rounded-lg pl-[calc(1rem+var(--indent,0px))] pr-2 text-left text-body text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
             >
               Show {hiddenRowCount} more
             </button>
           </li>
         )}
         {live.length === 0 && (
-          <li className="flex h-8 items-center pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-sm text-faint">{hasSections ? "No sessions in the main list" : "No sessions yet"}</li>
+          <li className="flex h-8 items-center pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-body text-faint">{hasSections ? "No sessions in the main list" : "No sessions yet"}</li>
         )}
       </ul>
       </RunFamiliesContext.Provider>
@@ -2264,7 +2264,7 @@ export function RemovedWorkspaces({ id, count, opened, children }: { id: string;
         onClick={toggle}
         aria-expanded={expanded}
         title="Their workspaces were removed. The conversations are kept, and a message resumes one in its project's folder."
-        className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-sm text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-body text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         <span className="min-w-0 truncate">Removed workspaces ({count})</span>
         <ChevronDown className={cn("size-3.5 shrink-0 transition-transform", !expanded && "-rotate-90")} />
@@ -2289,7 +2289,7 @@ export function ArchivedSessions({ id, count, opened, children }: { id: string; 
         onClick={toggle}
         aria-expanded={expanded}
         title="Archived: out of the list and kept whole. Unarchive puts one back, and so does a message to it."
-        className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-sm text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-body text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         <Archive className="size-3.5 shrink-0" />
         <span className="min-w-0 truncate">Archived ({count})</span>
@@ -2387,9 +2387,9 @@ const BranchRow = memo(function BranchRow({
           className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-sm pl-[calc(1rem+var(--indent,0px))] pr-1 text-left outline-none"
         >
           <BranchGlyph merged={merged} cleanup={cleanup} />
-          <span className="min-w-0 flex-1 truncate text-sm">{named ?? (branch || "No branch")}</span>
-          {removed && <span className="shrink-0 text-xs text-faint">removed</span>}
-          <span className={cn("shrink-0 font-mono text-xs tabular-nums text-faint", yieldsToRowActions)}>{sessions.length}</span>
+          <span className="min-w-0 flex-1 truncate text-body">{named ?? (branch || "No branch")}</span>
+          {removed && <span className="shrink-0 text-support text-faint">removed</span>}
+          <span className={cn("shrink-0 font-mono text-code tabular-nums text-faint", yieldsToRowActions)}>{sessions.length}</span>
           <ChevronDown className={cn("size-3.5 shrink-0 text-faint transition-transform", !expanded && "-rotate-90")} />
         </button>
         {onNewSession && (
@@ -2458,7 +2458,7 @@ function HiddenProjects({ projects }: { projects: Project[] }) {
         type="button"
         onClick={toggle}
         aria-expanded={open}
-        className="flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+        className="flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-body text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
       >
         <EyeOff className="size-3.5 shrink-0" />
         <span className="min-w-0 flex-1 truncate">{projects.length === 1 ? "1 hidden project" : `${projects.length} hidden projects`}</span>
@@ -2469,7 +2469,7 @@ function HiddenProjects({ projects }: { projects: Project[] }) {
           {projects.map((project) => (
             <li key={project.path} className={cn(actionRow, "relative flex h-8 items-center gap-2 rounded-lg pl-[calc(0.5rem+10px)] pr-2 text-muted-foreground transition-colors hover:bg-surface-hover")} title={project.path}>
               <ProjectGlyph project={project} />
-              <span className="min-w-0 flex-1 truncate text-xs">{project.name}</span>
+              <span className="min-w-0 flex-1 truncate text-body">{project.name}</span>
               <Button variant="ghost" size="xs" aria-label={`Show ${project.name} in the sidebar`} onClick={() => void updateProject(project.path, { hidden: false }).catch(reportError(`Couldn't show “${project.name}”`))}>
                 <Eye /> Show
               </Button>
@@ -2494,7 +2494,7 @@ function CleanupLine() {
       type="button"
       onClick={openWorktreeCleanup}
       data-testid="sidebar-cleanup-line"
-      className="mt-1 flex h-8 w-full items-center gap-2.5 rounded-control px-2.5 text-left text-xs text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+      className="mt-1 flex h-8 w-full items-center gap-2.5 rounded-control px-2.5 text-left text-body text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
     >
       <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-faint" />
       <span className="min-w-0 flex-1 truncate">Clean up {kept} merged {kept === 1 ? "workspace" : "workspaces"}</span>
@@ -2663,13 +2663,13 @@ export function ConversationMenuItems({ session, branch, rename, renameBranch, o
           <SubContent className="w-56">
             <Item onSelect={() => putAside(tomorrowMorning(Date.now()))}>
               <span className="min-w-0 flex-1 truncate">Until tomorrow</span>
-              <span className="shrink-0 pl-2 text-xs text-muted-foreground">{asideTime(tomorrowMorning(Date.now()))}</span>
+              <span className="shrink-0 pl-2 text-support text-muted-foreground">{asideTime(tomorrowMorning(Date.now()))}</span>
             </Item>
             <Item onSelect={() => putAside(null)}>Until it needs me</Item>
           </SubContent>
         </Sub>
       ))}
-      {error && <span role="alert" className="block px-2 text-xs text-destructive">{error}</span>}
+      {error && <span role="alert" className="block px-2 text-body text-destructive">{error}</span>}
 
       <Separator />
 
@@ -2821,7 +2821,7 @@ export function rowMenuKeys(event: KeyboardEvent<HTMLDivElement>) {
 }
 
 export function RowContextMenu(props: ConversationMenuProps) {
-  return <ContextMenuContent className="w-60" onKeyDown={rowMenuKeys} onCloseAutoFocus={keepFocusForNameField}><ConversationMenuItems {...props} contextMenu /></ContextMenuContent>;
+  return <ContextMenuContent className="w-64" onKeyDown={rowMenuKeys} onCloseAutoFocus={keepFocusForNameField}><ConversationMenuItems {...props} contextMenu /></ContextMenuContent>;
 }
 
 /**
@@ -2998,7 +2998,7 @@ export const ConversationRow = memo(function ConversationRow({
   const trailing = showJumpBadge ? (
     <kbd
       data-testid="quick-jump-badge"
-      className="inline-flex h-5 shrink-0 items-center justify-center rounded-md bg-veil-raised px-1.5 font-sans text-xs font-medium text-muted-foreground tabular-nums"
+      className="inline-flex h-5 shrink-0 items-center justify-center rounded-md bg-veil-raised px-1.5 font-sans text-body font-medium text-muted-foreground tabular-nums"
     >
       {isMac ? "⌘" : "Ctrl+"}{jumpSlot}
     </kbd>
@@ -3045,7 +3045,7 @@ export const ConversationRow = memo(function ConversationRow({
           className={cn(
             actionRow,
             // Clean single-line session row indented under its project folder, with soft rounded selection fill.
-            "relative flex items-center gap-2 rounded-[9px] pl-[calc(0.75rem+var(--indent,0px))] pr-2",
+            "relative flex items-center gap-2 rounded-md pl-[calc(0.75rem+var(--indent,0px))] pr-2",
             shape === "two" ? "h-11.5" : "min-h-8 py-1.5",
             highlightRow ? "bg-selected text-foreground" : "text-foreground/85 hover:bg-surface-hover",
             picked && "bg-pill-working-bg ring-1 ring-inset ring-pill-working-border",
@@ -3114,9 +3114,9 @@ export const ConversationRow = memo(function ConversationRow({
               {runLead ? <LeadGlyph /> : worker ? <WorkerMark piece={earlierTry ? null : piece} status={rowStatus} /> : visibility.showStatusMarks && !repeatsGroup ? <StatusMarkIcon status={rowStatus} decorative /> : null}
               <span id={statusDescriptionId} hidden>{unread && <span data-row-unread>Unread. </span>}{rowStatusText(rowStatus)}{origin ? `. ${origin}` : ""}{botMark ? `. ${botMark.label}` : ""}{runLead && summary?.needs.length ? `. Waiting on you: ${summary.needs.map((need) => need.text).join("; ")}` : ""}</span>
               {session.pinned && (!inPinned || !visibility.showPinnedHeader) && <Pin aria-label="Pinned" className="size-3 shrink-0 text-faint" />}
-              <span data-row-title data-unread={unread ? "true" : undefined} className={cn("min-w-0 flex-1", shape || worker ? "truncate" : "line-clamp-2 leading-[1.35]", worker ? "text-xs" : "text-sm", earlierTry && "text-muted-foreground", unread && "text-foreground")}>{title}</span>
+              <span data-row-title data-unread={unread ? "true" : undefined} className={cn("min-w-0 flex-1", shape || worker ? "truncate" : "line-clamp-2 leading-[1.35]", worker ? "text-dense" : "text-body", earlierTry && "text-muted-foreground", unread && "text-foreground")}>{title}</span>
               {/* An idle row stays one line, so what a second line would say follows its title, giving way to it. */}
-              {suffix && <span data-testid="row-suffix" className="flex max-w-[45%] shrink-0 items-center text-xs text-faint">{suffix}</span>}
+              {suffix && <span data-testid="row-suffix" className="flex max-w-[45%] shrink-0 items-center text-support text-faint">{suffix}</span>}
               {!shape && unreadDot}
               {botMark && <StartedByBotMark by={botMark} />}
               {origin && <BotOriginMark session={session} failed={runFailed} />}
@@ -3138,8 +3138,8 @@ export const ConversationRow = memo(function ConversationRow({
                   <RowSignal signal={quietSignal} />
                 </span>
               )}
-              {removed && <span className={cn("shrink-0 text-xs text-faint", yieldsToRowActions)}>removed</span>}
-              {session.archived && !inArchive && <span className={cn("shrink-0 text-xs text-faint", yieldsToRowActions)}>archived</span>}
+              {removed && <span className={cn("shrink-0 text-support text-faint", yieldsToRowActions)}>removed</span>}
+              {session.archived && !inArchive && <span className={cn("shrink-0 text-support text-faint", yieldsToRowActions)}>archived</span>}
               {showPrDecoration && !showJumpBadge && (
                 <span
                   data-testid="row-pr-decoration"
@@ -3168,11 +3168,11 @@ export const ConversationRow = memo(function ConversationRow({
             </span>
             {/* The second line: where it is, or, with draft previews on, the unsent draft in its place (the height stays). */}
             {shape === "two" && (visibility.showDraftPreview && draft
-              ? <span className="col-start-1 flex h-4 w-full min-w-0 items-center"><DraftPreview text={draft} /></span>
-              : <span data-testid="row-subline" className="col-start-1 h-4 w-full min-w-0 truncate text-xs leading-4 text-muted-foreground">{subline}</span>)}
+              ? <span className="col-start-1 flex min-h-4 w-full min-w-0 items-center"><DraftPreview text={draft} /></span>
+              : <span data-testid="row-subline" className="col-start-1 min-h-4 w-full min-w-0 truncate text-support text-muted-foreground">{subline}</span>)}
             {shape === "two" && slotted}
             {!shape && worktreeSubtitle && (
-              <span data-testid="row-worktree-subtitle" className="flex w-full min-w-0 items-center gap-1 text-xs text-faint">
+              <span data-testid="row-worktree-subtitle" className="flex w-full min-w-0 items-center gap-1 text-support text-faint">
                 <GitBranch aria-hidden className="size-3 shrink-0 opacity-75" />
                 <span className="min-w-0 truncate">{worktreeSubtitle}</span>
               </span>
@@ -3198,7 +3198,7 @@ export const ConversationRow = memo(function ConversationRow({
         </ContextMenuTrigger>
         <RowContextMenu session={session} branch={branch ?? session.branch ?? null} rename={rename} renameBranch={onRenameBranch} onNewSession={onNewSession} ids={ids} linkTo={linkTo} standing={!!session.bot?.home} />
         </AsyncContextMenu>
-        <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} className="w-60" onKeyDown={rowMenuKeys} onCloseAutoFocus={keepFocusForNameField}>
+        <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} className="w-64" onKeyDown={rowMenuKeys} onCloseAutoFocus={keepFocusForNameField}>
           <ConversationMenuItems session={session} branch={branch ?? session.branch ?? null} rename={rename} renameBranch={onRenameBranch} onNewSession={onNewSession} ids={ids} linkTo={linkTo} standing={!!session.bot?.home} />
         </DropdownMenuContent>
       </AsyncDropdownMenu>

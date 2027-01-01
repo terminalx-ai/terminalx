@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { ChevronRight } from "@/icons";
 import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
-import { useDesk, type DeskThing } from "@/lib/desk";
+import type { DeskThing } from "@/lib/desk";
 import { openThing, sessionOf } from "@/lib/deskOpen";
+import { useDeskThings } from "@/lib/deskState";
 import { useSessionStore } from "@/lib/sessions";
 
 /**
@@ -35,7 +36,7 @@ function place(things: readonly DeskThing[], selected: string | null, last: Open
 }
 
 function Line({ selected, last, onOpen }: { selected: string | null; last: Opened | null; onOpen: (opened: Opened) => void }) {
-  const { things } = useDesk({ withReady: false });
+  const things = useDeskThings();
   if (!things.length) return null;
   const at = place(things, selected, last);
   // The one that is open is already being looked at: with nothing else waiting there is nowhere to go.
@@ -47,11 +48,11 @@ function Line({ selected, last, onOpen }: { selected: string | null; last: Opene
       type="button"
       data-testid="needs-you-line"
       onClick={() => { onOpen({ id: next.id, from: selected }); openThing(next); }}
-      className="tx-pressable mb-2 flex h-8 w-full min-w-0 items-center gap-2 rounded-[9px] px-2.5 text-left text-sm font-medium text-foreground outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+      className="tx-pressable mb-2 flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2.5 text-left text-body font-medium text-foreground outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
     >
       <StatusPinwheel state="needs-you" decorative />
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      <span className="shrink-0 text-xs font-normal text-muted-foreground">{at >= 0 && things.length > 1 ? "Next" : "Open"}</span>
+      <span className="shrink-0 text-support font-normal text-muted-foreground">{at >= 0 && things.length > 1 ? "Next" : "Open"}</span>
       <ChevronRight aria-hidden className="size-3.5 shrink-0 text-faint" />
     </button>
   );

@@ -104,7 +104,7 @@ export function CloudTerminalPane({
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="cloud-terminal" data-unified-bridge={unifiedClient ? "active" : undefined}>
       {!terminal.gone && !terminal.exited && !controlling && (
-        <div className="flex items-center gap-2 border-b border-hairline px-3 py-1 text-xs text-muted-foreground" data-testid="cloud-terminal-viewer">
+        <div className="flex items-center gap-2 border-b border-hairline px-3 py-1 text-support text-muted-foreground" data-testid="cloud-terminal-viewer">
           <span>{viewerText(terminal, manage, mayControl, you, nameOf)}</span>
           {mayControl && (
             <Button size="sm" variant="outline" disabled={busy || !connected} onClick={() => void control()}>
@@ -114,7 +114,7 @@ export function CloudTerminalPane({
         </div>
       )}
       {notice && (
-        <div className="flex items-center gap-2 border-b border-hairline px-3 py-1 text-xs text-muted-foreground">
+        <div className="flex items-center gap-2 border-b border-hairline px-3 py-1 text-support text-muted-foreground">
           <p data-testid="cloud-terminal-notice">{notice}</p>
           {ended && onRestart && !terminal.tabId && !terminal.run && (
             <Button size="xs" variant="outline" disabled={busy || !connected} onClick={() => void restart()}>
@@ -123,7 +123,7 @@ export function CloudTerminalPane({
           )}
         </div>
       )}
-      {error && <p className="px-3 py-1 text-xs text-destructive">{error}</p>}
+      {error && <p className="px-3 py-1 text-body text-destructive">{error}</p>}
       <div className="min-h-0 flex-1">
         <TerminalView
           id={terminal.id}

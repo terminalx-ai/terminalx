@@ -109,6 +109,14 @@ impl WorkspacePortsIndex {
         }
     }
 
+    /// Whether it says what one built from `file` now would.
+    #[cfg(test)]
+    pub(super) fn agrees_with(&self, file: &IndexFile) -> bool {
+        let built = Self::build(file);
+        self.workspaces.by_path == built.workspaces.by_path && self.workspaces.canonical_set == built.workspaces.canonical_set
+            && (!self.ports_clean || built.ports_clean)
+    }
+
     fn closest_workspace(&self, canon_cwd: &str) -> Option<&str> {
         if self.workspaces.by_path.is_empty() {
             return None;

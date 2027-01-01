@@ -41,11 +41,12 @@ Settings → Transcription and linked to its Hugging Face model card.
 
 ## TerminalX Legacy app artwork (MIT)
 
-The desktop source `resources/icon-source/legacy.icns`, the mark's drawing
-`resources/icon-source/logo.svg` and mobile sources
+The desktop source `resources/icon-source/legacy.icns`, and mobile sources
 `mobile/assets/icon.png` and `mobile/assets/adaptive-icon.png` are copied from
 TerminalX Legacy (`dudhatparesh/terminalx-app-v3`, commit
-`6e07f4ba0ab39dd61ae7cfc69cb53380ad38a47a`). Generated derivatives live in
+`6e07f4ba0ab39dd61ae7cfc69cb53380ad38a47a`). The in-app mark in
+`resources/icon-source/logo.svg` adapts the same revision’s drawing for Home,
+the menu bar and the phone. Generated release derivatives live in
 `src-tauri/icons`, `src-tauri/icons-dev`, `mobile/assets/*-dev.png`, and the mobile
 Xcode icon catalog. The development badge follows Legacy's `resources/icon-dev.png`.
 The complete upstream licence is also kept in `resources/icon-source/LICENSE`.

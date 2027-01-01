@@ -80,7 +80,7 @@ export function JiraConnectForm({ onConnected, autoFocus = false }: { onConnecte
       <TextField type="email" aria-label="Jira e-mail" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" spellCheck={false} />
       <TextField type="password" aria-label="Jira API token" value={token} onChange={(e) => setToken(e.target.value)} placeholder="API token" spellCheck={false} className="font-mono" />
       <div className="flex items-center justify-between gap-2">
-        <button type="button" className="rounded text-xs text-muted-foreground underline decoration-hairline-strong underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45" onClick={() => void openExternalWebUrl(JIRA_TOKENS_URL).catch(() => {})}>
+        <button type="button" className="rounded text-body text-muted-foreground underline decoration-hairline-strong underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45" onClick={() => void openExternalWebUrl(JIRA_TOKENS_URL).catch(() => {})}>
           Create a token in Atlassian
         </button>
         <Button size="sm" type="submit" disabled={saving || (tried && !!problem)}>
@@ -89,7 +89,7 @@ export function JiraConnectForm({ onConnected, autoFocus = false }: { onConnecte
         </Button>
       </div>
       {shown && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-body text-destructive">
           {shown}
         </p>
       )}
@@ -103,7 +103,7 @@ export function ConnectJira({ onConnected }: { onConnected: (status: JiraStatus)
     <div className="flex flex-col items-center gap-2 px-6 py-10 text-center" data-testid="connect-jira">
       <LogoJira className="size-7 text-foreground" aria-hidden />
       <p className="text-base font-medium text-foreground">Connect Jira</p>
-      <p className="max-w-[40ch] text-sm text-muted-foreground">See, edit and create your Jira Cloud issues, and start sessions from them.</p>
+      <p className="max-w-[40ch] text-body text-muted-foreground">See, edit and create your Jira Cloud issues, and start sessions from them.</p>
       <div className="mt-3 flex w-full justify-center"><JiraConnectForm onConnected={onConnected} autoFocus /></div>
     </div>
   );

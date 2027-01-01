@@ -49,7 +49,7 @@ export function ToolStep({ testId, state, helper = false, icon: Icon, tone, verb
       <div
         onClick={onToggle}
         aria-busy={state === "running" || undefined}
-        className={cn("-mx-2 flex min-w-0 items-center gap-1.5 rounded-control px-2 py-1 text-left text-sm", onToggle && "cursor-pointer hover:bg-surface-hover")}
+        className={cn("-mx-2 flex min-w-0 items-center gap-1.5 rounded-control px-2 py-1 text-left text-body", onToggle && "cursor-pointer hover:bg-surface-hover")}
       >
         {onToggle ? (
           <button
@@ -66,7 +66,7 @@ export function ToolStep({ testId, state, helper = false, icon: Icon, tone, verb
         {fact && <span className={cn("min-w-0 shrink-[2] truncate tabular-nums", state === "failed" ? "text-destructive/80" : "text-faint")}>· <span>{fact}</span></span>}
         {onToggle && <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />}
       </div>
-      {children && (!onToggle || open) && <div className="tx-thread tx-unfold mb-1.5 min-w-0 pt-0.5 pl-5 text-xs">{children}</div>}
+      {children && (!onToggle || open) && <div className="tx-thread tx-unfold mb-1.5 min-w-0 pt-0.5 pl-5 text-body">{children}</div>}
     </div>
   );
 }
@@ -74,7 +74,7 @@ export function ToolStep({ testId, state, helper = false, icon: Icon, tone, verb
 /** What a tool printed: bounded, and red when it failed. */
 export function ToolOutput({ failed = false, children }: { failed?: boolean; children: ReactNode }) {
   return (
-    <pre className={cn("tx-quiet max-h-72 overflow-auto scrollbar-thin rounded-lg px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere select-text", failed ? "text-destructive" : "text-muted-foreground")}>
+    <pre className={cn("tx-quiet max-h-72 overflow-auto scrollbar-thin rounded-lg px-3 py-2 font-mono text-code leading-relaxed whitespace-pre-wrap wrap-anywhere select-text", failed ? "text-destructive" : "text-muted-foreground")}>
       {children}
     </pre>
   );
@@ -83,7 +83,7 @@ export function ToolOutput({ failed = false, children }: { failed?: boolean; chi
 /** Shows the rest of a list in place. */
 export function ShowMore({ onClick, testId, children }: { onClick: () => void; testId?: string; children: ReactNode }) {
   return (
-    <button type="button" onClick={onClick} data-testid={testId} className="-ml-1 rounded px-1 py-0.5 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">
+    <button type="button" onClick={onClick} data-testid={testId} className="-ml-1 rounded px-1 py-0.5 text-body text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">
       {children}
     </button>
   );

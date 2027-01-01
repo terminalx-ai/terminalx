@@ -41,26 +41,26 @@ export function scopeName(choice: ChangesChoice, checkpoint: TurnCheckpoint | un
   }
 }
 
-const triggerClass = "flex h-7 min-w-0 max-w-full shrink items-center gap-1 rounded-md px-2 text-xs whitespace-nowrap outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/50 data-[state=open]:bg-selected";
+const triggerClass = "flex h-7 min-w-0 max-w-full shrink items-center gap-1 rounded-md px-2 text-dense whitespace-nowrap outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/50 data-[state=open]:bg-selected";
 const panelClass = "z-(--z-menu) max-h-[min(560px,var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain rounded-lg bg-popover p-1 text-popover-foreground shadow-surface hairline animate-fade-in scrollbar-thin";
 
 type Summary = { count: number; additions: number; deletions: number };
 const summary = (list: ChangedFile[]): Summary => ({ count: list.length, ...sumChanges(list) });
 
 function Heading({ children }: { children: React.ReactNode }) {
-  return <div className="px-2.5 pb-1 pt-2 text-xs text-faint">{children}</div>;
+  return <div className="px-2.5 pb-1 pt-2 text-support text-faint">{children}</div>;
 }
 
 /** One choice: icon, name, a second line, optional shortcut, a check on the chosen one. */
 function Option({ icon, name, detail, shortcut, chosen, onSelect, title, disabled }: { icon: React.ReactNode; name: React.ReactNode; detail?: React.ReactNode; shortcut?: string; chosen: boolean; onSelect: () => void; title?: string; disabled?: boolean }) {
   return <button type="button" aria-current={chosen || undefined} title={title} disabled={disabled} onClick={onSelect}
-    className={cn("flex w-full items-start gap-2.5 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground outline-none hover:bg-veil-strong focus-visible:bg-veil-strong focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50", chosen && "bg-selected")}>
+    className={cn("flex w-full items-start gap-2.5 rounded-md px-2.5 py-1.5 text-left text-dense text-foreground outline-none hover:bg-veil-strong focus-visible:bg-veil-strong focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50", chosen && "bg-selected")}>
     <span aria-hidden className="mt-[2px] shrink-0 text-muted-foreground [&_svg]:size-3.5">{icon}</span>
     <span className="min-w-0 flex-1">
       <span className="block truncate">{name}</span>
-      {detail && <span className="mt-0.5 block truncate text-xs leading-4 text-faint">{detail}</span>}
+      {detail && <span className="mt-0.5 block truncate text-support leading-4 text-faint">{detail}</span>}
     </span>
-    {shortcut && <span aria-hidden className="mt-[2px] shrink-0 font-sans text-xs text-faint">{shortcut}</span>}
+    {shortcut && <span aria-hidden className="mt-[2px] shrink-0 font-sans text-support text-faint">{shortcut}</span>}
     {chosen && <Check aria-hidden className="mt-[2px] size-3.5 shrink-0" />}
   </button>;
 }
@@ -136,7 +136,7 @@ export function ScopePicker({ source, choice, onChoose, checkpoints, showTurn, l
     </Popover.Trigger>
     <Popover.Portal>
       <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly} align="start" sideOffset={4} collisionPadding={12} sticky="always" className={cn(panelClass, "w-[min(380px,calc(100vw-16px))]")} aria-label="Scopes to review">
-        <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-1.5 px-2.5 py-2 text-xs">
+        <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-1.5 px-2.5 py-2 text-dense">
           <span className="text-faint">Current branch</span>
           <span className="truncate font-mono" title={currentBranch ?? undefined}>{currentBranch ?? "—"}</span>
           <span className="text-faint">Target branch</span>
@@ -164,9 +164,9 @@ export function ScopePicker({ source, choice, onChoose, checkpoints, showTurn, l
           chosen={choice.scope === "checkpoint" && choice.checkpoint === entry.id} onSelect={() => pick({ ...choice, scope: "checkpoint", checkpoint: entry.id })} />)}
         <Heading>{commits?.length === 8 ? "Latest 8 commits" : "Commits"}</Heading>
         {choice.scope === "commit" && choice.commit && !commits?.some((commit) => commit.sha.startsWith(choice.commit!)) && <CommitOption sha={choice.commit} subject="" chosen onSelect={() => setOpen(false)} />}
-        {commitsFailed ? <p className="px-2.5 py-1.5 text-xs text-faint">Could not load branch commits.</p>
-          : commits === null ? <p className="tx-late px-2.5 py-1.5 text-xs text-faint">Loading commits…</p>
-          : commits.length === 0 ? <p className="px-2.5 py-1.5 text-xs text-faint">No commits ahead of {against}.</p>
+        {commitsFailed ? <p className="px-2.5 py-1.5 text-support text-faint">Could not load branch commits.</p>
+          : commits === null ? <p className="tx-late px-2.5 py-1.5 text-support text-faint">Loading commits…</p>
+          : commits.length === 0 ? <p className="px-2.5 py-1.5 text-support text-faint">No commits ahead of {against}.</p>
           : commits.map((commit) => <CommitOption key={commit.sha} sha={commit.shortSha || short(commit.sha)} subject={commit.subject}
             chosen={choice.scope === "commit" && !!choice.commit && commit.sha.startsWith(choice.commit)} onSelect={() => pick({ ...choice, scope: "commit", commit: commit.sha })} />)}
         <Option icon={<History />} name="All commits…" detail="Browse the history and review any commit" chosen={choice.scope === "history"} onSelect={() => pick({ ...choice, scope: "history" })} />
@@ -177,9 +177,9 @@ export function ScopePicker({ source, choice, onChoose, checkpoints, showTurn, l
 
 function CommitOption({ sha, subject, chosen, onSelect }: { sha: string; subject: string; chosen: boolean; onSelect: () => void }) {
   return <button type="button" aria-current={chosen || undefined} title={subject || undefined} onClick={onSelect}
-    className={cn("flex h-8 w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 text-left text-xs outline-none hover:bg-veil-strong focus-visible:bg-veil-strong focus-visible:ring-2 focus-visible:ring-ring/40", chosen && "bg-selected")}>
+    className={cn("flex h-8 w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 text-left text-dense outline-none hover:bg-veil-strong focus-visible:bg-veil-strong focus-visible:ring-2 focus-visible:ring-ring/40", chosen && "bg-selected")}>
     <GitCommitHorizontal aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-    <span className="shrink-0 font-mono text-xs">{short(sha)}</span>
+    <span className="shrink-0 font-mono text-dense">{short(sha)}</span>
     <span className="min-w-0 flex-1 truncate text-muted-foreground">{subject}</span>
     {chosen && <Check aria-hidden className="size-3.5 shrink-0" />}
   </button>;
@@ -219,7 +219,7 @@ export function TargetPicker({ open, onOpenChange, label, value, branches, busy,
         onOpenAutoFocus={(event) => { event.preventDefault(); inputRef.current?.focus(); inputRef.current?.select(); }}>
         <form className="shrink-0 p-1" onSubmit={(event) => { event.preventDefault(); if (!busy) apply(query.trim() || null); }}>
           <input ref={inputRef} aria-label="Branch to compare against" placeholder="Branch or commit…" {...NO_AUTOCORRECT_INPUT_PROPS} value={query} onChange={(event) => setQuery(event.target.value)}
-            className="h-7 w-full rounded-md bg-well px-2 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
+            className="h-7 w-full rounded-md bg-well px-2 font-mono text-dense outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
         </form>
         <div className="mt-1 min-h-0 flex-1 overflow-y-auto overscroll-contain scrollbar-thin">
           <BranchOption name="Automatic" detail="The branch this one started from" chosen={value === null} onSelect={() => apply(null)} disabled={busy} />
@@ -233,10 +233,10 @@ export function TargetPicker({ open, onOpenChange, label, value, branches, busy,
 
 function BranchOption({ name, detail, chosen, onSelect, mono, disabled }: { name: string; detail?: string; chosen: boolean; onSelect: () => void; mono?: boolean; disabled?: boolean }) {
   return <button type="button" aria-current={chosen || undefined} disabled={disabled} onClick={onSelect}
-    className={cn("flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2.5 text-left text-xs outline-none hover:bg-veil-strong focus-visible:bg-veil-strong focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50", chosen && "bg-selected")}>
+    className={cn("flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2.5 text-left text-dense outline-none hover:bg-veil-strong focus-visible:bg-veil-strong focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50", chosen && "bg-selected")}>
     <GitBranch aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-    <span className={cn("min-w-0 truncate", mono && "font-mono text-xs")}>{name}</span>
-    {detail && <span className="ml-auto shrink-0 pl-2 text-xs text-faint">{detail}</span>}
+    <span className={cn("min-w-0 truncate", mono && "font-mono text-dense")}>{name}</span>
+    {detail && <span className="ml-auto shrink-0 pl-2 text-support text-faint">{detail}</span>}
     {chosen && <Check aria-hidden className="size-3.5 shrink-0" />}
   </button>;
 }

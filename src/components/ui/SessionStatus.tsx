@@ -36,7 +36,7 @@ export function StatusMarkIcon({ status, className, decorative = false }: { stat
  */
 export function StatusBadge({ status, className, detail = false }: { status: StatusDescription; className?: string; detail?: boolean }) {
   const Icon = icons[status.icon] ?? Circle;
-  return <span title={statusTooltip(status)} data-session-status={status.id} data-status-label={status.label} data-testid={`status-${status.label.toLowerCase().replaceAll(" ", "-")}`} className={cn("inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground", className)}>
+  return <span title={statusTooltip(status)} data-session-status={status.id} data-status-label={status.label} data-testid={`status-${status.label.toLowerCase().replaceAll(" ", "-")}`} className={cn("inline-flex min-w-0 items-center gap-1.5 text-support text-muted-foreground", className)}>
     {status.icon === "working"
       ? <WorkingIndicator decorative className={STATUS_COLORS[status.color]} />
       : <Icon aria-hidden className={cn("size-3.5 shrink-0", STATUS_COLORS[status.color])} />}

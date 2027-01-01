@@ -142,7 +142,7 @@ export function AgentAccountRow({ harness, agentName, account, localReadiness, l
   return <li aria-label={account.label} className="tx-row relative min-w-0 rounded-lg px-3 py-2.5">
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
       {editing ? <form className="flex min-w-0 flex-1 items-center gap-1.5" onSubmit={(event) => { event.preventDefault(); void saveLabel(); }}>
-        <TextField ref={input} aria-label={`Label for ${account.label}`} value={draft} maxLength={60} disabled={busy === "label"} className="h-8 max-w-xs flex-1 rounded-[10px]"
+        <TextField ref={input} aria-label={`Label for ${account.label}`} value={draft} maxLength={60} disabled={busy === "label"} className="h-8 max-w-xs flex-1 rounded-lg"
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void saveLabel(); } if (e.key === "Escape") { setEditing(false); setDraft(account.label); } }} />
         <Button type="submit" size="sm" variant="secondary" disabled={busy === "label"}>{busy === "label" ? <ProcessingMark size="icon" tone="current" decorative /> : null} Save</Button>
@@ -150,10 +150,10 @@ export function AgentAccountRow({ harness, agentName, account, localReadiness, l
       </form> : <>
         <div className="min-w-0 flex-1 basis-48">
           <div className="flex min-w-0 items-baseline gap-2">
-            <span className="truncate text-sm font-medium">{account.label}</span>
-            {account.isDefault && <span className="shrink-0 text-xs text-muted-foreground">Default</span>}
+            <span className="truncate text-body font-medium">{account.label}</span>
+            {account.isDefault && <span className="shrink-0 text-support text-muted-foreground">Default</span>}
           </div>
-          <div className="truncate text-xs text-muted-foreground">{[account.kind === "apiKey" ? "API key" : "Subscription", detail].filter(Boolean).join(" · ")}</div>
+          <div className="truncate text-support text-muted-foreground">{[account.kind === "apiKey" ? "API key" : "Subscription", detail].filter(Boolean).join(" · ")}</div>
         </div>
         {state && <StateWord tone={attention ? "attention" : signedIn ? "done" : "neutral"} className="shrink-0">{state}</StateWord>}
         <div className="flex shrink-0 items-center gap-0.5">
@@ -169,7 +169,7 @@ export function AgentAccountRow({ harness, agentName, account, localReadiness, l
       </>}
     </div>
     {signIn.busy && <div><SignInProgress started={signIn.started} agentName={agentName} onCancel={signIn.cancel} /></div>}
-    {confirming && <div role="group" aria-label={`Remove ${account.label}?`} className="tx-unfold mt-2 border-s-2 border-hairline-strong ps-3 text-xs">
+    {confirming && <div role="group" aria-label={`Remove ${account.label}?`} className="tx-unfold mt-2 border-s-2 border-hairline-strong ps-3 text-body">
       <p>Remove {account.label}? {subscription ? `${agentName} signs it out first, then its folder is deleted.` : `Its key is deleted from ${secretStoreShort}.`}</p>
       {confirming.length > 0
         ? <>
@@ -184,6 +184,6 @@ export function AgentAccountRow({ harness, agentName, account, localReadiness, l
         <Button size="sm" variant="ghost" className="whitespace-nowrap" disabled={busy === "remove"} onClick={() => setConfirming(null)}>Keep it</Button>
       </div>
     </div>}
-    {message && <p role={message.tone === "problem" ? "alert" : "status"} className={cn("mt-1.5 text-xs", message.tone === "problem" ? "text-destructive" : "text-add")}>{message.text}</p>}
+    {message && <p role={message.tone === "problem" ? "alert" : "status"} className={cn("mt-1.5 text-body", message.tone === "problem" ? "text-destructive" : "text-add")}>{message.text}</p>}
   </li>;
 }

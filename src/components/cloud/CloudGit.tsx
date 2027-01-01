@@ -216,7 +216,7 @@ export function CloudGitView({
               ]}
             />
           ) : (
-            <span className="font-mono text-xs">{selected ?? ""}</span>
+            <span className="font-mono text-code">{selected ?? ""}</span>
           )}
           {remote && <BranchControl remote={remote} branch={branch} manage={manage && connected} tick={tick} onChanged={refresh} />}
           <div className="ml-auto flex items-center gap-1.5">
@@ -240,10 +240,10 @@ export function CloudGitView({
             )}
           </div>
         </div>
-        {!connected && <p className="px-3 py-1 text-xs text-muted-foreground">Git appears once {machine ? machine.name : "the VM"} is connected.</p>}
+        {!connected && <p className="px-3 py-1 text-support text-muted-foreground">Git appears once {machine ? machine.name : "the VM"} is connected.</p>}
         {(!connected || !repositories) && hydratedCachedDiff && (
           <div
-            className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-xs text-muted-foreground"
+            className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-support text-muted-foreground"
             data-testid="cloud-git-cached-diff"
           >
             <span className="text-faint">Cached</span>
@@ -266,10 +266,10 @@ export function CloudGitView({
             )}
           </div>
         )}
-        {error && <p role="alert" className="px-3 py-1 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={refresh}>Retry</Button></p>}
-        {connected && repositories?.length === 0 && <p className="px-3 py-3 text-xs text-muted-foreground">{machine ? machine.name : "This VM"} has no Git repository.</p>}
+        {error && <p role="alert" className="px-3 py-1 text-body text-destructive">{error} <Button size="xs" variant="outline" onClick={refresh}>Retry</Button></p>}
+        {connected && repositories?.length === 0 && <p className="px-3 py-3 text-support text-muted-foreground">{machine ? machine.name : "This VM"} has no Git repository.</p>}
         {connected && repositories && repositories.length > 1 && !selected && (
-          <p className="px-3 py-3 text-xs text-muted-foreground" data-testid="cloud-git-choose">
+          <p className="px-3 py-3 text-support text-muted-foreground" data-testid="cloud-git-choose">
             {machine ? machine.name : "This VM"} has {repositories.length} repositories. Choose one to review, commit or publish; nothing is done in all of them at once.
           </p>
         )}
@@ -371,7 +371,7 @@ function BranchControl({ remote, branch, manage, tick, onChanged }: { remote: Re
   const branchLabel = branch === undefined ? "…" : branch ?? "detached";
 
   return (
-    <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+    <span className="flex min-w-0 items-center gap-1 text-support text-muted-foreground">
       {manage && !creating && branch !== undefined && branchOptions.length > 0 ? (
         <OnyxSelect
           aria-label="Branch"
@@ -410,7 +410,7 @@ function BranchControl({ remote, branch, manage, tick, onChanged }: { remote: Re
             value={name}
             onChange={(event) => setName(event.target.value)}
             placeholder="feature/name"
-            className="h-6 w-36 rounded-md border border-hairline bg-transparent px-1 font-mono text-xs outline-none focus:border-ring"
+            className="h-6 w-36 rounded-md border border-hairline bg-transparent px-1 font-mono text-code outline-none focus:border-ring"
           />
           <Button size="xs" type="submit" disabled={!name.trim() || busy}>
             {busy ? <ProcessingMark size="icon" tone="current" decorative /> : "Create"}
@@ -467,7 +467,7 @@ export function UnpublishedWork({ client, active, generation, tick }: { client: 
 
   const atRisk = facts?.repositories.filter(hasUnpublishedWork) ?? [];
   return (
-    <section className="flex flex-col gap-2 px-3 py-3 text-xs" data-testid="cloud-unpublished-work" aria-label="Before archiving or deleting">
+    <section className="flex flex-col gap-2 px-3 py-3 text-body" data-testid="cloud-unpublished-work" aria-label="Before archiving or deleting">
       <div className="flex items-center gap-1">
         <ShieldAlert className="size-3.5 text-muted-foreground" />
         <h3 className="font-medium">Before archiving or deleting</h3>

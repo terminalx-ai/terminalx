@@ -49,7 +49,7 @@ export function LinkSessionDialog() {
           <DialogDescription>Something outside TerminalX asks for this. Read it before you start.</DialogDescription>
         </DialogHeader>
         <div aria-label="The session the link asks for" role="group">
-          <Facts className="text-xs" facts={[
+          <Facts className="text-body" facts={[
             { label: "Project", value: <span className="block truncate" title={project.path}>{project.name}</span> },
             { label: "Branch", value: <span className={isGit && branch ? "block truncate font-mono" : "text-muted-foreground"}>{branchText}</span> },
             !!link.linear && { label: "Issue", value: <span className="block truncate" data-link-issue="">
@@ -58,12 +58,12 @@ export function LinkSessionDialog() {
           ]} />
           {link.prompt && (
             <div className="mt-4">
-              <p className="text-xs text-muted-foreground">Prompt{lines > 1 && <span data-link-prompt-lines=""> · {lines} lines</span>}</p>
-              <div className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap text-sm text-foreground [overflow-wrap:anywhere] scrollbar-thin" data-link-prompt="">{link.prompt}</div>
+              <p className="text-support text-muted-foreground">Prompt{lines > 1 && <span data-link-prompt-lines=""> · {lines} lines</span>}</p>
+              <div className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap text-body text-foreground [overflow-wrap:anywhere] scrollbar-thin" data-link-prompt="">{link.prompt}</div>
             </div>
           )}
-          {isGit && <p className="mt-4 text-xs text-muted-foreground">Merge when green stays off for a session started from a link.</p>}
-          {(blocked || error) && <p role="alert" className="mt-2 text-xs text-destructive [overflow-wrap:anywhere]">{error ?? blocked}</p>}
+          {isGit && <p className="mt-4 text-support text-muted-foreground">Merge when green stays off for a session started from a link.</p>}
+          {(blocked || error) && <p role="alert" className="mt-2 text-body text-destructive [overflow-wrap:anywhere]">{error ?? blocked}</p>}
         </div>
         <DialogFooter>
           <Button ref={cancel} variant="ghost" disabled={busy} onClick={cancelLinkSession}>Cancel</Button>

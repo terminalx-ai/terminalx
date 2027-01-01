@@ -322,7 +322,7 @@ function UndoActionButton({
             data-testid="prompt-undo-tooltip"
             data-placement={pos?.placement ?? "top"}
             style={pos ? { top: pos.top, left: pos.left } : { top: -9999, left: -9999 }}
-            className="pointer-events-none fixed z-(--z-tooltip) whitespace-nowrap rounded-[8px] border border-border-control bg-popover px-2.5 py-1 text-xs font-medium text-popover-foreground shadow-elevated animate-fade-in"
+            className="pointer-events-none fixed z-(--z-tooltip) whitespace-nowrap rounded-md border border-border-control bg-popover px-2.5 py-1 text-body font-medium text-popover-foreground shadow-elevated animate-fade-in"
           >
             {label}
           </span>,

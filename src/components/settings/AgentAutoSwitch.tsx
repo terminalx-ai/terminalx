@@ -104,25 +104,25 @@ export function AgentAutoSwitch({ harness, agentName, view, onView }: {
       description={`When the account a ${agentName} tab runs on reaches the threshold, continue on another account that has room. Tabs switch between turns; a tab that hits its limit mid-turn continues on its own.`}
       control={<Switch aria-label="Switch accounts automatically" checked={setting.enabled} disabled={busy} onCheckedChange={(enabled) => void save({ enabled })} />} />
     {setting.enabled && <>
-      <p role="note" className="pb-2 text-xs leading-relaxed text-muted-foreground" data-testid="auto-switch-terms">{TERMS_NOTE}</p>
+      <p role="note" className="pb-2 text-support leading-relaxed text-muted-foreground" data-testid="auto-switch-terms">{TERMS_NOTE}</p>
       <SettingRow label="Threshold" description={setting.threshold >= 100 ? "Switches only once an account actually reaches its limit." : "The used share of any window (5-hour, weekly or a model's) at which an account counts as full."}
         control={<div className="flex items-center gap-2">
           <input type="range" aria-label="Threshold" min={AUTO_SWITCH_MIN_THRESHOLD} max={AUTO_SWITCH_MAX_THRESHOLD} step={1} value={threshold} disabled={busy}
             onChange={(e) => setThreshold(Number(e.target.value))} onPointerUp={commitThreshold} onKeyUp={commitThreshold} onBlur={commitThreshold}
             className="w-28 accent-(--color-accent)" />
-          <span className="w-10 text-right text-xs tabular-nums">{threshold}%</span>
+          <span className="w-10 text-right text-support tabular-nums">{threshold}%</span>
         </div>} />
-      <div className="border-b border-hairline-strong py-3.5">
-        <div className="text-sm font-medium" id={`${harness}-auto-switch-accounts`}>Accounts to use</div>
-        <p className="text-xs text-muted-foreground">Checked accounts may be switched onto, first to last in this order. Others never are.</p>
+      <div className="border-b border-hairline-strong py-2">
+        <div className="text-body font-medium" id={`${harness}-auto-switch-accounts`}>Accounts to use</div>
+        <p className="text-support text-muted-foreground">Checked accounts may be switched onto, first to last in this order. Others never are.</p>
         <ul aria-labelledby={`${harness}-auto-switch-accounts`} className="mt-1.5">
           {auto.accounts.map((account, index) => (
-            <li key={account.id} className="flex min-h-9 items-center gap-2.5 text-sm">
-              <Checkbox label={`Use ${account.label}`} checked={account.use} disabled={busy} className="min-w-0 flex-1 gap-2.5 text-sm text-foreground"
+            <li key={account.id} className="flex min-h-9 items-center gap-2.5 text-body">
+              <Checkbox label={`Use ${account.label}`} checked={account.use} disabled={busy} className="min-w-0 flex-1 gap-2.5 text-body text-foreground"
                 onChange={(use) => void save({}, auto.accounts.map((other) => other.id === account.id ? { ...other, use } : other))}>
                 <span className="min-w-0 truncate" title={account.label}>{account.label}</span>
               </Checkbox>
-              {account.kind === "apiKey" && <span className="shrink-0 text-xs text-faint">{API_KEY_NOTE}</span>}
+              {account.kind === "apiKey" && <span className="shrink-0 text-support text-faint">{API_KEY_NOTE}</span>}
               {!account.signedIn && <StateWord tone="attention" className="shrink-0">Sign in again</StateWord>}
               <Button size="icon-xs" variant="ghost" aria-label={`Move ${account.label} up`} disabled={busy || index === 0}
                 onClick={() => void save({}, moved(auto.accounts, index, -1))}><ChevronUp /></Button>
@@ -140,7 +140,7 @@ export function AgentAutoSwitch({ harness, agentName, view, onView }: {
         control={<Switch aria-label="Notify when no account has room" checked={setting.notifyNoneLeft} disabled={busy} onCheckedChange={(notifyNoneLeft) => void save({ notifyNoneLeft })} />} />
       <SwitchLog harness={harness} />
     </>}
-    {error && <p role="alert" className="pb-2 text-xs text-destructive">{error}</p>}
+    {error && <p role="alert" className="pb-2 text-body text-destructive">{error}</p>}
   </section>;
 }
 
@@ -160,12 +160,12 @@ export function SwitchLog({ harness }: { harness: AgentAccountAgent }) {
     return () => { live = false; };
   }, [harness]);
   const shown = entries ? (all ? entries : entries.slice(0, SHOWN)) : [];
-  return <div className="py-3.5">
-    <div className="text-sm font-medium" id={`${harness}-switch-log`}>Switch log</div>
-    <p className="text-xs text-muted-foreground">The last 30 days, on {thisComputer}.</p>
-    {error && <p role="alert" className="mt-1 text-xs text-destructive">{error}</p>}
-    {entries && !entries.length && <p className="mt-1 text-xs text-faint">No switches yet.</p>}
-    {shown.length > 0 && <ol aria-labelledby={`${harness}-switch-log`} className="mt-2 flex flex-col gap-1.5 text-xs">
+  return <div className="py-2">
+    <div className="text-body font-medium" id={`${harness}-switch-log`}>Switch log</div>
+    <p className="text-support text-muted-foreground">The last 30 days, on {thisComputer}.</p>
+    {error && <p role="alert" className="mt-1 text-body text-destructive">{error}</p>}
+    {entries && !entries.length && <p className="mt-1 text-support text-faint">No switches yet.</p>}
+    {shown.length > 0 && <ol aria-labelledby={`${harness}-switch-log`} className="mt-2 flex flex-col gap-1.5 text-body">
       {shown.map((entry) => (
         <li key={`${entry.at}:${entry.tabId}:${entry.outcome}`} className="min-w-0">
           <div className="flex gap-2">

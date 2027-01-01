@@ -153,6 +153,7 @@ mod transcription;
 mod events;
 mod file_changes;
 mod files;
+mod text_encoding;
 mod workspace_file;
 mod foreground;
 mod found_projects;
@@ -1376,6 +1377,7 @@ pub fn run() {
             commands::reopen_tab,
             commands::rename_tab,
             commands::tab_state,
+            commands::take_session_list_notice,
             commands::sidebar_order,
             commands::set_sidebar_order,
             commands::cloud_pins,
@@ -1774,6 +1776,7 @@ pub fn run() {
             commands::github_head_branch_setting,
             commands::github_enable_head_branch_deletion,
             quit::set_quit_warning,
+            quit::quit_warning,
             quit::reply_to_quit_prompt,
             commands::issues_list,
             commands::issue_pipelines_list,
@@ -2071,8 +2074,8 @@ pub fn run() {
             }
         })
         .on_page_load(|webview, payload| {
-            if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
-                quit::main_view_lost();
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                quit::view_lost(webview.label());
             }
         })
         .on_window_event(|window, event| {
@@ -2096,8 +2099,12 @@ pub fn run() {
                 if window.label() == "main" && quit::held(window.app_handle()) {
                     api.prevent_close();
                 }
+                if chat_windows::is_chat_window(window.label()) && quit::close_held(window) {
+                    api.prevent_close();
+                }
             }
             if let tauri::WindowEvent::Destroyed = event {
+                quit::view_lost(window.label());
                 if chat_windows::is_chat_window(window.label()) {
                     let _ = window.app_handle().emit_to("main", "chat_window_closed", window.label());
                 }
@@ -2108,7 +2115,6 @@ pub fn run() {
                 if let Some(state) = window.try_state::<AppState>() {
                     if let Some(runtime) = state.runtime() { runtime.detach_window(window.label()); }
                     if window.label() == "main" {
-                        quit::main_view_lost();
                         // The app goes with it: nothing may attach again.
                         state.runtime_supervisor.halt();
                         let_go_of_unresponsive_runtime(&state);

@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { lazy, Suspense, useCallback, useMemo, useState } from "react";
 import { Alert, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
@@ -933,13 +934,13 @@ function StatusSessionGroup({
 
 const styles = StyleSheet.create({
   headerActions: { flexDirection: "row", alignItems: "center", gap: 8 },
-  fleetSummary: { fontSize: 15, lineHeight: 20, marginLeft: 4, marginTop: -6, fontVariant: ["tabular-nums"] },
+  fleetSummary: { ...typography.support, marginLeft: 4, marginTop: -6, fontVariant: ["tabular-nums"] },
   row: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, minHeight: 52 },
-  rowText: { flex: 1, fontSize: 15 },
+  rowText: { flex: 1, ...typography.body },
   agent: { padding: 14, gap: 8 },
   agentHead: { flexDirection: "row", alignItems: "center", gap: 8 },
   agentQuestion: { fontSize: 16, fontWeight: "600", lineHeight: 22 },
-  agentSession: { fontSize: 13 },
+  agentSession: { ...typography.body },
   botCardStack: { gap: 10 },
   teamOuter: { flexDirection: "row", alignItems: "center", paddingLeft: 6, paddingRight: 10 },
   teamOuterCompact: { paddingLeft: 4, paddingRight: 6 },
@@ -981,20 +982,20 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   teamText: { flex: 1, minWidth: 0, gap: 3 },
-  teamName: { fontSize: 15, fontWeight: "600" },
-  teamRole: { fontSize: 13, fontWeight: "400" },
+  teamName: { ...typography.body, fontWeight: "600" },
+  teamRole: { ...typography.body, fontWeight: "400" },
   statusLineRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  teamStatus: { flex: 1, fontSize: 13 },
-  time: { fontSize: 12, fontVariant: ["tabular-nums"] },
+  teamStatus: { flex: 1, ...typography.body },
+  time: { ...typography.support, fontVariant: ["tabular-nums"] },
   sessionsWrap: { borderTopWidth: StyleSheet.hairlineWidth },
   quietLine: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 44, paddingLeft: 58, paddingRight: 14, borderTopWidth: StyleSheet.hairlineWidth },
-  quietText: { flex: 1, fontSize: 13 },
+  quietText: { flex: 1, ...typography.body },
   statusGroupStack: { gap: 14 },
   statusGroup: { gap: 8 },
   statusGroupHead: { flexDirection: "row", alignItems: "center", gap: 7, marginLeft: 4 },
-  statusGroupTitle: { fontSize: 15, fontWeight: "600" },
+  statusGroupTitle: { ...typography.body, fontWeight: "600" },
   emptyWrap: { gap: 12 },
-  error: { fontSize: 13, textAlign: "center" },
+  error: { ...typography.body, textAlign: "center" },
 });
 
 // Laid out again when the text size changes while the app is open (PRO-601).

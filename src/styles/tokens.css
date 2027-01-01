@@ -41,7 +41,7 @@
   --panel-w: 400px;
 
   --font-sans: "Schibsted Grotesk", "Geist Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", "Geist Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
+  --font-mono: "Geist Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
 
   /* Aliases: palettes set the --surface-* and --ink-* rungs, everything reads these. */
   --background: var(--surface-page);

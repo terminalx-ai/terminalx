@@ -120,7 +120,7 @@ export function CloudStartFailure({ item, failure, resuming, canInspect, onInspe
       <div
         role="status"
         data-testid="cloud-resume-progress"
-        className="flex shrink-0 items-center gap-2.5 px-4 py-3 text-xs text-muted-foreground"
+        className="flex shrink-0 items-center gap-2.5 px-4 py-3 text-support text-muted-foreground"
       >
         <ProcessingMark size={14} tone="info" decorative />
         <div className="min-w-0">
@@ -141,11 +141,11 @@ export function CloudStartFailure({ item, failure, resuming, canInspect, onInspe
     && mayStartCloudSessions(status, workspace.orgId) === true;
   const inspect = canInspect(item);
   return (
-    <section aria-label={failure.title} data-testid="cloud-start-failure" className="max-h-full min-h-0 min-w-0 overflow-y-auto border-b border-hairline bg-well px-4 py-3 text-xs">
+    <section aria-label={failure.title} data-testid="cloud-start-failure" className="max-h-full min-h-0 min-w-0 overflow-y-auto border-b border-hairline bg-well px-4 py-3 text-body">
       <div role="status" className="flex min-w-0 items-start gap-2.5">
         <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />
         <div className="min-w-0 space-y-1 wrap-break-word">
-          <h2 className="text-sm font-medium text-foreground">{failure.title}</h2>
+          <h2 className="text-body font-medium text-foreground">{failure.title}</h2>
           <p>{failure.message}</p>
           {failure.githubAccess ? (
             <p className="text-muted-foreground">An organization owner or admin can grant this repository access in Settings → Organizations → GitHub.</p>

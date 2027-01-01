@@ -14,11 +14,11 @@ export type SelectTriggerVariant = "field" | "pill" | "compact";
 
 const TRIGGER_VARIANTS: Record<SelectTriggerVariant, string> = {
   field:
-    "h-9 w-full min-w-0 rounded-[11px] border border-hairline-strong bg-transparent px-3 text-sm text-foreground hover:border-hairline-strong hover:bg-surface-hover/50",
+    "h-9 w-full min-w-0 rounded-lg border border-hairline-strong bg-transparent px-3 text-body text-foreground hover:border-hairline-strong hover:bg-surface-hover/50",
   pill:
-    "h-8 min-w-0 max-w-full rounded-[10px] border border-transparent bg-(--control) px-3 text-xs font-medium text-foreground hover:border-hairline-strong hover:bg-surface-hover",
+    "h-8 min-w-0 max-w-full rounded-lg border border-transparent bg-(--control) px-3 text-body font-medium text-foreground hover:border-hairline-strong hover:bg-surface-hover",
   compact:
-    "h-8 min-w-0 max-w-full rounded-[10px] border border-transparent bg-(--control) px-3 text-xs font-medium text-foreground hover:border-hairline-strong hover:bg-surface-hover",
+    "h-8 min-w-0 max-w-full rounded-lg border border-transparent bg-(--control) px-3 text-body font-medium text-foreground hover:border-hairline-strong hover:bg-surface-hover",
 };
 
 export const SelectTrigger = React.forwardRef<
@@ -115,7 +115,7 @@ export const SelectLabel = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <SelectPrimitive.Label
     ref={ref}
-    className={cn("px-2.5 py-1 text-2xs font-medium text-faint", className)}
+    className={cn("px-2.5 py-1 text-support font-medium text-faint", className)}
     {...props}
   />
 ));
@@ -131,7 +131,7 @@ export const SelectItem = React.forwardRef<
   <SelectPrimitive.Item
     ref={ref}
     className={cn(
-      "relative flex w-full cursor-default select-none items-center gap-2 rounded-lg py-1.5 pl-2.5 pr-8 text-xs text-foreground outline-none transition-colors",
+      "relative flex w-full cursor-default select-none items-center gap-2 rounded-lg py-1.5 pl-2.5 pr-8 text-body text-foreground outline-none transition-colors",
       "data-[highlighted]:bg-veil-strong data-[disabled]:pointer-events-none data-[disabled]:opacity-45",
       className,
     )}
@@ -139,7 +139,7 @@ export const SelectItem = React.forwardRef<
   >
     {leadingIcon ? <span className="inline-flex shrink-0 items-center text-muted-foreground [&_svg]:size-3.5">{leadingIcon}</span> : null}
     <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
-    {note ? <span className="ml-auto pl-2 text-2xs text-faint">{note}</span> : null}
+    {note ? <span className="ml-auto pl-2 text-support text-faint">{note}</span> : null}
     <span className="pointer-events-none absolute right-2 flex size-4 items-center justify-center">
       <SelectPrimitive.ItemIndicator>
         <Check className="size-3.5 text-foreground" />
@@ -330,7 +330,7 @@ export function OnyxSelect({
           }
         }}
         className={cn(
-          "relative flex w-full cursor-default select-none items-center gap-2 rounded-lg py-1.5 pl-2.5 pr-8 text-left text-xs text-foreground outline-none transition-colors",
+          "relative flex w-full cursor-default select-none items-center gap-2 rounded-lg py-1.5 pl-2.5 pr-8 text-left text-body text-foreground outline-none transition-colors",
           "hover:bg-veil-strong focus-visible:bg-veil-strong",
           option.disabled && "pointer-events-none opacity-45",
           isSelected && "font-medium",
@@ -338,7 +338,7 @@ export function OnyxSelect({
       >
         {option.icon ? <span className="inline-flex shrink-0 items-center text-muted-foreground [&_svg]:size-3.5">{option.icon}</span> : null}
         <span className="min-w-0 truncate">{option.label}</span>
-        {option.note ? <span className="ml-auto pl-2 text-2xs text-faint">{option.note}</span> : null}
+        {option.note ? <span className="ml-auto pl-2 text-support text-faint">{option.note}</span> : null}
         {isSelected && (
           <span className="pointer-events-none absolute right-2 flex size-4 items-center justify-center">
             <Check className="size-3.5 text-foreground" />
@@ -406,7 +406,7 @@ export function OnyxSelect({
               groups.map((group, groupIndex) => (
                 <React.Fragment key={group.label ?? `group-${groupIndex}`}>
                   {groupIndex > 0 && <div className="-mx-1 my-1 h-px bg-hairline" role="separator" />}
-                  {group.label ? <div className="px-2.5 py-1 text-2xs font-medium text-faint">{group.label}</div> : null}
+                  {group.label ? <div className="px-2.5 py-1 text-support font-medium text-faint">{group.label}</div> : null}
                   {group.options.map(renderOption)}
                 </React.Fragment>
               ))
@@ -586,7 +586,7 @@ export function OnyxTimePicker({
             className,
           )}
         >
-          <span className="truncate">{formatTime12h(value)}</span>
+          <span className="truncate tabular-nums">{formatTime12h(value)}</span>
           <ChevronDown aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-180")} />
         </button>
       </PopoverPrimitive.Trigger>
@@ -625,7 +625,7 @@ export function OnyxTimePicker({
                     }
                   }}
                   className={cn(
-                    "relative flex w-full cursor-default select-none items-center rounded-lg py-1.5 pl-2.5 pr-8 text-left text-xs tabular-nums text-foreground outline-none transition-colors",
+                    "relative flex w-full cursor-default select-none items-center rounded-lg py-1.5 pl-2.5 pr-8 text-left text-support tabular-nums text-foreground outline-none transition-colors",
                     "hover:bg-veil-strong focus-visible:bg-veil-strong",
                     selected && "font-medium",
                   )}
@@ -657,12 +657,12 @@ export function OnyxTimePicker({
                   }
                 }}
                 placeholder="09:00"
-                className="h-7 min-w-0 flex-1 rounded-lg border border-hairline bg-well px-2 font-mono text-xs text-foreground outline-none focus:border-ring/50 aria-[invalid=true]:border-destructive/60"
+                className="h-7 min-w-0 flex-1 rounded-lg border border-hairline bg-well px-2 font-mono text-code text-foreground outline-none focus:border-ring/50 aria-[invalid=true]:border-destructive/60"
               />
               <button
                 type="button"
                 onClick={commitCustom}
-                className="tx-control h-7 shrink-0 rounded-lg px-2 text-2xs font-medium text-foreground transition-colors"
+                className="tx-control h-7 shrink-0 rounded-lg px-2 text-support font-medium text-foreground transition-colors"
               >
                 Set
               </button>
@@ -804,7 +804,7 @@ export function OnyxTimezonePicker({
               }
             }}
             className={cn(
-              "inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-50",
+              "inline-flex items-center gap-1 rounded-lg px-2 py-1 text-body font-medium text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-50",
               className,
             )}
           >
@@ -861,12 +861,12 @@ export function OnyxTimezonePicker({
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={handleSearchKeyDown}
               placeholder="Search timezone (e.g. UTC, Tokyo)…"
-              className="h-8 w-full rounded-lg border border-hairline bg-well pl-8 pr-2.5 text-xs text-foreground placeholder:text-placeholder outline-none focus:border-ring/50"
+              className="h-8 w-full rounded-lg border border-hairline bg-well pl-8 pr-2.5 text-body text-foreground placeholder:text-placeholder outline-none focus:border-ring/50"
             />
           </div>
           <div ref={listRef} id={listboxId} role="listbox" aria-label={ariaLabel} className="max-h-56 overflow-y-auto scrollbar-thin">
             {filtered.length === 0 ? (
-              <div className="px-2.5 py-2 text-2xs text-faint">No matching timezones</div>
+              <div className="px-2.5 py-2 text-support text-faint">No matching timezones</div>
             ) : (
               filtered.map((zone, index) => {
                 const selected = zone === value;
@@ -885,7 +885,7 @@ export function OnyxTimezonePicker({
                       setOpen(false);
                     }}
                     className={cn(
-                      "relative flex w-full cursor-default select-none items-center justify-between gap-2 rounded-lg py-1.5 pl-2.5 pr-8 text-left text-xs text-foreground outline-none transition-colors",
+                      "relative flex w-full cursor-default select-none items-center justify-between gap-2 rounded-lg py-1.5 pl-2.5 pr-8 text-left text-body text-foreground outline-none transition-colors",
                       "hover:bg-veil-strong focus-visible:bg-veil-strong",
                       active && "bg-veil-strong",
                       selected && "font-medium",

@@ -1,17 +1,19 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { ChevronRight, RotateCw } from "@/icons";
 import { deskReady } from "@terminalx/portable/desk";
 import type { OverviewSession } from "@/components/dashboard/sessionFacts";
 import { Button } from "@/components/ui/button";
 import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
-import { useAccount } from "@/lib/account";
+import { refreshAccount, useAccount } from "@/lib/account";
 import { refreshNeedsYou } from "@/lib/botItems";
 import { refreshCloudCatalog } from "@/lib/cloudCatalog";
 import { isCloudDashboardSession } from "@/lib/cloudDashboard";
 import { cn } from "@/lib/cn";
-import { openPrOf, useDesk, type ReadyThing } from "@/lib/desk";
+import { openPrOf, type ReadyThing } from "@/lib/desk";
+import { retryDesk, useDesk } from "@/lib/deskState";
 import { readPipelinesAgain } from "@/lib/issuePipeline";
-import { reconnectMachine, useMachineConnections } from "@/lib/machineConnections";
+import { reconnectMachine, refreshPairedMachines, useMachineConnections } from "@/lib/machineConnections";
+import { lazyView } from "@/lib/lazyView";
 import { isMachineDashboardSession } from "@/lib/machineDashboard";
 import { readRunsAgain } from "@/lib/orchestration";
 import { ThisComputer } from "@/lib/platform";
@@ -19,11 +21,8 @@ import { sessionProjectName } from "@/lib/quickChats";
 import { openAgents, useSessionStore } from "@/lib/sessions";
 import { useSessionSummaries } from "@/lib/summaries";
 import type { SessionEntry } from "@/types/session";
-import { DeskRow, type DeskContext } from "./DeskRow";
+import type { DeskContext } from "./DeskRow";
 import { useDeskRows } from "./useDeskRows";
-
-/** Merging and proving come with it, which the window needs to know nothing of before it is drawn. */
-const ReadyRow = lazy(() => import("./ReadyRow").then((module) => ({ default: module.ReadyRow })));
 
 /** The pull request that finished work is about, as far as this window knows. */
 const prOf = ({ session, view }: ReadyThing): number | null => (session && openPrOf(session)) ?? view?.ticket.pr?.number ?? null;
@@ -34,6 +33,14 @@ export interface DeskBox {
   /** Told whether something waits or is ready, so that the box can leave it the room. */
   onBusy: (busy: boolean) => void;
 }
+
+/**
+ * The rows, and with them reading and answering requests, git and the merge, are no part of what the window starts
+ * with: Home is drawn first. They are asked for as soon as it is, and are here before the queue is known.
+ */
+const DeskRow = lazyView(() => import("./DeskRow").then((module) => ({ default: module.DeskRow })));
+const ReadyRow = lazyView(() => import("./ReadyRow").then((module) => ({ default: module.ReadyRow })));
+export const preloadDeskRows = () => Promise.all([DeskRow.preload(), ReadyRow.preload()]);
 
 /** The first are on the page whole, with their answers. */
 const OPEN_ROWS = 3;
@@ -68,12 +75,16 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
   const queue = useDeskRows(things);
   /** Which pull request of each was merged here: a later one of the same chat is work to look at again. */
   const [merged, setMerged] = useState<ReadonlyMap<string, number>>(() => new Map());
-  // Finished work also leaves when its facts are read at last. Only a merge from here has something to say.
-  const work = useDeskRows(ready, (id) => merged.has(id));
+  /** Finished rows set aside from here keep their place under the pointer until the pointer leaves. */
+  const [asideIds, setAsideIds] = useState<ReadonlySet<string>>(() => new Set());
+  // Finished work also leaves when its facts are read at last. Only a merge or set-aside from here has something to say.
+  const work = useDeskRows(ready, (id) => merged.has(id) || asideIds.has(id));
   const [waitingShown, setWaitingShown] = useState(WAITING_SHOWN);
   const [readyShown, setReadyShown] = useState(READY_SHOWN);
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => new Set());
   const page = useRef<HTMLDivElement>(null);
+  // One that does not come now is asked for again when a row is drawn.
+  useEffect(() => { void preloadDeskRows().catch(() => {}); }, []);
   const field = under?.field;
   const box = useCallback(() => field?.current ?? null, [field]);
   const [now, setNow] = useState(() => Date.now());
@@ -161,14 +172,14 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
     };
     field.addEventListener("keydown", up);
     return () => field.removeEventListener("keydown", up);
-  });
+  }, [box]);
 
   useEffect(() => {
     const row = firstNew.current && page.current?.querySelector<HTMLElement>(firstNew.current);
     if (!row) return;
     firstNew.current = null;
     goTo(row.querySelector<HTMLElement>("[data-desk-open]"));
-  });
+  }, [shown.length, finished.length, unfolded]);
 
   // Whether more lies below the lower edge, and whether the finished work is among it.
   const readyPart = useRef<HTMLElement>(null);
@@ -182,7 +193,7 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
     const out = !!part && root.clientHeight > 0 && (part.offsetTop + 40 > edge);
     setBelow((before) => (before.more === more && before.ready === out ? before : { more, ready: out }));
   }, []);
-  useEffect(look);
+  useEffect(look, [look, shown.length, finished.length, rows.length, work.rows.length]);
   useEffect(() => {
     if (typeof ResizeObserver === "undefined" || !page.current) return;
     const observer = new ResizeObserver(look);
@@ -192,10 +203,13 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
   }, [look]);
 
   const lookAgain = () => {
+    retryDesk();
     readRunsAgain();
     readPipelinesAgain();
     refreshNeedsYou();
     void refreshCloudCatalog().catch(() => {});
+    if (unread.includes("your account")) void refreshAccount().catch(() => {});
+    if (unread.includes("the list of machines")) void refreshPairedMachines().catch(() => {});
     for (const machine of machines) if (unread.includes(machine.name)) void reconnectMachine(machine.machineId).catch(() => {});
   };
 
@@ -212,7 +226,7 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
   const again = unread.length > 0 && <Button variant="link" size="xs" className="h-auto px-0" onClick={lookAgain}><RotateCw aria-hidden />Look again</Button>;
   const going = working > 0 && (
     <button type="button" data-testid="desk-working" onClick={openAgents}
-      className="tx-pressable group flex w-fit items-center gap-2 rounded-lg px-2 py-1 text-xs text-muted-foreground outline-none hover:bg-(--control) hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45">
+      className="tx-pressable group flex w-fit items-center gap-2 rounded-lg px-2 py-1 text-body text-muted-foreground outline-none hover:bg-(--control) hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45">
       <StatusPinwheel state="working" decorative />
       <span>{working} working</span>
       <ChevronRight aria-hidden className="size-3.5 text-faint" />
@@ -224,30 +238,30 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
       {/* Scrolling moves the rows under the pointer as well: a press right after it was not meant for what came there. */}
       <div ref={page} data-testid="front-desk" data-desk-scroll data-calm={calm || undefined} onScroll={() => { queue.moved(); look(); }}
         className="@container relative flex min-h-0 flex-1 flex-col overflow-y-scroll scrollbar-gutter-stable scrollbar-visible [@media(max-height:420px)]:overflow-visible">
-        <div data-desk-page onKeyDown={keys} className={cn("mx-auto flex w-full max-w-[var(--conversation-max-width,780px)] flex-col px-6 pt-10 pb-4 @max-[520px]:px-3.5 @max-[520px]:pt-6 [@media(max-height:640px)]:pt-4",
+        <div data-desk-page onKeyDown={keys} className={cn("mx-auto flex w-full max-w-[var(--conversation-max-width,780px)] flex-col px-6 pt-10 pb-4 max-[900px]:px-4 @max-[520px]:pt-6 [@media(max-height:640px)]:pt-4",
           // Held by its top, not by its middle: what is read later comes under it, and the greeting stays where it is.
           calm && "pt-[18vh] @max-[520px]:pt-[10vh] [@media(max-height:640px)]:pt-6")}>
           {calm ? <>
             {greeting}
-            <div className="mt-2 flex flex-col items-center gap-1 text-center text-sm text-muted-foreground" data-testid="desk-words">
+            <div className="mt-2 flex flex-col items-center gap-1 text-center text-body text-muted-foreground" data-testid="desk-words">
               <div aria-live="polite" className="min-h-5">{!blank && (words.title || loading) && <p key={words.title} className="tx-appear">{words.title ? [words.title, words.note].filter(Boolean).join(". ").replace(/\.?$/, ".") : title}</p>}</div>
               {again}
               {going}
             </div>
           </> : (
             <header className="mb-6 flex flex-col gap-1.5 [@media(max-height:640px)]:mb-1" data-testid="desk-words">
-              <div aria-live="polite"><h1 key={title} className="tx-appear text-2xl font-semibold tracking-tight text-balance text-foreground [@media(max-height:640px)]:text-base">{title}</h1></div>
-              {(words.note || again) && <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">{words.note}{again}</p>}
+              <div aria-live="polite"><h1 key={title} className="tx-appear text-title text-balance text-foreground [@media(max-height:640px)]:text-heading">{title}</h1></div>
+              {(words.note || again) && <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body text-muted-foreground">{words.note}{again}</p>}
               {/* Its place is kept while the work itself is in sight: a line that came and went would move the rows. */}
               {toLookAt && rows.length > 0 && (
                 <button type="button" onClick={() => readyPart.current?.scrollIntoView?.({ block: "nearest" })} aria-hidden={!below.ready} tabIndex={below.ready ? undefined : -1}
-                  className={cn("w-fit rounded-md text-start text-sm text-muted-foreground underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/45 [@media(max-height:640px)]:hidden", !below.ready && "invisible")}>{toLookAt}</button>
+                  className={cn("w-fit rounded-md text-start text-body text-muted-foreground underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/45 [@media(max-height:640px)]:hidden", !below.ready && "invisible")}>{toLookAt}</button>
               )}
             </header>
           )}
-          {rows.length > 0 && (
+          {rows.length > 0 && <Suspense fallback={null}>
             <section aria-label="Needs you" data-testid="desk-needs-you" className="mb-8">
-              <h2 className={cn("mb-1 text-sm font-medium transition-colors duration-[160ms] [@media(max-height:640px)]:sr-only", things.length ? "text-warning" : "text-muted-foreground")}>Needs you</h2>
+              <h2 className={cn("mb-1 text-body font-medium transition-colors duration-[160ms] [@media(max-height:640px)]:sr-only", things.length ? "text-warning" : "text-muted-foreground")}>Needs you</h2>
               <ul {...queue.list}>
                 {shown.map((row) => <DeskRow key={row.id} thing={row.thing} goneAt={row.goneAt} closing={row.closingAt !== undefined} folded={!open.has(row.id)} context={context} still={queue.still} moved={queue.moved}
                   unfolded={unfolded.has(row.id)} onUnfold={() => unfold(row.id)}
@@ -255,19 +269,18 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
               </ul>
               {shown.length < rows.length && <Button variant="ghost" size="sm" className="-mx-2.5 mt-1" onClick={() => { firstNew.current = `[data-desk-row="${CSS.escape(rows[shown.length]!.id)}"]`; setWaitingShown(shown.length + MORE); }}>Show {Math.min(MORE, rows.length - shown.length)} more</Button>}
             </section>
-          )}
-          {work.rows.length > 0 && (
+          </Suspense>}
+          {work.rows.length > 0 && <Suspense fallback={null}>
             <section ref={readyPart} aria-label="Ready to review" data-testid="desk-ready" className="mb-8">
-              <h2 className="mb-1 text-sm font-medium text-foreground">Ready to review</h2>
+              <h2 className="mb-1 text-body font-medium text-foreground">Ready to review</h2>
               <ul {...work.list}>
-                {/* Their places are kept while the code comes, so that nothing below them moves. */}
-                <Suspense fallback={finished.map((entry) => <li key={entry.id} aria-hidden className="h-20 border-t border-hairline first:border-t-0" />)}>
-                {finished.map((entry, index) => <ReadyRow key={entry.id} thing={entry.thing} further={index >= READY_SHOWN} goneAt={entry.goneAt} closing={entry.closingAt !== undefined} context={context} onMerged={(number) => { setMerged((before) => new Map([...before, [entry.id, number]])); next(`[data-ready-row="${CSS.escape(entry.id)}"]`); }} />)}
-                </Suspense>
+                {finished.map((entry, index) => <ReadyRow key={entry.id} thing={entry.thing} further={index >= READY_SHOWN} goneAt={entry.goneAt} closing={entry.closingAt !== undefined} context={context}
+                  onSetAside={() => { setAsideIds((before) => new Set([...before, entry.id])); next(`[data-ready-row="${CSS.escape(entry.id)}"]`); }}
+                  onMerged={(number, late) => { setMerged((before) => new Map([...before, [entry.id, number]])); if (!late) next(`[data-ready-row="${CSS.escape(entry.id)}"]`); }} />)}
               </ul>
               {finished.length < work.rows.length && <Button variant="ghost" size="sm" className="-mx-2.5 mt-1" onClick={() => { firstNew.current = `[data-ready-row="${CSS.escape(work.rows[finished.length]!.id)}"]`; setReadyShown(finished.length + MORE); }}>Show {Math.min(MORE, work.rows.length - finished.length)} more</Button>}
             </section>
-          )}
+          </Suspense>}
           {!calm && going && <div className="-mx-2 mb-4">{going}</div>}
           {children}
         </div>

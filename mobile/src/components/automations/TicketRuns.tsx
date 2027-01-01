@@ -1,3 +1,4 @@
+import { typography } from "@mobile/ui/typography";
 import { StyleSheet, Text, View } from "react-native";
 import {
   COMPUTE_ONLY,
@@ -76,14 +77,14 @@ export function TicketRunText({ ticket, spend, category }: { ticket: TicketRun; 
 
 const styles = StyleSheet.create({
   summary: { gap: 3 },
-  counts: { fontSize: 13, fontWeight: "600" },
-  spend: { fontSize: 13, fontVariant: ["tabular-nums"] },
-  note: { fontSize: 12, lineHeight: 16 },
+  counts: { ...typography.support, fontWeight: "600" },
+  spend: { ...typography.body, fontVariant: ["tabular-nums"] },
+  note: { ...typography.support },
   text: { flex: 1, minWidth: 0, gap: 4 },
   title: { fontSize: 15, fontWeight: "600", lineHeight: 20 },
   phase: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },
   pill: { alignSelf: "flex-start" },
-  pillText: { fontSize: 12, fontWeight: "600" },
-  why: { fontSize: 13, lineHeight: 18 },
-  facts: { fontSize: 13, fontVariant: ["tabular-nums"] },
+  pillText: { ...typography.support, fontWeight: "600" },
+  why: { ...typography.body },
+  facts: { ...typography.body, fontVariant: ["tabular-nums"] },
 });

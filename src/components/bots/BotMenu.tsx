@@ -81,7 +81,7 @@ function useSave(onDone: () => void) {
   };
   const error = failed && (
     <div data-testid="bot-menu-error">
-      <MachineHostError error={failed.message} onRestarted={() => run(failed.action)} onFailed={(message) => setFailed({ message, action: failed.action })} className="text-xs" />
+      <MachineHostError error={failed.message} onRestarted={() => run(failed.action)} onFailed={(message) => setFailed({ message, action: failed.action })} className="text-body" />
     </div>
   );
   return { busy, error, run };
@@ -92,15 +92,15 @@ function SmallDialog({ title, note, children, onClose, busy }: { title: string; 
     <Dialog open onOpenChange={(next) => { if (!next && !busy) onClose(); }}>
       <DialogContent width="max-w-[26rem]" className="p-5">
         {/* Clear of the Close button at the top right, however long the name. */}
-        <DialogTitle className="mr-8 truncate text-sm font-semibold" title={title}>{title}</DialogTitle>
-        <DialogDescription className="mt-1 text-xs leading-[18px] text-muted-foreground">{note}</DialogDescription>
+        <DialogTitle className="mr-8 truncate text-heading" title={title}>{title}</DialogTitle>
+        <DialogDescription className="mt-1 text-support leading-[1.4] text-muted-foreground">{note}</DialogDescription>
         {children}
       </DialogContent>
     </Dialog>
   );
 }
 
-const FIELD = "tx-field h-9 w-full min-w-0 rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none disabled:opacity-60";
+const FIELD = "tx-field h-9 w-full min-w-0 rounded-lg bg-transparent px-3 text-body text-foreground outline-none disabled:opacity-60";
 
 function AgentDialog({ bot, onClose }: { bot: Bot; onClose: () => void }) {
   const harnesses = useSessionStore().harnesses;
@@ -115,7 +115,7 @@ function AgentDialog({ bot, onClose }: { bot: Bot; onClose: () => void }) {
     <SmallDialog title={`${bot.name}'s agent and model`} note="Its next conversation starts on these. One already running keeps the agent it has." onClose={onClose} busy={busy}>
       <form className="mt-4 flex flex-col gap-3" onSubmit={(event) => { event.preventDefault(); if (!busy) save(); }}>
         <div className="flex flex-col gap-1.5">
-          <span className="text-xs font-medium text-muted-foreground">Agent and model</span>
+          <span className="text-body font-medium text-muted-foreground">Agent and model</span>
           {/* A bot's launch has no effort or Fast field: the picker offers neither here. A model belongs to the agent
               it was chosen for, so another agent starts on its own default. */}
           <AgentModelField

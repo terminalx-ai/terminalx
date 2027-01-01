@@ -40,11 +40,11 @@ export function WorkStatusSettings() {
   };
 
   return (
-    <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5" data-testid="work-status-settings">
+    <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-2" data-testid="work-status-settings">
       <RegisteredSetting setting="account.workStatus"
         control={<Switch aria-label="Show my team what I’m working on" checked={shareWithTeam ?? true} disabled={shareWithTeam === null} onCheckedChange={(on) => void changeShare(on)} />}
       />
-      {error && <p role="alert" className="pb-3 text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="pb-3 text-body text-destructive">{error}</p>}
     </div>
   );
 }
@@ -143,7 +143,7 @@ function OrganizationSwitch({ organization }: { organization: OrganizationSummar
                 placeholder="acme"
                 spellCheck={false}
                 onChange={(event) => setWorkspaces(event.target.value)}
-                className="h-8 max-w-sm flex-1 rounded-[10px] font-mono"
+                className="h-8 max-w-sm flex-1 rounded-lg font-mono"
               />
               <Button type="submit" size="sm" variant="secondary" disabled={saving || !keys || typed === declared}>
                 Save
@@ -152,7 +152,7 @@ function OrganizationSwitch({ organization }: { organization: OrganizationSummar
           }
         />
       )}
-      {workspaces != null && !keys && <p role="alert" className="pb-2 text-xs text-destructive">A workspace is the name after linear.app/ in an issue’s address: letters, digits and dashes.</p>}
+      {workspaces != null && !keys && <p role="alert" className="pb-2 text-body text-destructive">A workspace is the name after linear.app/ in an issue’s address: letters, digits and dashes.</p>}
     </div>
   );
 }

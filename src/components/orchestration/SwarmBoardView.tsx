@@ -592,7 +592,7 @@ const SwarmComposer = memo(function SwarmComposer({
       {replyTo && (
         <div
           data-testid="swarm-replying-banner"
-          className="flex items-center justify-between gap-2 text-xs text-muted-foreground"
+          className="flex items-center justify-between gap-2 text-support text-muted-foreground"
         >
           <span>
             Replying to <strong className="font-mono text-foreground">#{replyTo.seq}</strong>{" "}
@@ -618,10 +618,10 @@ const SwarmComposer = memo(function SwarmComposer({
         onChange={(e) => setDraftText(e.target.value)}
         onKeyDown={handleComposerKeyDown}
         placeholder="Write to the team. Name an agent with @, or use @all"
-        className="w-full resize-none bg-transparent text-sm text-foreground outline-none placeholder:text-faint"
+        className="w-full resize-none bg-transparent text-body text-foreground outline-none placeholder:text-faint"
       />
 
-      {sendFailed && <p role="alert" className="text-xs text-destructive">{sendFailed}</p>}
+      {sendFailed && <p role="alert" className="text-body text-destructive">{sendFailed}</p>}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1">
           {workers
@@ -634,7 +634,7 @@ const SwarmComposer = memo(function SwarmComposer({
                   type="button"
                   data-testid={`swarm-mention-pill-${h}`}
                   onClick={() => insertMention(h)}
-                  className="rounded-[8px] bg-well px-2 py-0.5 font-mono text-xs text-muted-foreground transition-colors hover:text-foreground"
+                  className="rounded-md bg-well px-2 py-0.5 font-mono text-code text-muted-foreground transition-colors hover:text-foreground"
                 >
                   @{h}
                 </button>
@@ -644,7 +644,7 @@ const SwarmComposer = memo(function SwarmComposer({
             type="button"
             data-testid="swarm-mention-pill-all"
             onClick={() => insertMention("all")}
-            className="rounded-[8px] bg-well px-2 py-0.5 font-mono text-xs text-muted-foreground transition-colors hover:text-foreground"
+            className="rounded-md bg-well px-2 py-0.5 font-mono text-code text-muted-foreground transition-colors hover:text-foreground"
           >
             @all
           </button>
@@ -654,7 +654,7 @@ const SwarmComposer = memo(function SwarmComposer({
           <button
             type="button"
             onClick={onClose}
-            className="h-6 rounded-md px-2 text-xs text-muted-foreground hover:bg-well hover:text-foreground"
+            className="h-6 rounded-md px-2 text-body text-muted-foreground hover:bg-well hover:text-foreground"
           >
             Cancel
           </button>
@@ -724,7 +724,7 @@ export const SwarmMessageRow = memo(function SwarmMessageRow({
             <button
               type="button"
               onClick={() => onToggleFrom(senderHandle)}
-              className="text-xs font-semibold text-foreground hover:underline"
+              className="text-body font-semibold text-foreground hover:underline"
             >
               @{senderHandle || msg.sender}
             </button>
@@ -732,7 +732,7 @@ export const SwarmMessageRow = memo(function SwarmMessageRow({
             {mentions.length > 0 && (
               <span
                 data-testid={`swarm-message-targets-${msg.seq}`}
-                className="inline-flex flex-wrap items-baseline gap-1 text-xs text-muted-foreground"
+                className="inline-flex flex-wrap items-baseline gap-1 text-support text-muted-foreground"
               >
                 <span aria-hidden className="text-faint">
                   →
@@ -765,14 +765,14 @@ export const SwarmMessageRow = memo(function SwarmMessageRow({
                 <CornerUpLeft aria-hidden className="size-3" />
               </button>
             )}
-            <span className="font-mono text-xs whitespace-nowrap tabular-nums text-muted-foreground">
+            <span className="font-mono text-code whitespace-nowrap tabular-nums text-muted-foreground">
               #{msg.seq} · {formattedTime}
             </span>
           </div>
         </div>
 
         {/* Body */}
-        <div className="mt-1 text-xs leading-relaxed break-words whitespace-pre-wrap text-foreground/90">
+        <div className="mt-1 text-body leading-relaxed break-words whitespace-pre-wrap text-foreground/90">
           {segments.map((seg, idx) => {
             if (seg.kind === "mention") {
               return (
@@ -792,7 +792,7 @@ export const SwarmMessageRow = memo(function SwarmMessageRow({
                   key={idx}
                   type="button"
                   onClick={() => onSelectChannel(seg.value)}
-                  className="mx-0.5 inline rounded bg-accent/15 px-1 py-0.5 font-mono text-xs font-medium text-accent transition-colors hover:bg-accent/25"
+                  className="mx-0.5 inline rounded bg-accent/15 px-1 py-0.5 font-mono text-code font-medium text-accent transition-colors hover:bg-accent/25"
                 >
                   {seg.value}
                 </button>
@@ -802,7 +802,7 @@ export const SwarmMessageRow = memo(function SwarmMessageRow({
               return (
                 <code
                   key={idx}
-                  className="mx-0.5 rounded bg-well px-1 py-0.5 font-mono text-xs text-foreground"
+                  className="mx-0.5 rounded bg-well px-1 py-0.5 font-mono text-code text-foreground"
                 >
                   {seg.value}
                 </code>
@@ -818,7 +818,7 @@ export const SwarmMessageRow = memo(function SwarmMessageRow({
             data-testid={`swarm-message-details-toggle-${msg.seq}`}
             aria-expanded={isExpanded}
             onClick={() => onToggleExpand(msg.seq)}
-            className="mt-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+            className="mt-1 text-support text-muted-foreground transition-colors hover:text-foreground"
           >
             {isExpanded
               ? "Show less"
@@ -1190,11 +1190,11 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
         data-testid="swarm-feed-load-earlier"
         disabled={loadingEarlier}
         onClick={onLoadEarlier}
-        className="rounded-md bg-well px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-well/80 hover:text-foreground disabled:opacity-60"
+        className="rounded-md bg-well px-2.5 py-1 text-body text-muted-foreground transition-colors hover:bg-well/80 hover:text-foreground disabled:opacity-60"
       >
         {loadingEarlier ? "Reading…" : `Show earlier messages (${earlierCount} more)`}
       </button>
-      {earlierError && <p role="alert" className="text-xs text-destructive">{earlierError}</p>}
+      {earlierError && <p role="alert" className="text-body text-destructive">{earlierError}</p>}
     </div>
   );
 
@@ -1210,12 +1210,12 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
         {messages.length === 0 ? (
           <div
             data-testid="swarm-feed-empty"
-            className="flex flex-col items-center justify-center gap-2 py-16 text-center text-xs text-muted-foreground"
+            className="flex flex-col items-center justify-center gap-2 py-16 text-center text-support text-muted-foreground"
           >
             <p className="font-medium text-foreground">
               {hasActiveFilters ? "No message matches" : "No messages yet"}
             </p>
-            <p className="max-w-xs text-xs text-muted-foreground">
+            <p className="max-w-xs text-support text-muted-foreground">
               {hasActiveFilters
                 ? "Clear the search and the filters to see them all."
                 : "What the main agent and the agents tell each other shows up here."}
@@ -1224,7 +1224,7 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
               <button
                 type="button"
                 onClick={onClearFilters}
-                className="mt-1 rounded-md bg-well px-2.5 py-1 text-xs font-medium text-foreground hover:bg-well/80"
+                className="mt-1 rounded-md bg-well px-2.5 py-1 text-body font-medium text-foreground hover:bg-well/80"
               >
                 Clear filters
               </button>
@@ -1247,7 +1247,7 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
                   type="button"
                   data-testid="swarm-feed-show-earlier"
                   onClick={() => setFallbackCount((prev) => prev + LOAD_EARLIER_STEP)}
-                  className="rounded-md bg-well px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-well/80 hover:text-foreground"
+                  className="rounded-md bg-well px-2.5 py-1 text-body text-muted-foreground transition-colors hover:bg-well/80 hover:text-foreground"
                 >
                   Show earlier messages ({start} more)
                 </button>
@@ -1534,7 +1534,7 @@ function TaskStatusDot({
     <span
       aria-hidden
       title={state === "needs_you" ? "Waiting for your go" : undefined}
-      className="inline-block size-3.5 shrink-0 rounded-[6px] border border-dashed border-muted-foreground/60"
+      className="inline-block size-3.5 shrink-0 rounded-sm border border-dashed border-muted-foreground/60"
     />
   );
 }
@@ -1562,14 +1562,14 @@ function MiniWorkerChip({
         type="button"
         title={`@${norm}`}
         onClick={onClick}
-        className="inline-flex h-5 shrink-0 items-center gap-1 rounded-[6px] bg-well/85 pl-1 pr-2 text-xs font-medium text-foreground/85 transition-colors hover:bg-well hover:text-foreground"
+        className="inline-flex h-5 shrink-0 items-center gap-1 rounded-sm bg-well/85 pl-1 pr-2 text-body font-medium text-foreground/85 transition-colors hover:bg-well hover:text-foreground"
       >
         {content}
       </button>
     );
   }
   return (
-    <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-[6px] bg-well/85 pl-1 pr-2 text-xs font-medium text-foreground/85">
+    <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-sm bg-well/85 pl-1 pr-2 text-body font-medium text-foreground/85">
       {content}
     </span>
   );
@@ -1585,7 +1585,7 @@ function ProgressDonut({ done, total }: { done: number; total: number }) {
     return (
       <span
         aria-hidden
-        className="inline-flex size-4 shrink-0 items-center justify-center rounded-[6px] bg-add/20 text-add"
+        className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm bg-add/20 text-add"
       >
         <Check className="size-2.5 stroke-[2.5]" />
       </span>
@@ -2470,7 +2470,7 @@ export function SwarmBoardView({
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+            <span className="min-w-0 flex-1 truncate text-body font-medium text-foreground">
               {task.title}
             </span>
             {primaryOwner && (
@@ -2484,7 +2484,7 @@ export function SwarmBoardView({
             )}
           </div>
           {task.note && (
-            <p className="mt-0.5 truncate text-xs text-muted-foreground">{task.note}</p>
+            <p className="mt-0.5 truncate text-support text-muted-foreground">{task.note}</p>
           )}
         </div>
       </li>
@@ -2499,7 +2499,7 @@ export function SwarmBoardView({
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
-          <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+          <span className="min-w-0 flex-1 truncate text-body font-medium text-foreground">
             {w.ownedSlice || w.role || `@${w.name}`}
           </span>
           <MiniWorkerChip
@@ -2508,7 +2508,7 @@ export function SwarmBoardView({
             onClick={() => (taskState === "needs_you" && onOpenWorkerTab && w.tabId ? onOpenWorkerTab(w) : handleSelectWorkerAction(w))}
           />
         </div>
-        {note && <p className="mt-0.5 truncate text-xs text-muted-foreground">{note}</p>}
+        {note && <p className="mt-0.5 truncate text-support text-muted-foreground">{note}</p>}
       </div>
     </li>
   );
@@ -2642,15 +2642,15 @@ export function SwarmBoardView({
 
           <div className="min-w-0 flex-1">
             <div className="flex items-baseline gap-2 min-w-0">
-              <span className="shrink-0 text-xs font-semibold text-foreground">
+              <span className="shrink-0 text-body font-semibold text-foreground">
                 @{worker.name}
               </span>
-              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+              <span className="min-w-0 flex-1 truncate text-support text-muted-foreground">
                 {isCoord ? worker.role || "Main agent" : worker.ownedSlice || worker.role || ""}
               </span>
             </div>
 
-            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-support text-muted-foreground">
               {(workerAgent || providerModelDisplay) && (
                 <span className="inline-flex items-center gap-1 text-foreground">
                   {workerAgent && (
@@ -2696,7 +2696,7 @@ export function SwarmBoardView({
             {snippet && (
               <p
                 className={cn(
-                  "mt-1 text-xs leading-relaxed",
+                  "mt-1 text-body leading-relaxed",
                   isCoord || worker.state === "working"
                     ? "line-clamp-2 text-foreground/85"
                     : "truncate text-muted-foreground",
@@ -2714,7 +2714,7 @@ export function SwarmBoardView({
             <Button size="xs" variant="secondary" data-testid={`swarm-try-again-${handle}`} disabled={tryingAgain === handle} onClick={() => void handleTryAgain(worker)}>
               Try again
             </Button>
-            {actionFailed?.at === handle && !isExpandedRow && <p role="alert" className="text-xs text-destructive">{actionFailed.why}</p>}
+            {actionFailed?.at === handle && !isExpandedRow && <p role="alert" className="text-body text-destructive">{actionFailed.why}</p>}
           </div>
         )}
 
@@ -2727,12 +2727,12 @@ export function SwarmBoardView({
             {wsMode && (
               <span
                 data-testid={`swarm-worker-workspace-${handle}`}
-                className="text-xs text-muted-foreground"
+                className="text-support text-muted-foreground"
               >
                 {WORKSPACE_MODE_LABEL[wsMode]}
               </span>
             )}
-            <span className="text-xs text-muted-foreground">
+            <span className="text-support text-muted-foreground">
               {place ?? (ledElsewhere ? `On ${ledElsewhere.name}` : "On this computer")}
             </span>
 
@@ -2744,7 +2744,7 @@ export function SwarmBoardView({
                 setFromFilter(handle);
                 setActiveTab("board");
               }}
-              className="inline-flex h-6 items-center rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
+              className="inline-flex h-6 items-center rounded-md px-2 text-body font-medium text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
             >
               Show its messages
             </button>
@@ -2754,7 +2754,7 @@ export function SwarmBoardView({
                 type="button"
                 data-testid={`swarm-open-tab-btn-${handle}`}
                 onClick={() => onOpenWorkerTab(worker)}
-                className="inline-flex h-6 items-center rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
+                className="inline-flex h-6 items-center rounded-md px-2 text-body font-medium text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
               >
                 Open its tab
               </button>
@@ -2772,7 +2772,7 @@ export function SwarmBoardView({
                     effort: worker.effort ?? null,
                   });
                 }}
-                className="inline-flex h-6 items-center rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
+                className="inline-flex h-6 items-center rounded-md px-2 text-body font-medium text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
               >
                 Switch model
               </button>
@@ -2784,7 +2784,7 @@ export function SwarmBoardView({
                 data-testid={`swarm-kill-worker-btn-${handle}`}
                 disabled={isKilling}
                 onClick={() => void handleKillWorker(worker.name)}
-                className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-medium text-destructive/85 transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
+                className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-body font-medium text-destructive/85 transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
               >
                 <Trash2 aria-hidden className="size-3" />
                 {isKilling ? "Stopping…" : "Stop agent"}
@@ -2831,7 +2831,7 @@ export function SwarmBoardView({
                 </button>
               </form>
             )}
-            {actionFailed?.at === handle && <p role="alert" className="w-full text-xs text-destructive">{actionFailed.why}</p>}
+            {actionFailed?.at === handle && <p role="alert" className="w-full text-body text-destructive">{actionFailed.why}</p>}
           </div>
         )}
       </div>
@@ -2851,7 +2851,7 @@ export function SwarmBoardView({
     >
       <header className="min-w-0 shrink-0 bg-background">
         <div className="mx-auto flex w-full min-w-0 max-w-[760px] items-center justify-between gap-3 px-4 pt-3 pb-1">
-          <h2 className="min-w-0 flex-1 truncate text-sm font-semibold tracking-tight text-foreground" title={effectiveOverview?.overview.goal?.title || state.title || undefined}>
+          <h2 className="min-w-0 flex-1 truncate text-body font-semibold tracking-tight text-foreground" title={effectiveOverview?.overview.goal?.title || state.title || undefined}>
             {effectiveOverview?.overview.goal?.title || state.title || "Team"}
           </h2>
           <div className="flex shrink-0 items-center gap-1">
@@ -2902,7 +2902,7 @@ export function SwarmBoardView({
                     title={run.title || label}
                     onClick={() => onSelectRun?.(run.swarmId)}
                     className={cn(
-                      "inline-flex h-5 max-w-44 min-w-0 shrink-0 items-center gap-1 rounded-[6px] px-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                      "inline-flex h-5 max-w-44 min-w-0 shrink-0 items-center gap-1 rounded-sm px-2 text-dense transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
                       isSelected
                         ? "bg-foreground font-medium text-background"
                         : run.isSuperseded
@@ -2930,7 +2930,7 @@ export function SwarmBoardView({
                 type="button"
                 data-testid="swarm-jump-to-latest"
                 onClick={() => onSelectRun(latestRun.swarmId)}
-                className="inline-flex h-5 shrink-0 items-center gap-1 rounded-[6px] bg-accent/15 px-2 text-xs font-medium text-accent transition-colors hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                className="inline-flex h-5 shrink-0 items-center gap-1 rounded-sm bg-accent/15 px-2 text-body font-medium text-accent transition-colors hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
               >
                 <span className="truncate">Go to the latest</span>
               </button>
@@ -2985,7 +2985,7 @@ export function SwarmBoardView({
                 data-testid={`swarm-tab-${tab.id}`}
                 onClick={() => setActiveTab(tab.id)}
                 className={cn(
-                  "relative inline-flex h-8 shrink-0 items-center gap-1.5 rounded-t-md border-b-2 px-1 text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
+                  "relative inline-flex h-8 shrink-0 items-center gap-1.5 rounded-t-md border-b-2 px-1 text-body font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
                   active
                     ? "border-foreground text-foreground"
                     : "border-transparent text-muted-foreground hover:text-foreground",
@@ -3015,10 +3015,10 @@ export function SwarmBoardView({
         >
           <div className="mx-auto flex max-w-[760px] flex-col gap-7 px-4 pt-5 pb-10">
             {(effectiveOverview?.overview.goal?.line || updatedText) && (
-              <p data-testid="swarm-overview-goal" className="text-sm text-muted-foreground">
+              <p data-testid="swarm-overview-goal" className="text-body text-muted-foreground">
                 {effectiveOverview?.overview.goal?.line && <span className="text-foreground">{effectiveOverview.overview.goal.line} </span>}
                 {updatedText && (
-                  <span data-testid="swarm-overview-updated" title={`${effectiveOverview!.updatedAt}, revision ${effectiveOverview!.revision}`} className="text-xs tabular-nums">
+                  <span data-testid="swarm-overview-updated" title={`${effectiveOverview!.updatedAt}, revision ${effectiveOverview!.revision}`} className="text-support tabular-nums">
                     {updatedText}
                   </span>
                 )}
@@ -3033,10 +3033,10 @@ export function SwarmBoardView({
                 className="min-w-0"
               >
                 <div className="flex items-center gap-2">
-                  <h3 className="text-sm font-medium text-warning">Needs you</h3>
+                  <h3 className="text-body font-medium text-warning">Needs you</h3>
                   <span
                     data-testid="swarm-overview-needs-you-count"
-                    className="text-xs tabular-nums text-muted-foreground"
+                    className="text-support tabular-nums text-muted-foreground"
                   >
                     {(questionPending ? needsYouTasks.length : 0) + agentsNeedingYou.length}
                   </span>
@@ -3054,10 +3054,10 @@ export function SwarmBoardView({
                 className="min-w-0"
               >
                 <div className="flex items-center gap-2">
-                  <h3 className="text-sm font-medium text-foreground">Waiting for your go</h3>
+                  <h3 className="text-body font-medium text-foreground">Waiting for your go</h3>
                   <span
                     data-testid="swarm-overview-waiting-go-count"
-                    className="text-xs tabular-nums text-muted-foreground"
+                    className="text-support tabular-nums text-muted-foreground"
                   >
                     {needsYouTasks.length}
                   </span>
@@ -3075,10 +3075,10 @@ export function SwarmBoardView({
                 className="min-w-0"
               >
                 <div className="flex items-center gap-2">
-                  <h3 className="text-sm font-medium text-foreground">Held up</h3>
+                  <h3 className="text-body font-medium text-foreground">Held up</h3>
                   <span
                     data-testid="swarm-overview-blocked-count"
-                    className="text-xs tabular-nums text-muted-foreground"
+                    className="text-support tabular-nums text-muted-foreground"
                   >
                     {blockedTasks.length}
                   </span>
@@ -3096,10 +3096,10 @@ export function SwarmBoardView({
                 className="min-w-0"
               >
                 <div className="flex items-center gap-2">
-                  <h3 className="text-sm font-medium text-foreground">Working</h3>
+                  <h3 className="text-body font-medium text-foreground">Working</h3>
                   <span
                     data-testid="swarm-overview-running-count"
-                    className="text-xs tabular-nums text-muted-foreground"
+                    className="text-support tabular-nums text-muted-foreground"
                   >
                     {runningTasks.length > 0 ? runningTasks.length : agentsAtWork.length}
                   </span>
@@ -3124,8 +3124,8 @@ export function SwarmBoardView({
             {reviewTasks.length > 0 && (
               <section data-testid="swarm-overview-review" className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <h3 className="text-sm font-medium text-foreground">To review</h3>
-                  <span className="text-xs tabular-nums text-muted-foreground">{reviewTasks.length}</span>
+                  <h3 className="text-body font-medium text-foreground">To review</h3>
+                  <span className="text-support tabular-nums text-muted-foreground">{reviewTasks.length}</span>
                 </div>
                 <ul className="mt-1 flex flex-col">
                   {reviewTasks.map((task) => renderOverviewTaskRow(task, "review"))}
@@ -3137,14 +3137,14 @@ export function SwarmBoardView({
             {(unifiedThreads.length > 0 || unifiedTasks.length === 0) && (
               <section className="min-w-0">
                 <div data-testid="swarm-overview-progress" className="mb-1 flex items-center gap-2">
-                  <h3 className="text-sm font-medium text-foreground">All tasks</h3>
+                  <h3 className="text-body font-medium text-foreground">All tasks</h3>
                   {unifiedTasks.length > 0 && <>
-                    <span className="text-xs tabular-nums text-muted-foreground">{doneTasksCount} of {unifiedTasks.length} done{reviewCount > 0 ? `, ${reviewCount} to review` : ""}</span>
+                    <span className="text-support tabular-nums text-muted-foreground">{doneTasksCount} of {unifiedTasks.length} done{reviewCount > 0 ? `, ${reviewCount} to review` : ""}</span>
                     <ProgressDonut done={doneTasksCount} total={unifiedTasks.length} />
                   </>}
                 </div>
                 {unifiedTasks.length === 0 && (
-                  <p data-testid="swarm-overview-empty" className="text-xs text-muted-foreground">
+                  <p data-testid="swarm-overview-empty" className="text-support text-muted-foreground">
                     The main agent has not listed any tasks yet. They show up here as it plans.
                   </p>
                 )}
@@ -3215,17 +3215,17 @@ export function SwarmBoardView({
                             className="inline-block size-3 shrink-0 rounded-full border border-dashed border-muted-foreground/60"
                           />
                         )}
-                        <span className="min-w-0 truncate text-sm text-foreground">
+                        <span className="min-w-0 truncate text-body text-foreground">
                           {th.title}
                         </span>
-                        <span className={cn("shrink-0 text-xs", statusTextTone)}>
+                        <span className={cn("shrink-0 text-body", statusTextTone)}>
                           {statusLabel}
                         </span>
 
                         <span className="ml-auto inline-flex shrink-0 items-center gap-2">
                           {thTotal > 0 && (
                             <>
-                              <span className="text-xs tabular-nums text-muted-foreground">
+                              <span className="text-support tabular-nums text-muted-foreground">
                                 {thDone} of {thTotal}
                               </span>
                             </>
@@ -3250,7 +3250,7 @@ export function SwarmBoardView({
                                 key={task.id}
                                 data-testid={`swarm-overview-task-${task.id}`}
                                 data-task-state={task.state ?? "unspecified"}
-                                className="flex items-center gap-2 text-xs"
+                                className="flex items-center gap-2 text-body"
                               >
                                 <TaskStatusDot state={task.state} questionPending={questionPending} />
                                 <div className="min-w-0 flex-1">
@@ -3265,13 +3265,13 @@ export function SwarmBoardView({
                                     {task.title}
                                   </span>
                                   {task.note && (
-                                    <span className="block truncate text-xs text-muted-foreground">
+                                    <span className="block truncate text-support text-muted-foreground">
                                       {task.note}
                                     </span>
                                   )}
                                 </div>
                                 {task.progress && task.progress.total > 0 && (
-                                  <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                                  <span className="font-mono text-code tabular-nums text-muted-foreground">
                                     {task.progress.done}/{task.progress.total}
                                   </span>
                                 )}
@@ -3291,7 +3291,7 @@ export function SwarmBoardView({
                       )}
 
                       {open && th.tasks.length === 0 && th.goal && (
-                        <p className="mt-2 ml-4 border-t border-hairline/75 pt-2 text-xs text-muted-foreground">
+                        <p className="mt-2 ml-4 border-t border-hairline/75 pt-2 text-support text-muted-foreground">
                           {th.goal}
                         </p>
                       )}
@@ -3302,7 +3302,7 @@ export function SwarmBoardView({
             )}
 
             {effectiveHostStats && effectiveHostStats.toolEvents > 0 && (
-              <p data-testid="swarm-host-stats" className="-mt-4 text-xs tabular-nums text-muted-foreground">
+              <p data-testid="swarm-host-stats" className="-mt-4 text-support tabular-nums text-muted-foreground">
                 {effectiveHostStats.toolEvents} tool calls so far
                 {effectiveHostStats.toolFailures > 0 && <span data-testid="swarm-host-tool-failures">, {effectiveHostStats.toolFailures} failed</span>}
                 {hostErrorCount > 0 && <span data-testid="swarm-host-errors" className="text-destructive">, {hostErrorCount} {hostErrorCount === 1 ? "error" : "errors"}</span>}.
@@ -3312,7 +3312,7 @@ export function SwarmBoardView({
             {/* The team Section */}
             {state.workers.length > 0 && (
               <section data-testid="swarm-overview-team" className="space-y-2.5 pt-2">
-                <h3 className="text-sm font-medium text-foreground">The team</h3>
+                <h3 className="text-body font-medium text-foreground">The team</h3>
 
                 {featuredWorker && (
                   <button
@@ -3332,12 +3332,12 @@ export function SwarmBoardView({
                       className="rounded-xl"
                     />
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-semibold text-foreground">
+                      <p className="truncate text-body font-semibold text-foreground">
                         {normalizeHandle(featuredWorker.name) === "coordinator"
                           ? "Main agent"
                           : `@${featuredWorker.name}`}
                       </p>
-                      <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                      <p className="mt-0.5 truncate text-support text-muted-foreground">
                         {(() => {
                           const latest = latestMessageByWorker.get(
                             normalizeHandle(featuredWorker.name),
@@ -3374,7 +3374,7 @@ export function SwarmBoardView({
                     />
                     <span
                       className={cn(
-                        "max-w-full truncate text-xs",
+                        "max-w-full truncate text-body",
                         selectedTeamHandle === null
                           ? "font-medium text-foreground"
                           : "text-muted-foreground",
@@ -3427,7 +3427,7 @@ export function SwarmBoardView({
                         </div>
                         <span
                           className={cn(
-                            "max-w-full truncate text-xs",
+                            "max-w-full truncate text-body",
                             selected
                               ? "font-medium text-foreground"
                               : "text-muted-foreground",
@@ -3458,7 +3458,7 @@ export function SwarmBoardView({
           <div className="shrink-0 bg-background">
             <div className="mx-auto flex max-w-[760px] flex-col gap-2 px-4 pt-3 pb-2">
               <div className="flex items-center gap-1.5">
-                <label className="tx-field flex h-8 min-w-0 flex-1 items-center gap-2 rounded-[10px] px-3 text-muted-foreground">
+                <label className="tx-field flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-3 text-muted-foreground">
                   <Search aria-hidden className="size-3.5 shrink-0" />
                   <input
                     type="search"
@@ -3467,7 +3467,7 @@ export function SwarmBoardView({
                     onChange={(e) => setQuery(e.target.value)}
                     placeholder="Search messages"
                     aria-label="Search messages"
-                    className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-faint"
+                    className="min-w-0 flex-1 bg-transparent text-body text-foreground outline-none placeholder:text-faint"
                   />
                   {query && (
                     <button
@@ -3531,7 +3531,7 @@ export function SwarmBoardView({
               </div>
 
               {effectiveMarkRead && counts.unreadMessages > 0 && (
-                <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <div className="flex items-center justify-between gap-2 text-support text-muted-foreground">
                   <span className="tabular-nums">{counts.unreadMessages} unread</span>
                   <Button type="button" size="xs" variant="ghost" data-testid="swarm-mark-read" onClick={() => effectiveMarkRead(headSeq)}>
                     Mark as read
@@ -3552,7 +3552,7 @@ export function SwarmBoardView({
                       value={fromFilter}
                       onChange={(e) => setFromFilter(e.target.value)}
                       className={cn(
-                        "h-7 rounded-md bg-transparent px-2 text-xs outline-none transition-colors hover:bg-well/70",
+                        "h-7 rounded-md bg-transparent px-2 text-body outline-none transition-colors hover:bg-well/70",
                         fromFilter ? "bg-well text-foreground" : "text-muted-foreground",
                       )}
                     >
@@ -3573,7 +3573,7 @@ export function SwarmBoardView({
                       value={mentionFilter ?? ""}
                       onChange={(e) => setMentionFilter(e.target.value || null)}
                       className={cn(
-                        "h-7 rounded-md bg-transparent px-2 text-xs outline-none transition-colors hover:bg-well/70",
+                        "h-7 rounded-md bg-transparent px-2 text-body outline-none transition-colors hover:bg-well/70",
                         mentionFilter ? "bg-well text-foreground" : "text-muted-foreground",
                       )}
                     >
@@ -3604,7 +3604,7 @@ export function SwarmBoardView({
                         }
                       }}
                       className={cn(
-                        "h-7 rounded-md bg-transparent px-2 text-xs outline-none transition-colors hover:bg-well/70",
+                        "h-7 rounded-md bg-transparent px-2 text-body outline-none transition-colors hover:bg-well/70",
                         onlyUnread || categoryFilter !== "all"
                           ? "bg-well text-foreground"
                           : "text-muted-foreground",
@@ -3624,7 +3624,7 @@ export function SwarmBoardView({
                         value={selectedThreadId ?? ""}
                         onChange={(e) => setSelectedThreadId(e.target.value || null)}
                         className={cn(
-                          "h-7 max-w-44 truncate rounded-md bg-transparent px-2 text-xs outline-none transition-colors hover:bg-well/70",
+                          "h-7 max-w-44 truncate rounded-md bg-transparent px-2 text-body outline-none transition-colors hover:bg-well/70",
                           selectedThreadId ? "bg-well text-foreground" : "text-muted-foreground",
                         )}
                       >
@@ -3637,7 +3637,7 @@ export function SwarmBoardView({
                       </select>
                     )}
 
-                    <label className="ml-auto inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground select-none">
+                    <label className="ml-auto inline-flex cursor-pointer items-center gap-1.5 text-body text-muted-foreground select-none">
                       <button
                         type="button"
                         role="switch"
@@ -3674,7 +3674,7 @@ export function SwarmBoardView({
                           aria-pressed={isActive}
                           onClick={() => setFromFilter((prev) => (prev === handle ? "" : handle))}
                           className={cn(
-                            "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-[8px] px-2.5 text-xs transition-colors",
+                            "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-dense transition-colors",
                             isActive
                               ? "bg-foreground text-background font-medium"
                               : fromFilter
@@ -3700,7 +3700,7 @@ export function SwarmBoardView({
                         type="button"
                         data-testid="swarm-clear-filters"
                         onClick={clearBoardFilters}
-                        className="inline-flex h-6 shrink-0 items-center rounded-[8px] px-2 text-xs text-muted-foreground hover:text-foreground"
+                        className="inline-flex h-6 shrink-0 items-center rounded-md px-2 text-support text-muted-foreground hover:text-foreground"
                       >
                         Clear all
                       </button>
@@ -3713,21 +3713,21 @@ export function SwarmBoardView({
               {!filtersOpen && (mentionFilter || fromFilter || selectedThreadId) && (
                 <div
                   data-testid="active-mention-filter"
-                  className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
+                  className="flex flex-wrap items-center gap-1.5 text-support text-muted-foreground"
                 >
                   <span>Filtered:</span>
                   {fromFilter && (
-                    <span className="rounded-[8px] bg-well px-2 py-0.5 font-mono text-foreground">
+                    <span className="rounded-md bg-well px-2 py-0.5 font-mono text-foreground">
                       from @{fromFilter}
                     </span>
                   )}
                   {mentionFilter && (
-                    <span className="rounded-[8px] bg-well px-2 py-0.5 font-mono text-foreground">
+                    <span className="rounded-md bg-well px-2 py-0.5 font-mono text-foreground">
                       @{mentionFilter}
                     </span>
                   )}
                   {selectedThreadId && (
-                    <span className="rounded-[8px] bg-well px-2 py-0.5 text-foreground">
+                    <span className="rounded-md bg-well px-2 py-0.5 text-foreground">
                       {threadGroups.find((g) => g.thread.id === selectedThreadId)?.thread.title ??
                         selectedThreadId}
                     </span>
@@ -3797,7 +3797,7 @@ export function SwarmBoardView({
           <div className="mx-auto flex max-w-[760px] flex-col px-4 py-3 pb-8">
             {/* Search agents + quiet + Add Worker trigger */}
             <div className="mb-3 flex items-center gap-1.5">
-              <label className="tx-field flex h-8 min-w-0 flex-1 items-center gap-2 rounded-[10px] px-3 text-muted-foreground">
+              <label className="tx-field flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-3 text-muted-foreground">
                 <Search aria-hidden className="size-3.5 shrink-0" />
                 <input
                   type="search"
@@ -3806,7 +3806,7 @@ export function SwarmBoardView({
                   onChange={(e) => setMemberQuery(e.target.value)}
                   placeholder="Search agents"
                   aria-label="Search agents"
-                  className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
+                  className="min-w-0 flex-1 bg-transparent text-body text-foreground outline-none placeholder:text-muted-foreground"
                 />
                 {memberQuery && (
                   <button
@@ -3851,7 +3851,7 @@ export function SwarmBoardView({
                 className="tx-notice tx-unfold mb-4 space-y-3 rounded-xl p-4"
               >
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-foreground">Add an agent</span>
+                  <span className="text-body font-semibold text-foreground">Add an agent</span>
                   <button
                     type="button"
                     onClick={closeAddForm}
@@ -3869,7 +3869,7 @@ export function SwarmBoardView({
                     value={newWorkerName}
                     onChange={(e) => setNewWorkerName(e.target.value)}
                     placeholder="Name, such as reviewer"
-                    className="tx-field h-8 rounded-[10px] bg-transparent px-2.5 text-xs text-foreground outline-none"
+                    className="tx-field h-8 rounded-lg bg-transparent px-2.5 text-body text-foreground outline-none"
                   />
                   <ModelSelectionDialog
                     compact
@@ -3885,14 +3885,14 @@ export function SwarmBoardView({
                     aria-label="Where it works"
                     value={newWorkerWorkspace}
                     onChange={(e) => setNewWorkerWorkspace(e.target.value as SwarmWorkspaceMode)}
-                    className="tx-field h-8 rounded-[10px] bg-transparent px-2.5 text-xs text-foreground outline-none"
+                    className="tx-field h-8 rounded-lg bg-transparent px-2.5 text-body text-foreground outline-none"
                   >
                     <option value="inherit">{WORKSPACE_MODE_LABEL.inherit}</option>
                     <option value="share">{WORKSPACE_MODE_LABEL.share}</option>
                     <option value="branch">{WORKSPACE_MODE_LABEL.branch}</option>
                   </select>
                   {noTargetChoice ? (
-                    <p data-testid="swarm-add-worker-place" className="flex min-h-8 items-center text-xs text-muted-foreground">
+                    <p data-testid="swarm-add-worker-place" className="flex min-h-8 items-center text-support text-muted-foreground">
                       Runs on {ledElsewhere?.name}, where this team is led.
                     </p>
                   ) : (
@@ -3904,7 +3904,7 @@ export function SwarmBoardView({
                       setNewWorkerTargetToken(e.target.value);
                       setNewWorkerProject("");
                     }}
-                    className="tx-field h-8 rounded-[10px] bg-transparent px-2.5 text-xs text-foreground outline-none"
+                    className="tx-field h-8 rounded-lg bg-transparent px-2.5 text-body text-foreground outline-none"
                   >
                     {workerTargetOptions
                       .filter((o) => o.group === "builtin")
@@ -3951,7 +3951,7 @@ export function SwarmBoardView({
                       aria-label="Project"
                       value={chosenProject ?? ""}
                       onChange={(e) => setNewWorkerProject(e.target.value)}
-                      className="tx-field h-8 rounded-[10px] bg-transparent px-2.5 text-xs text-foreground outline-none"
+                      className="tx-field h-8 rounded-lg bg-transparent px-2.5 text-body text-foreground outline-none"
                     >
                       <option value="" disabled>
                         Project
@@ -3972,10 +3972,10 @@ export function SwarmBoardView({
                   value={newWorkerBrief}
                   onChange={(e) => setNewWorkerBrief(e.target.value)}
                   placeholder="What it should do, and how you know it is done"
-                  className="tx-field w-full resize-none rounded-[10px] bg-transparent px-2.5 py-2 text-xs text-foreground outline-none"
+                  className="tx-field w-full resize-none rounded-lg bg-transparent px-2.5 py-2 text-body text-foreground outline-none"
                 />
 
-                {actionFailed?.at === ADD_FORM && <p role="alert" className="text-xs text-destructive">{actionFailed.why}</p>}
+                {actionFailed?.at === ADD_FORM && <p role="alert" className="text-body text-destructive">{actionFailed.why}</p>}
                 <div className="flex justify-end gap-1.5">
                   <Button
                     type="button"
@@ -4007,7 +4007,7 @@ export function SwarmBoardView({
             {/* NEEDS YOU N */}
             {needsYouMembers.length > 0 && (
               <section className="mb-3.5">
-                <h3 className="mb-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <h3 className="mb-1 flex items-center gap-1.5 text-body font-medium text-muted-foreground">
                   <span>Needs you</span>
                   <span className="font-normal tabular-nums text-faint">
                     {needsYouMembers.length}
@@ -4022,7 +4022,7 @@ export function SwarmBoardView({
             {/* WORKING N */}
             {workingMembers.length > 0 && (
               <section className="mb-3.5">
-                <h3 className="mb-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <h3 className="mb-1 flex items-center gap-1.5 text-body font-medium text-muted-foreground">
                   <span>Working</span>
                   <span className="font-normal tabular-nums text-faint">
                     {workingMembers.length}
@@ -4037,7 +4037,7 @@ export function SwarmBoardView({
             {/* HELD UP N */}
             {heldUpMembers.length > 0 && (
               <section className="mb-3.5">
-                <h3 className="mb-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <h3 className="mb-1 flex items-center gap-1.5 text-body font-medium text-muted-foreground">
                   <span>Held up</span>
                   <span className="font-normal tabular-nums text-faint">
                     {heldUpMembers.length}
@@ -4052,7 +4052,7 @@ export function SwarmBoardView({
             {/* STANDING BY N */}
             {standingByMembers.length > 0 && (
               <section className="mb-3.5">
-                <h3 className="mb-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <h3 className="mb-1 flex items-center gap-1.5 text-body font-medium text-muted-foreground">
                   <span>Ready for more</span>
                   <span className="font-normal tabular-nums text-faint">
                     {standingByMembers.length}
@@ -4071,7 +4071,7 @@ export function SwarmBoardView({
                   type="button"
                   aria-expanded={retiredOpen}
                   onClick={() => setRetiredOpen((v) => !v)}
-                  className="flex w-full items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+                  className="flex w-full items-center gap-1.5 text-body font-medium text-muted-foreground hover:text-foreground"
                 >
                   <span>Stopped</span>
                   <span className="font-normal tabular-nums text-faint">
@@ -4094,7 +4094,7 @@ export function SwarmBoardView({
             )}
 
             {visibleMembers.length === 0 && (
-              <p className="py-12 text-center text-xs text-muted-foreground">
+              <p className="py-12 text-center text-support text-muted-foreground">
                 No agent matches &ldquo;{memberQuery}&rdquo;.
               </p>
             )}
@@ -4201,7 +4201,7 @@ export function SwarmBoardView({
                     setReplayIndex(null);
                   }}
                   className={cn(
-                    "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2 text-xs transition-colors",
+                    "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2 text-dense transition-colors",
                     replayIndex === null
                       ? "text-foreground font-medium"
                       : "text-muted-foreground hover:bg-well hover:text-foreground",
@@ -4220,7 +4220,7 @@ export function SwarmBoardView({
             )}
 
             {/* Sub-toolbar: Post span / replay telemetry + Pacing & Speed + Hive | Mentions | DAG + Export */}
-            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-2 text-support text-muted-foreground">
               {replayIndex !== null ? (
                 <span data-testid="swarm-replay-telemetry" className="min-w-0 truncate tabular-nums">
                   {(() => {
@@ -4286,7 +4286,7 @@ export function SwarmBoardView({
                     aria-label="Replay pacing"
                     value={replayPacing}
                     onChange={(e) => setReplayPacing(e.target.value as "even" | "realtime")}
-                    className="h-6 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground outline-none transition-colors hover:bg-well hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+                    className="h-6 rounded-md bg-transparent px-1.5 text-body text-muted-foreground outline-none transition-colors hover:bg-well hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
                   >
                     <option value="even">Even steps</option>
                     <option value="realtime">As it happened</option>
@@ -4295,7 +4295,7 @@ export function SwarmBoardView({
                     aria-label="Replay speed"
                     value={String(replaySpeed)}
                     onChange={(e) => setReplaySpeed(Number(e.target.value) as 0.5 | 1 | 2 | 4)}
-                    className="h-6 rounded-md bg-transparent px-1.5 text-xs tabular-nums text-muted-foreground outline-none transition-colors hover:bg-well hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+                    className="h-6 rounded-md bg-transparent px-1.5 text-body tabular-nums text-muted-foreground outline-none transition-colors hover:bg-well hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
                   >
                     <option value="0.5">0.5×</option>
                     <option value="1">1×</option>
@@ -4326,7 +4326,7 @@ export function SwarmBoardView({
                       aria-pressed={active}
                       onClick={() => setGraphMode(mode.id)}
                       className={cn(
-                        "h-6 rounded-md px-2.5 text-xs font-medium transition-colors",
+                        "h-6 rounded-md px-2.5 text-body font-medium transition-colors",
                         active
                           ? "bg-background text-foreground shadow-surface"
                           : "text-muted-foreground hover:text-foreground",
@@ -4366,7 +4366,7 @@ export function SwarmBoardView({
                   type="button"
                   data-testid="swarm-graph-export"
                   onClick={handleExportGraphSvg}
-                  className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
+                  className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-body text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
                 >
                   {graphExported ? (
                     <Check aria-hidden className="size-3 text-add" />
@@ -4417,9 +4417,9 @@ export function SwarmBoardView({
                     className="min-h-0 flex-1"
                   />
                 ) : (
-                  <div className="flex min-h-48 flex-1 flex-col items-center justify-center gap-1 p-6 text-center text-xs text-muted-foreground">
-                    <p className="text-sm font-medium text-foreground">No tasks yet</p>
-                    <p className="text-xs text-muted-foreground">
+                  <div className="flex min-h-48 flex-1 flex-col items-center justify-center gap-1 p-6 text-center text-support text-muted-foreground">
+                    <p className="text-body font-medium text-foreground">No tasks yet</p>
+                    <p className="text-support text-muted-foreground">
                       Once the main agent lists tasks, this shows which wait for which.
                     </p>
                   </div>
@@ -4440,10 +4440,10 @@ export function SwarmBoardView({
                     size={28}
                   />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs font-semibold text-foreground">
+                    <p className="truncate text-body font-semibold text-foreground">
                       @{inspectedWorker.name}
                     </p>
-                    <p className="truncate font-mono text-xs text-muted-foreground">
+                    <p className="truncate font-mono text-code text-muted-foreground">
                       {getWorkerEffectiveModel(inspectedWorker) || "default model"} ·{" "}
                       {needsPerson(inspectedWorker) ? "Needs you" : workerWord(inspectedWorker)} · {inspectedWorkerMessages.length}{" "}
                       {inspectedWorkerMessages.length === 1 ? "message" : "messages"}
@@ -4455,7 +4455,7 @@ export function SwarmBoardView({
                       setFromFilter(normalizeHandle(inspectedWorker.name));
                       setActiveTab("board");
                     }}
-                    className="rounded-md bg-well px-2 py-1 text-xs font-medium text-foreground hover:bg-well/80"
+                    className="rounded-md bg-well px-2 py-1 text-body font-medium text-foreground hover:bg-well/80"
                   >
                     Show its messages
                   </button>
@@ -4470,13 +4470,13 @@ export function SwarmBoardView({
                 </div>
 
                 {inspectedWorker.ownedSlice && (
-                  <p className="text-xs text-muted-foreground">{inspectedWorker.ownedSlice}</p>
+                  <p className="text-support text-muted-foreground">{inspectedWorker.ownedSlice}</p>
                 )}
 
                 {inspectedWorkerMessages.length > 0 && (
                   <div className="border-t border-hairline/70 pt-2 space-y-1">
                     {inspectedWorkerMessages.slice(-3).map((m) => (
-                      <p key={m.seq} className="truncate text-xs text-muted-foreground">
+                      <p key={m.seq} className="truncate text-support text-muted-foreground">
                         <span className="font-mono text-foreground">#{m.seq}</span>{" "}
                         {getCachedMessageRenderData(m).summaryInfo.summary}
                       </p>
@@ -4503,7 +4503,7 @@ export function SwarmBoardView({
               <div
                 role="group"
                 aria-label="Raw snapshot file"
-                className="inline-flex items-center gap-0.5 rounded-lg bg-well/80 p-0.5 font-mono text-xs"
+                className="inline-flex items-center gap-0.5 rounded-lg bg-well/80 p-0.5 font-mono text-code"
               >
                 {(
                   [
@@ -4537,7 +4537,7 @@ export function SwarmBoardView({
                 type="button"
                 data-testid="swarm-raw-copy"
                 onClick={() => void handleCopyRaw()}
-                className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
+                className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-body text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
               >
                 {rawCopied ? (
                   <CircleCheck aria-hidden className="size-3.5 text-add" />
@@ -4548,14 +4548,14 @@ export function SwarmBoardView({
               </button>
             </div>
 
-            <div className="text-xs tabular-nums text-muted-foreground">
+            <div className="text-support tabular-nums text-muted-foreground">
               {rawFileName} · {rawSizeLabel}
             </div>
 
             <pre
               data-testid="swarm-raw-json"
               tabIndex={0}
-              className="min-h-0 flex-1 overflow-auto rounded-xl bg-well/60 p-3.5 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-foreground/85 scrollbar-thin select-text"
+              className="min-h-0 flex-1 overflow-auto rounded-xl bg-well/60 p-3.5 font-mono text-code leading-relaxed break-words whitespace-pre-wrap text-foreground/85 scrollbar-thin select-text"
             >
               {rawJsonText || "{}"}
             </pre>
