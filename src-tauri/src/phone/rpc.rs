@@ -12183,7 +12183,8 @@ mod tests {
             .map(|v| serde_json::to_string(v).unwrap())
             .collect::<Vec<_>>()
             .join("\n");
-        std::fs::write(&log_path, format!("{joined}\n")).unwrap();
+        // One damaged byte at the start hides none of the files named after it.
+        std::fs::write(&log_path, [b"{\"seq\":0,\"text\":\"\xFF\"}\n".as_slice(), joined.as_bytes(), b"\n"].concat()).unwrap();
 
         let (host, conn, viewer) = test_phone_connection(DeviceScope::Viewer);
         let listed = dispatch_req(

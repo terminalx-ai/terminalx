@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufRead as _, BufReader, Read as _, Seek as _, SeekFrom};
+use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -1186,17 +1186,17 @@ fn scan_session_logs(session: &index::SessionEntry) -> SessionLogScan {
         let Ok(log_path) = store::log_path(&session.id, &tab.id) else {
             continue;
         };
-        let Ok(log_file) = File::open(&log_path) else {
+        // A damaged line costs itself, not the files named after it.
+        let Ok(lines) = store::log_lines(&log_path, u64::MAX) else {
             continue;
         };
-        let reader = BufReader::new(log_file);
         let tab_title = tab_display_title(tab, session);
         // Track callId -> (slug, version) for `terminalx.artifact.publish` events in this tab.
         let mut publish_calls: HashMap<String, (String, u32)> = HashMap::new();
         // Avoid duplicating items emitted by `assistant_text` when `turn_completed.finalText` repeats them.
         let mut turn_assistant_paths: HashSet<String> = HashSet::new();
 
-        for line in reader.lines().map_while(Result::ok) {
+        for line in lines {
             if line.trim().is_empty() {
                 continue;
             }
@@ -1422,10 +1422,9 @@ pub(crate) fn resolve_chat_media_token_with_tab(
     let index = index_str.parse::<usize>().ok()?;
 
     let log_path = store::log_path(&session.id, tab_id).ok()?;
-    let log_file = File::open(&log_path).ok()?;
     let seq_needle_compact = format!("\"seq\":{seq}");
     let seq_needle_spaced = format!("\"seq\": {seq}");
-    for line in BufReader::new(log_file).lines().map_while(Result::ok) {
+    for line in store::log_lines(&log_path, u64::MAX).ok()? {
         if line.trim().is_empty()
             || (!line.contains(&seq_needle_compact) && !line.contains(&seq_needle_spaced))
         {
