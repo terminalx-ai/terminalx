@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { RpcWireRequest } from "./rpc";
 import { WorkspaceRpcClient, WorkspaceRpcError, type WorkspaceConnectionState, type WorkspaceTransport } from "./workspace";
-import { MIRROR_MAX_ENTRIES, MIRROR_MAX_PAGES, MirrorManifestError, readMirrorManifest, type MirrorEntry } from "./workspaceMirror";
+import {
+  isMirrorManifestNotModified,
+  MIRROR_MAX_ENTRIES,
+  MIRROR_MAX_PAGES,
+  MirrorManifestError,
+  readMirrorManifest,
+  RemoteParentCache,
+  runBoundedConcurrency,
+  type MirrorEntry,
+} from "./workspaceMirror";
 
 type Handler = (params: Record<string, unknown>) => unknown;
 
@@ -170,5 +179,180 @@ describe("readMirrorManifest", () => {
       return page("m1", [entry("b.ts")], null, 2);
     });
     await expect(readMirrorManifest(client, { signal: controller.signal })).rejects.toMatchObject({ code: "aborted" });
+  });
+
+  it("sends knownManifestId and short-circuits notModified: true with zero entry parsing", async () => {
+    const { runtime, client } = connect((params) => {
+      if (params.knownManifestId === "m1") return { manifestId: "m1", notModified: true };
+      return page("m2", [entry("changed.ts")], null, 1);
+    });
+    const unchanged = await readMirrorManifest(client, { knownManifestId: "m1" });
+    expect(isMirrorManifestNotModified(unchanged)).toBe(true);
+    expect(unchanged).toEqual({ manifestId: "m1", notModified: true });
+    expect(runtime.sent.map((frame) => frame.params)).toEqual([{ knownManifestId: "m1" }]);
+
+    // When the server has moved on, a non-matching knownManifestId receives the full manifest.
+    const changed = await readMirrorManifest(client, { knownManifestId: "m0" });
+    expect(isMirrorManifestNotModified(changed)).toBe(false);
+    if (!isMirrorManifestNotModified(changed)) {
+      expect(changed.manifestId).toBe("m2");
+      expect(changed.entries).toEqual([entry("changed.ts")]);
+    }
+  });
+
+  it("handles an older server that ignores knownManifestId and returns full entries", async () => {
+    const all = [entry("a.ts"), entry("b.ts")];
+    const { runtime, client } = connect((params) => {
+      if (params.manifestId === undefined) return page("m1", all.slice(0, 1), 1, 2);
+      return page("m1", all.slice(1), null, 2);
+    });
+    const manifest = await readMirrorManifest(client, { knownManifestId: "m1" });
+    expect(isMirrorManifestNotModified(manifest)).toBe(false);
+    if (!isMirrorManifestNotModified(manifest)) {
+      expect(manifest.manifestId).toBe("m1");
+      expect(manifest.entries).toEqual(all);
+    }
+    expect(runtime.sent.map((frame) => frame.params)).toEqual([{ knownManifestId: "m1" }, { manifestId: "m1", cursor: 1 }]);
+  });
+
+  it("falls back to {} when an older server rejects knownManifestId with invalid_params and caches per epoch", async () => {
+    let serverSupportsKnown = false;
+    const { runtime, client } = connect((params) => {
+      if ("knownManifestId" in params) {
+        if (!serverSupportsKnown) throw refusal("invalid_params");
+        return { manifestId: "m1", notModified: true };
+      }
+      return page("m1", [entry("a.ts")], null, 1);
+    });
+
+    // First poll hits invalid_params, falls back to {}, and succeeds.
+    const first = await readMirrorManifest(client, { knownManifestId: "m1" });
+    expect(isMirrorManifestNotModified(first)).toBe(false);
+    expect(runtime.sent.map((frame) => frame.params)).toEqual([{ knownManifestId: "m1" }, {}]);
+
+    // Second poll on the same runtime epoch skips knownManifestId directly.
+    runtime.sent.length = 0;
+    const second = await readMirrorManifest(client, { knownManifestId: "m1" });
+    expect(isMirrorManifestNotModified(second)).toBe(false);
+    expect(runtime.sent.map((frame) => frame.params)).toEqual([{}]);
+
+    // After the runtime upgrades (new runtimeEpoch), knownManifestId is probed again and works.
+    serverSupportsKnown = true;
+    runtime.setState({ state: "connected", runtimeGeneration: 2, runtimeEpoch: "e2", runtimeVersion: "0.4.0", capabilities: ["fs/1", "mirror/1"], authority: "participate" });
+    runtime.sent.length = 0;
+    const upgraded = await readMirrorManifest(client, { knownManifestId: "m1" });
+    expect(upgraded).toEqual({ manifestId: "m1", notModified: true });
+    expect(runtime.sent.map((frame) => frame.params)).toEqual([{ knownManifestId: "m1" }]);
+  });
+
+  it("refuses a notModified answer for a different manifestId or when knownManifestId was not sent", async () => {
+    const mismatched = connect(() => ({ manifestId: "m2", notModified: true }));
+    await expect(readMirrorManifest(mismatched.client, { knownManifestId: "m1" })).rejects.toMatchObject({ code: "invalid" });
+
+    const unsolicited = connect(() => ({ manifestId: "m1", notModified: true }));
+    await expect(readMirrorManifest(unsolicited.client)).rejects.toMatchObject({ code: "invalid" });
+  });
+});
+
+describe("runBoundedConcurrency", () => {
+  it("caps in-flight workers at the concurrency limit and completes all items", async () => {
+    const items = Array.from({ length: 24 }, (_, index) => index);
+    let inFlight = 0;
+    let peak = 0;
+    const completed: number[] = [];
+
+    await runBoundedConcurrency(items, { concurrency: 8 }, async (item) => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, (item % 3) + 1));
+      completed.push(item);
+      inFlight -= 1;
+    });
+
+    expect(peak).toBe(8);
+    expect(completed.sort((a, b) => a - b)).toEqual(items);
+  });
+
+  it("cancels remaining items on failure and rethrows the lowest-index error deterministically", async () => {
+    const started: number[] = [];
+    await expect(
+      runBoundedConcurrency([0, 1, 2, 3, 4, 5], { concurrency: 3 }, async (item, _index, signal) => {
+        started.push(item);
+        if (item === 2) {
+          await Promise.resolve();
+          throw new Error("boom-2");
+        }
+        if (item === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          throw new Error("boom-0");
+        }
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, 30);
+          signal.addEventListener("abort", () => {
+            clearTimeout(timer);
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+          });
+        });
+      }),
+    ).rejects.toThrow("boom-0");
+    // Only the initial 3 concurrent workers should have started before aborting.
+    expect(started).toEqual([0, 1, 2]);
+  });
+
+  it("stops starting new work cleanly when the parent AbortSignal fires", async () => {
+    const controller = new AbortController();
+    const started: number[] = [];
+    await runBoundedConcurrency([0, 1, 2, 3, 4], { concurrency: 2, signal: controller.signal }, async (item) => {
+      started.push(item);
+      await Promise.resolve();
+      controller.abort();
+    });
+    expect(started).toEqual([0, 1]);
+  });
+});
+
+describe("RemoteParentCache", () => {
+  it("memoizes 100 concurrent files across 5 directories into only 5 fs.mkdir RPCs", async () => {
+    const mkdirs: string[] = [];
+    const { client } = connect((params) => {
+      mkdirs.push(String(params.path));
+      return { path: params.path, created: true };
+    });
+    const cache = new RemoteParentCache();
+    const files = Array.from({ length: 100 }, (_, index) => `dir-${index % 5}/file-${index}.ts`);
+
+    await runBoundedConcurrency(files, { concurrency: 8 }, async (path) => {
+      await cache.ensureParents(client, path);
+    });
+
+    expect(mkdirs).toHaveLength(5);
+    expect([...mkdirs].sort()).toEqual(["dir-0", "dir-1", "dir-2", "dir-3", "dir-4"]);
+
+    // Clearing forces re-creation on the next batch.
+    cache.clear();
+    await cache.ensureParents(client, "dir-0/file-0.ts");
+    expect(mkdirs).toHaveLength(6);
+  });
+
+  it("creates nested ancestor prefixes once and invalidates deleted or retried paths", async () => {
+    const mkdirs: string[] = [];
+    const { client } = connect((params) => {
+      mkdirs.push(String(params.path));
+      return { path: params.path, created: true };
+    });
+    const cache = new RemoteParentCache();
+
+    await Promise.all([
+      cache.ensureParents(client, "a/b/c/one.ts"),
+      cache.ensureParents(client, "a/b/c/two.ts"),
+      cache.ensureParents(client, "a/b/d/three.ts"),
+    ]);
+    expect(mkdirs.sort()).toEqual(["a", "a/b", "a/b/c", "a/b/d"]);
+
+    mkdirs.length = 0;
+    cache.invalidate("a/b/c");
+    await cache.ensureParents(client, "a/b/c/four.ts");
+    // Only the invalidated leaf directory is re-created; `a` and `a/b` stay cached.
+    expect(mkdirs).toEqual(["a/b/c"]);
   });
 });

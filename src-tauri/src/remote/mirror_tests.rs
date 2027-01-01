@@ -348,3 +348,75 @@ async fn the_runtimes_own_state_and_names_a_desktop_cannot_hold_are_left_out() {
     assert!(state.is_none_or(|dir| !dir.starts_with(&f.root)));
     assert!(!Path::new("/dev/shm").starts_with(&f.root));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn known_manifest_id_short_circuits_unchanged_and_relists_on_any_change() {
+    let f = fixture();
+    repository(&f.root);
+    write(&f.root, "src/app.ts", "export const v = 1;\n");
+    write(&f.root, "src/util.ts", "export const u = 1;\n");
+
+    let viewer = peer(&f.rpc, Authority::Participate, &["mirror/1"]).await;
+
+    // Legacy call without knownManifestId returns the full manifest and omits notModified.
+    let initial = call(&f.rpc, &viewer, "mirror.manifest", json!({})).await.unwrap();
+    let id1 = initial["manifestId"].as_str().unwrap().to_string();
+    assert_eq!(paths(&initial), ["README.md", "src/app.ts", "src/util.ts"]);
+    assert!(initial.get("notModified").is_none());
+
+    // Matching knownManifestId returns { manifestId, notModified: true } with entries omitted.
+    let cached = call(&f.rpc, &viewer, "mirror.manifest", json!({ "knownManifestId": id1 })).await.unwrap();
+    assert_eq!(cached["manifestId"], id1.as_str());
+    assert_eq!(cached["notModified"], true);
+    assert!(cached.get("entries").is_none());
+    assert!(cached.get("next").is_none());
+
+    // Non-matching knownManifestId returns the full manifest as usual.
+    let mismatch = call(&f.rpc, &viewer, "mirror.manifest", json!({ "knownManifestId": "00000000000000000000000000000000" })).await.unwrap();
+    assert_eq!(mismatch["manifestId"], id1.as_str());
+    assert!(mismatch.get("notModified").is_none());
+    assert_eq!(paths(&mismatch), ["README.md", "src/app.ts", "src/util.ts"]);
+
+    // File edit changes manifestId and returns full entries even when old knownManifestId is sent.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    write(&f.root, "src/app.ts", "export const v = 2;\n");
+    let edited = call(&f.rpc, &viewer, "mirror.manifest", json!({ "knownManifestId": id1 })).await.unwrap();
+    let id2 = edited["manifestId"].as_str().unwrap().to_string();
+    assert_ne!(id2, id1);
+    assert!(edited.get("notModified").is_none());
+    assert_eq!(paths(&edited), ["README.md", "src/app.ts", "src/util.ts"]);
+
+    // New matching id2 short-circuits again.
+    let cached2 = call(&f.rpc, &viewer, "mirror.manifest", json!({ "knownManifestId": id2 })).await.unwrap();
+    assert_eq!(cached2, json!({ "manifestId": id2, "notModified": true }));
+
+    // File addition changes manifestId and returns full entries.
+    write(&f.root, "src/added.ts", "export const a = 1;\n");
+    let added = call(&f.rpc, &viewer, "mirror.manifest", json!({ "knownManifestId": id2 })).await.unwrap();
+    let id3 = added["manifestId"].as_str().unwrap().to_string();
+    assert_ne!(id3, id2);
+    assert!(added.get("notModified").is_none());
+    assert_eq!(paths(&added), ["README.md", "src/added.ts", "src/app.ts", "src/util.ts"]);
+
+    // File deletion changes manifestId and returns full entries.
+    std::fs::remove_file(f.root.join("src/util.ts")).unwrap();
+    let deleted = call(&f.rpc, &viewer, "mirror.manifest", json!({ "knownManifestId": id3 })).await.unwrap();
+    let id4 = deleted["manifestId"].as_str().unwrap().to_string();
+    assert_ne!(id4, id3);
+    assert!(deleted.get("notModified").is_none());
+    assert_eq!(paths(&deleted), ["README.md", "src/added.ts", "src/app.ts"]);
+
+    // Executable bit change changes manifestId and returns full entries.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = f.root.join("src/app.ts");
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(perms.mode() | 0o111);
+        std::fs::set_permissions(&path, perms).unwrap();
+        let chmodded = call(&f.rpc, &viewer, "mirror.manifest", json!({ "knownManifestId": id4 })).await.unwrap();
+        assert_ne!(chmodded["manifestId"], id4.as_str());
+        assert!(chmodded.get("notModified").is_none());
+        assert_eq!(paths(&chmodded), ["README.md", "src/added.ts", "src/app.ts"]);
+    }
+}
