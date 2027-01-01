@@ -28,11 +28,13 @@ export function rustModule(file, read = (path) => readFileSync(join(ROOT, path),
   const name = parts.pop();
   // `#[path = "name.rs"] mod other;` in a file beside it gives the module another parent and name.
   const folder = dirname(file);
-  for (const sibling of list(folder)) {
-    if (!sibling.endsWith(".rs") || join(folder, sibling) === file) continue;
-    const declared = new RegExp(`#\\[path = "${name}\\.rs"\\]\\s*(?:#\\[[^\\]]*\\]\\s*)*(?:pub(?:\\([^)]*\\))?\\s+)?mod\\s+(\\w+)\\s*;`).exec(read(join(folder, sibling)));
+  for (const beside of list(folder)) {
+    // Git's paths have `/` on Windows too, where `join` puts `\`.
+    const sibling = `${folder}/${beside}`;
+    if (!sibling.endsWith(".rs") || sibling === file) continue;
+    const declared = new RegExp(`#\\[path = "${name}\\.rs"\\]\\s*(?:#\\[[^\\]]*\\]\\s*)*(?:pub(?:\\([^)]*\\))?\\s+)?mod\\s+(\\w+)\\s*;`).exec(read(sibling));
     if (declared) {
-      const parent = rustModule(join(folder, sibling), read, list);
+      const parent = rustModule(sibling, read, list);
       return parent ? `${parent}${declared[1]}::` : `${declared[1]}::`;
     }
   }
