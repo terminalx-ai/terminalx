@@ -202,9 +202,10 @@ fn shows_it_had(events: &[AgentEvent], seq: u64) -> bool {
     })
 }
 
-/// Whether `record`, the file an agent keeps of its conversation, has the message `text`, sent at `at`, where the log
-/// has nothing of the agent's after it: then it is the last one there. `None` where the file does not settle it, as when
-/// its last message has the same words and is older, or its end was not written whole.
+/// Whether `record`, the file an agent keeps of its conversation, has the message `text`, sent at `at`. Certain is a no
+/// only where nothing at all was written since: an agent that had a message leaves more than the message, and a form of it
+/// that is not known here must not be taken for a message that never came, which is then sent a second time. `None` where
+/// the file does not settle it: also when the same words stand there from before, or its end was not written whole.
 fn in_record(record: &Path, codex: bool, text: &str, at: &str) -> Option<bool> {
     use std::io::{Read, Seek, SeekFrom};
     const TAIL: u64 = 2 * 1024 * 1024;
@@ -213,24 +214,30 @@ fn in_record(record: &Path, codex: bool, text: &str, at: &str) -> Option<bool> {
     file.seek(SeekFrom::Start(from)).ok()?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
-    let whole = bytes.is_empty() || bytes.ends_with(b"\n");
-    let words = |text: &str| format!(" {} ", text.split_whitespace().collect::<Vec<_>>().join(" "));
     let time = |text: &str| chrono::DateTime::parse_from_rfc3339(text).ok();
-    let none = std::collections::HashSet::new();
-    let last = String::from_utf8_lossy(&bytes).lines().rev().find_map(|line| {
+    let words = |text: &str| format!(" {} ", text.split_whitespace().collect::<Vec<_>>().join(" "));
+    let (at, none) = (time(at)?, std::collections::HashSet::new());
+    let same = |said: &str| text.trim().is_empty() || words(said).contains(&words(text));
+    // Whether what was read goes back to before the message, and what it has from before and since.
+    let (mut reaches, mut same_before, mut since) = (from == 0, false, false);
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line) else { continue };
+        let Some(written) = value["timestamp"].as_str().and_then(time) else { continue };
         let mut said = Vec::new();
         if codex { codex::rollout::decode_line(line, &none, &mut said); } else { claude::transcript::decode_line(line, &none, &mut said); }
-        let text = said.into_iter().find_map(|payload| match payload { Payload::UserMessage { text, .. } => Some(text), _ => None })?;
-        Some((text, serde_json::from_str::<Value>(line).ok().and_then(|line| time(line["timestamp"].as_str()?))))
-    });
-    let Some((said, written)) = last else { return (whole && from == 0).then_some(false) };
-    let same = text.trim().is_empty() || words(&said).contains(&words(text));
-    let since = written? >= time(at)? - chrono::Duration::seconds(1);
-    match (same, since) {
-        (true, true) => Some(true),
-        (false, false) if whole => Some(false),
-        _ => None,
+        let has = said.iter().any(|payload| match payload {
+            // In a chat over pipes Claude Code writes the person's message as one of the program that started it.
+            Payload::UserMessage { text, .. } | Payload::TurnStarted { initiating_prompt: Some(text), .. } => same(text),
+            _ => false,
+        });
+        if has && written >= at - chrono::Duration::seconds(1) { return Some(true); }
+        same_before |= has;
+        reaches |= written < at;
+        // Codex notes its settings also when it has only come up.
+        since |= written >= at && value["type"] != "session_meta" && value["payload"]["type"] != "thread_settings_applied";
     }
+    let whole = bytes.is_empty() || bytes.ends_with(b"\n");
+    (whole && reaches && !same_before && !since).then_some(false)
 }
 
 /// Whether `tab`'s agent had the message `seq` (or the last one) when its turn was cut off, and which message that is.

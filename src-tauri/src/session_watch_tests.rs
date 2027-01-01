@@ -8720,18 +8720,34 @@ impl Rig {
     fn open_the_chat(&self) { self.manager.load_events_tail(SESSION, TAB, None, None, true).unwrap(); }
 }
 
-/// The tab's agent writes `text`, said to it at `at`, into the file it keeps of the conversation.
+/// The tab's agent writes `text`, said to it at `at`, into the file it keeps of the conversation: as Claude Code 2.1.358
+/// does it in a terminal and over pipes, where nobody typed it for the program, and as Codex does it.
 fn writes_down(text: &str, at: &str) {
+    let tab = index::get(SESSION).unwrap().tab(TAB).unwrap().clone();
+    let id = tab.provider_session_id.as_deref().unwrap();
+    if tab.harness == "codex" {
+        return writes_line(json!({ "timestamp": at, "type": "event_msg", "payload": { "type": "item_completed", "item": { "type": "UserMessage", "id": "user-1", "content": [{ "type": "text", "text": text, "text_elements": [] }] } } }));
+    }
+    let mut record = json!({ "timestamp": at, "parentUuid": null, "isSidechain": false, "type": "user", "uuid": "u-1", "userType": "external", "sessionId": id, "message": { "role": "user", "content": text } });
+    if tab.transport == index::AgentTransport::StructuredStdio {
+        writes_line(json!({ "timestamp": at, "type": "queue-operation", "operation": "enqueue", "sessionId": id, "content": text }));
+        writes_line(json!({ "timestamp": at, "type": "queue-operation", "operation": "dequeue", "sessionId": id }));
+        (record["turnOrigin"], record["promptId"]) = (json!("sdk"), json!("p-1"));
+    } else {
+        record["origin"] = json!({ "kind": "human" });
+    }
+    writes_line(record);
+}
+
+/// One line at the end of the file the tab's agent keeps of its conversation.
+fn writes_line(record: serde_json::Value) {
     let entry = index::get(SESSION).unwrap();
     let tab = entry.tab(TAB).unwrap();
     let id = tab.provider_session_id.as_deref().unwrap();
-    let (file, record) = if tab.harness == "codex" {
-        let day = codex::home::managed_root().unwrap().join("sessions/2026/12/31");
-        (day.join(format!("rollout-2026-12-31T10-00-00-{id}.jsonl")),
-            json!({ "timestamp": at, "type": "event_msg", "payload": { "type": "item_completed", "item": { "type": "UserMessage", "id": "user-1", "content": [{ "type": "text", "text": text, "text_elements": [] }] } } }))
+    let file = if tab.harness == "codex" {
+        codex::home::managed_root().unwrap().join(format!("sessions/2026/12/31/rollout-2026-12-31T10-00-00-{id}.jsonl"))
     } else {
-        (claude::transcript::transcript_in(&crate::agent_data::claude_projects_root().unwrap(), tab.effective_cwd(&entry.cwd), id),
-            json!({ "timestamp": at, "parentUuid": null, "isSidechain": false, "type": "user", "uuid": "u-1", "userType": "external", "sessionId": id, "origin": { "kind": "human" }, "message": { "role": "user", "content": text } }))
+        claude::transcript::transcript_in(&crate::agent_data::claude_projects_root().unwrap(), tab.effective_cwd(&entry.cwd), id)
     };
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     use std::io::Write;
@@ -8863,6 +8879,33 @@ fn a_chat_killed_before_a_later_message_arrived_does_not_do_the_task_before_agai
     chat.did("Second task.", "Second done.");
     let seq = chat.sent("Second task.");
     assert_eq!(chat.starts(seq), (false, Some(RecoveryKind::DeliveryUnconfirmed)));
+}
+
+/// "Resend last prompt" has the work done twice where the message did arrive. So a chat says that it never came only where
+/// its agent wrote nothing since, and otherwise that it is not known.
+#[test]
+fn a_chat_says_that_a_message_never_came_only_where_its_agent_wrote_nothing_since() {
+    for (harness, transport) in ENGINES {
+        for earlier in [false, true] {
+            let engine = format!("{harness}, {transport}, earlier: {earlier}");
+            let begins = || {
+                let mut chat = Killed::new(harness, transport, Some("conv-1"));
+                if earlier { chat.did("First task.", "First done."); } else { writes_line(json!({ "type": "summary" })); }
+                let seq = chat.sent("Second task.");
+                (chat, seq)
+            };
+            // The message may stand there in a form that is not known here.
+            {
+                let (chat, seq) = begins();
+                writes_line(json!({ "timestamp": index::now(), "type": "a-new-kind", "payload": { "type": "prompt", "words": "Second task." } }));
+                assert_eq!(chat.starts(seq), (false, Some(RecoveryKind::DeliveryUnconfirmed)), "{engine}");
+            }
+            // Codex notes its settings also where it has only come up.
+            let (chat, seq) = begins();
+            if harness == "codex" { writes_line(json!({ "timestamp": index::now(), "type": "event_msg", "payload": { "type": "thread_settings_applied" } })); }
+            assert_eq!(chat.starts(seq), (false, Some(RecoveryKind::Unsent)), "{engine}");
+        }
+    }
 }
 
 /// A message that arrived goes on by itself, though the agent had said nothing yet: its own file has it, or it said so.
