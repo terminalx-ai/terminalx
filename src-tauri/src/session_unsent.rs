@@ -74,13 +74,22 @@ fn the_apps_own(payload: &Value) -> bool {
 /// tab's last event: a log that cannot be read up to there does not say so.
 /// Reading stops at the first other event, which in a chat that was used is
 /// near its beginning.
-pub(super) fn only_started(log: &Path, last: u64) -> bool {
+///
+/// `transcript_known`: Codex names its transcript through a hook. Where its
+/// hooks could not be installed nothing does, and what was typed into its
+/// terminal is not known here. The log has a status line about that, so without
+/// a transcript one of those is enough not to say so.
+pub(super) fn only_started(log: &Path, last: u64, transcript_known: bool) -> bool {
     let mut read = 0;
     match crate::store::log_lines(log, u64::MAX) {
         Ok(mut lines) => lines.all(|line| {
             let Ok(event) = serde_json::from_str::<Value>(&line) else { return false };
             read = event["seq"].as_u64().unwrap_or(read);
-            matches!(event["payload"]["type"].as_str(), Some("status" | "settings_changed" | "context_window_changed"))
+            match event["payload"]["type"].as_str() {
+                Some("settings_changed" | "context_window_changed") => true,
+                Some("status") => transcript_known,
+                _ => false,
+            }
         }) && read == last,
         Err(error) => error.kind() == std::io::ErrorKind::NotFound && last == 0,
     }
@@ -651,14 +660,17 @@ mod tests {
             line(3, serde_json::json!({ "type": "status", "text": "Claude Code exited." })),
         ];
         let (_dir, path) = log(&started);
-        assert!(only_started(&path, 3));
-        assert!(!only_started(&path, 4), "what came after could not be read");
+        assert!(only_started(&path, 3, true));
+        assert!(!only_started(&path, 3, false), "a status line, and no transcript to look into");
+        let (_dir, silent) = log(&started[..2]);
+        assert!(only_started(&silent, 2, false), "a Codex nobody wrote to has no transcript yet");
+        assert!(!only_started(&path, 4, true), "what came after could not be read");
         let missing = path.with_file_name("missing.jsonl");
-        assert!(only_started(&missing, 0), "nothing was ever written");
-        assert!(!only_started(&missing, 3), "what was written is gone");
+        assert!(only_started(&missing, 0, true), "nothing was ever written");
+        assert!(!only_started(&missing, 3, true), "what was written is gone");
         let then = |last: String| {
             let (_dir, path) = log(&[started.concat(), last]);
-            only_started(&path, 4)
+            only_started(&path, 4, true)
         };
         assert!(!then(prompt(4, "hello")));
         assert!(!then(line(4, serde_json::json!({ "type": "tool_call_started", "callId": "c", "name": "Bash", "toolType": "shell", "input": {} }))));

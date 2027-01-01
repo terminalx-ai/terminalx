@@ -8519,6 +8519,19 @@ fn stopping_an_agent_that_was_never_asked_anything_does_not_warn_of_its_commands
     assert_eq!(closed(&rig), 1, "{:?}", rig.kinds());
     drop(rig);
 
+    // Codex without its hooks: nothing names its transcript, so what was typed into its terminal is not known.
+    for (notice, lines) in [(None, 0), (Some("Codex could not install its hooks here."), 1)] {
+        let rig = Rig::on(CliKind::Codex, "", None);
+        {
+            let mut rt = rig.rt.lock().unwrap();
+            let Engine::Cli(cli) = &mut rt.engine else { unreachable!() };
+            cli.tail = Arc::new(tui::Tail::unknown(codex::rollout::decode_line));
+            if let Some(text) = notice { rig.manager.publish(&mut rt, Payload::Status { text: text.into(), handoff: None }, None); }
+        }
+        rig.manager.stop(SESSION, TAB).unwrap();
+        assert_eq!(closed(&rig), lines, "{:?}", rig.kinds());
+    }
+
     // One that was at work may have left something running.
     let rig = Rig::on(CliKind::Claude, "opus", Some("medium"));
     rig.start_turn();
