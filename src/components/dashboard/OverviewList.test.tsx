@@ -177,3 +177,49 @@ it("cuts a request that is opened to be read, and offers no answer beside it", (
   expect(needs().queryByRole("button", { name: "Postgres" })).toBeNull();
   expect(needs().getByRole("button", { name: "Answer" })).toBeTruthy();
 });
+
+it("shows where a multi-tab session or SSH host session needs you, and distinguishes offline saved waits", () => {
+  const multi = session("Multi", "in_progress", {
+    tabs: [
+      { id: "t1", harness: "claude", status: "in_progress", title: "Main", created: at(5), modified: at(5), model: "", permissionMode: "default" },
+      { id: "t2", harness: "codex", status: "waiting", title: "Fix auth", created: at(5), modified: at(5), model: "", permissionMode: "default" },
+    ],
+  });
+  const offlineSsh = {
+    kind: "machine" as const,
+    id: "machine:m1:P1:s1",
+    key: "machine:m1:P1:s1" as const,
+    machineId: "m1",
+    machineName: "dev-server",
+    projectId: "P1",
+    projectKey: "machine:m1:P1" as const,
+    projectName: "api",
+    projectPath: "machine:m1:P1",
+    sessionId: "s1",
+    cwd: "api",
+    title: "Remote build",
+    created: at(5),
+    modified: at(5),
+    archived: false,
+    pinned: false,
+    connected: false,
+    ownerId: null,
+    tabs: [{ id: "t1", tabId: "t1", title: null, harness: "claude", status: "waiting" as const, live: false, unread: false, pendingApprovals: 0, waitingOn: null }],
+  };
+  show([multi, offlineSsh]);
+  expect(needs().getByText("Fix auth")).toBeTruthy();
+  expect(needs().getByText("dev-server, not connected")).toBeTruthy();
+  expect(needs().getByText("Last seen waiting for your decision")).toBeTruthy();
+});
+
+it("suppresses stale Autopilot needs notes in sessionLine while the session is actively working", async () => {
+  const { sessionLine } = await import("./sessionFacts");
+  const summary = { lastReply: "Continuing with the fix", lastPrompt: "Please fix it", waitingOn: null } as never;
+  const needsPipeline = { group: "needs" as const, headline: { label: "Needs you", tone: "warning" as const }, note: "Checks failed on previous commit.", stages: [], pr: null, checks: null, issue: null, readAt: null };
+  const workingPipeline = { ...needsPipeline, group: "working" as const, headline: { label: "In review", tone: "info" as const }, note: "Reviewer is checking the pull request." };
+  // Actively working supersedes a stale needs note, falling back to the session's own summary.
+  expect(sessionLine({ ...session("Resumed", "in_progress"), pipeline: needsPipeline }, summary)).toBe("Continuing with the fix");
+  // Idle still shows the pipeline stop note, and an active working pipeline still shows its note.
+  expect(sessionLine({ ...session("IdleStop", "completed"), pipeline: needsPipeline }, summary)).toBe("Checks failed on previous commit.");
+  expect(sessionLine({ ...session("Reviewing", "in_progress"), pipeline: workingPipeline }, summary)).toBe("Reviewer is checking the pull request.");
+});

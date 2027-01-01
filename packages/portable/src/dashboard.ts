@@ -78,9 +78,11 @@ export type SessionActivityInput = Pick<DashboardSession, "tabs" | "hasMessages"
   pipeline?: Pick<PipelineSummary, "group"> | null;
 };
 
-/** The session's pipeline moves it between columns; without one, its tabs alone decide. */
+/** The session's pipeline moves it between columns; without one, its tabs alone decide. An actively working tab (with none waiting) supersedes a pipeline stop while the turn runs. */
 export function sessionColumn(session: SessionActivityInput): ColumnId {
-  if (session.tabs.some((tab) => tab.status === "waiting") || session.pipeline?.group === "needs") return "needs";
+  if (session.tabs.some((tab) => tab.status === "waiting")) return "needs";
+  if (session.tabs.some((tab) => tab.status === "in_progress")) return "working";
+  if (session.pipeline?.group === "needs") return "needs";
   if (session.pipeline?.group === "working") return "working";
   return tabsColumn(session);
 }

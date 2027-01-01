@@ -147,8 +147,8 @@ function dismissSessionNotices(sessionId: string, tabId?: string | null) {
 function navigateToSessionTarget(sessionId: string, tabId?: string | null, paneId?: string | null) {
   // A cloud session opens on the tab that asked, and only looks: nothing wakes its workspace.
   if (isCloudKey(sessionId)) openCloudSession(sessionId, tabId ?? undefined);
-  // A session on a paired machine opens in its machine's view (PRO-346).
-  else if (isMachineKey(sessionId)) openMachineSession(sessionId);
+  // A session on a paired machine opens in its machine's view, on the tab that asked (PRO-346).
+  else if (isMachineKey(sessionId)) openMachineSession(sessionId, tabId ?? undefined);
   else {
     selectSession(sessionId);
     if (paneId) {

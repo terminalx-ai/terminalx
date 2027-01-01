@@ -2200,8 +2200,12 @@ function CloudChatTabMenu({
   const labelOf = (tab: SessionEntry["tabs"][number]) =>
     tab.title?.trim() || harnesses.find((h) => h.id === tab.harness)?.name || tab.harness;
   const otherTabs = session.tabs.filter((tab) => tab.id !== activeTab.id);
-  const otherNeedsYou = otherTabs.some((tab) => tab.status === "waiting");
+  const waitingOtherTabs = otherTabs.filter((tab) => tab.status === "waiting");
+  const otherNeedsYou = waitingOtherTabs.length > 0;
   const otherWorking = !otherNeedsYou && otherTabs.some((tab) => tab.status === "in_progress");
+  const otherNeedsLabel = otherNeedsYou
+    ? `Needs you in ${waitingOtherTabs.map(labelOf).join(", ")}`
+    : undefined;
 
   return (
     <DropdownMenu>
@@ -2209,7 +2213,8 @@ function CloudChatTabMenu({
         <button
           type="button"
           data-testid="chat-tab-menu-trigger"
-          className="tx-control ml-1 inline-flex h-6 max-w-44 shrink-0 items-center gap-1.5 rounded-md px-2 text-support text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          title={otherNeedsLabel}
+          className="tx-control ml-1 inline-flex h-6 max-w-60 shrink-0 items-center gap-1.5 rounded-md px-2 text-support text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           {(otherNeedsYou || otherWorking) && (
             <span
@@ -2218,6 +2223,7 @@ function CloudChatTabMenu({
             />
           )}
           <span className="min-w-0 truncate">{labelOf(activeTab)}</span>
+          {otherNeedsYou && <span className="shrink-0 text-warning">Needs you</span>}
           <span className="shrink-0 font-mono text-code tabular-nums text-faint">
             {activeIndex + 1}/{session.tabs.length}
           </span>

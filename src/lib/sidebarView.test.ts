@@ -156,10 +156,32 @@ describe("sidebar view choices", () => {
 });
 
 it("files a session under the status its Autopilot pipeline is at, by id or cloud key, as the Overview does", () => {
-  const rows = [{ id: "ready", tabs: [tab("completed")] }, { key: "cloud:o:w:s", tabs: [tab("idle")] }, { id: "waits", tabs: [tab("waiting")] }, { id: "merged", tabs: [tab("completed")] }];
-  const pipelines = new Map<string, { group: "needs" | "working" | null }>([["ready", { group: "needs" }], ["cloud:o:w:s", { group: "working" }], ["waits", { group: "working" }], ["merged", { group: null }]]);
+  const rows = [
+    { id: "ready", tabs: [tab("completed")] },
+    { id: "continued", tabs: [tab("in_progress")] },
+    { key: "cloud:o:w:s", tabs: [tab("idle")] },
+    { id: "waits", tabs: [tab("waiting")] },
+    { id: "merged", tabs: [tab("completed")] },
+  ];
+  const pipelines = new Map<string, { group: "needs" | "working" | null }>([
+    ["ready", { group: "needs" }],
+    ["continued", { group: "needs" }],
+    ["cloud:o:w:s", { group: "working" }],
+    ["waits", { group: "working" }],
+    ["merged", { group: null }],
+  ]);
   const names = (groups: { status: string; sessions: { id?: string; key?: string }[] }[]) => groups.map((group) => [group.status, group.sessions.map((row) => row.id ?? row.key)]);
-  expect(names(groupSessionsByStatus(rows, undefined, pipelines))).toEqual([["needs_attention", ["ready", "waits"]], ["running", ["cloud:o:w:s"]], ["unread", ["merged"]]]);
+  // An actively working turn supersedes a stale Autopilot "needs" stop, while an idle/completed session still shows under Needs attention.
+  expect(names(groupSessionsByStatus(rows, undefined, pipelines))).toEqual([
+    ["needs_attention", ["ready", "waits"]],
+    ["running", ["continued", "cloud:o:w:s"]],
+    ["unread", ["merged"]],
+  ]);
   // Without pipelines, exactly the tabs' own.
-  expect(names(groupSessionsByStatus(rows))).toEqual([["needs_attention", ["waits"]], ["unread", ["ready", "merged"]], ["idle", ["cloud:o:w:s"]]]);
+  expect(names(groupSessionsByStatus(rows))).toEqual([
+    ["needs_attention", ["waits"]],
+    ["running", ["continued"]],
+    ["unread", ["ready", "merged"]],
+    ["idle", ["cloud:o:w:s"]],
+  ]);
 });

@@ -40,7 +40,7 @@ export interface IslandWait extends OpenWait {
 }
 
 /** Something else that waits: a run's plan, a bot's question, a chat on another computer, a helper's request. It has no card, and is counted. */
-export interface IslandOther { id: string; agent: string; title: string; project: string; since: number | null; failed: boolean }
+export interface IslandOther { id: string; agent: string; title: string; project: string; since: number | null; failed: boolean; state?: string }
 
 /** A turn that ended while its session was not being looked at. */
 export interface IslandNews { sessionId: string; tabId: string; at: number; tookMs: number | null }
@@ -69,7 +69,8 @@ export interface IslandInput {
   muted: (session: SessionEntry, tabId: string) => boolean;
 }
 
-const MOST_ROWS = 5;
+/** Cap the IPC payload while letting the native island scroll past the 5 visible rows. */
+const MOST_ROWS = 100;
 const NEWS_MS = 5000;
 /** What fits on one line of the island. The Overview's own limit is longer; an answer that is cut must not be pressed. */
 const LONGEST_ANSWER = 44;
@@ -156,13 +157,25 @@ function list(input: IslandInput, waiting: readonly Waiting[], working: readonly
   const count = waiting.length + others.length;
   // Names are what the reader asked not to show; a list without them says no more than the mark.
   if (input.shows === "nothing" || (!count && !working.length)) return undefined;
-  const row = (session: SessionEntry, tab: TabEntry | undefined, state: string, tone: IslandTone, since: number | null): IslandRow =>
-    ({ id: session.id, agent: tab?.harness ?? "", title: input.sessionTitle(session), project: input.projectName(session), state, tone, since });
+  const row = (session: SessionEntry, tab: TabEntry | undefined, state: string, tone: IslandTone, since: number | null): IslandRow => {
+    const project = input.projectName(session);
+    const tabTitle = session.tabs.length > 1 ? tab?.title?.trim() : null;
+    const where = tabTitle && tabTitle !== input.sessionTitle(session).trim() ? `${project} · ${tabTitle}` : project;
+    return { id: session.id, agent: tab?.harness ?? "", title: input.sessionTitle(session), project: where, state, tone, since };
+  };
   const rows = [
     ...waiting.map(({ session, tabs, waits, failed }) => failed
       ? row(session, tabs[0], "Setup failed", "failed", waits[0]?.since ?? null)
       : row(session, tabs[0], input.shows === "everything" && waits.some((wait) => wait.ask) ? "Needs approval" : "Needs you", "waiting", waits[0]?.since ?? null)),
-    ...others.map(({ failed, id, agent, title, project, since }): IslandRow => ({ id: otherRowId(id), agent, title, project, state: failed ? "Stopped" : "Needs you", tone: failed ? "failed" : "waiting", since })),
+    ...others.map(({ failed, id, agent, title, project, since, state }): IslandRow => ({
+      id: otherRowId(id),
+      agent,
+      title,
+      project,
+      state: input.shows === "everything" ? (state ?? (failed ? "Stopped" : "Needs you")) : (failed ? "Stopped" : "Needs you"),
+      tone: failed ? "failed" : "waiting",
+      since,
+    })),
     ...working.map((session) => row(session, session.tabs.find((tab) => tab.status === "in_progress"), "Working", "working", input.workingSince.get(session.id) ?? null)),
   ].slice(0, MOST_ROWS);
   const works = `${working.length} working`;

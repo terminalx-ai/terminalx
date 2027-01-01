@@ -238,9 +238,11 @@ export function classifyHostSessionLane(
   const status = precomputedStatus ?? sessionStatus(input);
   const manual = session.manualStatus != null ? normalizeManualStatus(session.manualStatus) : null;
 
-  // As the desktop's board (`sessionColumn`): an agent that waits comes first, then what the session's pipeline is at.
+  // As the desktop's board (`sessionColumn`): an agent that waits comes first, then active work, then what the session's pipeline is at.
   const pipeline = session.pipeline ? pipelineGroup(session.pipeline) : null;
-  if (pipeline && !(NEEDS_YOU_STATUS_IDS.has(status.id) && status.id !== "merge_conflict")) {
+  const activeTurn = (session.tabs ?? []).some((tab) => tab.status === "in_progress")
+    && !(session.tabs ?? []).some((tab) => tab.status === "waiting");
+  if (pipeline && !(NEEDS_YOU_STATUS_IDS.has(status.id) && status.id !== "merge_conflict") && !(pipeline === "needs" && activeTurn)) {
     return pipeline === "needs"
       ? { lane: "needs_you", urgency: session.pipeline?.state === "readyToMerge" ? 2 : 1, status }
       : { lane: "working", urgency: 0, status };

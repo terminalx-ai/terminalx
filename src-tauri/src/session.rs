@@ -6527,10 +6527,11 @@ impl SessionManager {
             });
         }
 
-        // If the previous turn stalled and raised `RecoveryKind::Timeout`, let a
-        // fresh user prompt ("continue") clear the stale recovery banner and
-        // dispatch immediately instead of sitting queued behind the timed-out turn.
-        if !needs_start && rt.turn_open && rt.recovery == Some(RecoveryKind::Timeout) {
+        // If the previous turn stalled or entered recovery without an open
+        // permission ask, let a fresh user prompt ("continue") clear the stale
+        // recovery banner and dispatch immediately instead of sitting queued
+        // behind the broken turn and keeping TabStatus::Waiting.
+        if !needs_start && rt.turn_open && rt.recovery.is_some() && rt.pending.is_empty() {
             rt.stalled_at = None;
             rt.recovery = None;
             self.recovery_cleared(&mut rt, "user_continued");
@@ -6555,11 +6556,9 @@ impl SessionManager {
         // surfaces mid-turn waiting state instead of tearing the turn in two.
         let steered_in_turn = steering_mid_turn && !answering_synthetic_tool_ask;
 
-        // If the driver restarted while a synthetic `tool-ask:` card was open
-        // and the user replies directly in chat, clear the stale card now.
-        // When steering an already-live driver, drop the synthetic entry from
-        // `rt.pending` immediately so row status moves from Needs attention to
-        // Running at once while the driver emits `RuntimeRequestResolved`.
+        // If the driver restarted while any ask was open (synthetic or from the
+        // dead previous process), clear those stale asks so row status never
+        // stays stuck on Needs approval / Needs you once the new turn starts.
         if answering_synthetic_tool_ask {
             if needs_start {
                 let stale_ids: Vec<String> = rt.pending.drain().map(|(id, _)| id).collect();
@@ -6579,6 +6578,8 @@ impl SessionManager {
             } else if steering_mid_turn {
                 rt.pending.clear();
             }
+        } else if needs_start && !rt.pending.is_empty() {
+            self.clear_asks_cancelling_mcp_questions(&mut rt);
         }
 
         if !needs_start && rt.turn_open && !steering_mid_turn {
@@ -8823,6 +8824,9 @@ impl SessionManager {
         }
         if status != TabStatus::Waiting {
             rt.stalled_at = None;
+            if rt.pending.is_empty() {
+                LAST_PENDING.lock().unwrap_or_else(|error| error.into_inner()).remove(&rt.key());
+            }
             if rt.recovery.take().is_some() {
                 // What took it down, as far as this can tell: the agent's
                 // own progress a moment ago, a send or a recovery that set
@@ -11629,6 +11633,9 @@ impl SessionManager {
 
         let tab_cwd = tab.effective_cwd(&entry.cwd);
         if rt.child.is_none() {
+            if !rt.pending.is_empty() {
+                self.clear_asks_cancelling_mcp_questions(&mut rt);
+            }
             match HarnessId::parse(&tab.harness) {
                 HarnessId::Claude | HarnessId::Codex => bail!("that agent runs its own CLI"),
                 HarnessId::ClaudeCloud | HarnessId::CodexCloud => bail!("cloud chats run on structured stdio"),
@@ -17914,6 +17921,9 @@ impl SessionManager {
         }
         let tab = entry.tab(&rt.tab_id).ok_or_else(|| anyhow!("tab not found"))?;
         let started = self.start_cli(&mut rt, rt_arc, entry, tab, true)?;
+        if started && !rt.pending.is_empty() {
+            self.clear_asks_cancelling_mcp_questions(&mut rt);
+        }
         if !started && matches!(&rt.engine, Engine::Cli(p) if p.harness == CliKind::Claude) {
             Self::answer_for_a_ticket(entry, tab, account_dirs(CliKind::Claude, Some(tab)).0.as_deref());
         }
@@ -19283,6 +19293,14 @@ impl SessionManager {
                         if !was_open || p.turn_tail.is_closed() {
                             p.turn_tail.opened_by_hook();
                         }
+                        if !was_open {
+                            p.input.made_waiting = false;
+                        }
+                    }
+                    // A prompt accepted by the CLI clears any stale terminal-prompt wait,
+                    // evicting `self.screen_prompts` and emitting `TerminalPrompt { prompt: None }`.
+                    if !was_open {
+                        self.screen_prompt_is(&mut rt, None);
                     }
                 } else {
                     if !rt.turn_open {
@@ -20903,6 +20921,57 @@ mod tests {
         rt.engine = structured(ProviderKind::Codex);
         assert!(!manager.set_aside_signed_out_structured(&mut rt, false));
         assert!(matches!(rt.engine, Engine::StructuredStdio(_)));
+    }
+
+    #[test]
+    fn set_status_evicts_last_pending_cache_when_tab_leaves_waiting() {
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let entry_id = "sess-evict-last-pending";
+        let tab_id = "tab-evict-last-pending";
+        index::save(&[serde_json::from_value(json!({
+            "id": entry_id,
+            "projectPath": tmp.path(),
+            "cwd": tmp.path(),
+            "title": "evict-last-pending",
+            "created": index::now(),
+            "modified": index::now(),
+            "tabs": [{"id": tab_id, "harness": "claude", "model": "", "permissionMode": "manual", "created": index::now()}]
+        }))
+        .unwrap()])
+        .unwrap();
+        let manager = SessionManager::new(
+            Arc::new(crate::sink::BroadcastSink::new(16)),
+            Arc::new(crate::sink::NoObserver),
+            Arc::new(crate::harness::host::Host::new()),
+            Arc::new(crate::pty::Terminals::new()),
+            Arc::new(Default::default()),
+            Arc::new(Default::default()),
+            crate::hooks::prepare_control().unwrap(),
+        );
+        let rt_arc = manager.runtime(entry_id, tab_id).unwrap();
+        {
+            let mut rt = rt_arc.lock().unwrap();
+            rt.pending.insert(
+                "req-stale".into(),
+                PendingAsk {
+                    tool_use_id: "tu-1".into(),
+                    tool_name: "Bash".into(),
+                    input: json!({"command": "ls"}),
+                    suggestions: Vec::new(),
+                },
+            );
+            manager.set_status(&mut rt, TabStatus::Waiting);
+        }
+        // Populate LAST_PENDING with the active ask.
+        assert_eq!(manager.pending_permissions_now().len(), 1);
+
+        // Once the ask is cleared and the tab starts working again, even while the runtime lock
+        // is held (WouldBlock), pending_permissions_now must not resurrect the stale ask.
+        let mut rt = rt_arc.lock().unwrap();
+        rt.pending.clear();
+        manager.set_status(&mut rt, TabStatus::InProgress);
+        assert!(manager.pending_permissions_now().is_empty());
     }
 
     #[test]

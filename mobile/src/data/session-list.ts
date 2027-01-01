@@ -60,7 +60,10 @@ function pipelineMark(pipeline: PipelineFacts): RowMark {
 function sessionRowStatus(session: SessionSummary): RowStatus {
   const row = rowStatus(sessionStatus(statusInput(session)));
   const { pipeline } = session;
+  const activeTurn = (session.tabs ?? []).some((tab) => tab.status === "in_progress")
+    && !(session.tabs ?? []).some((tab) => tab.status === "waiting");
   if (!pipeline || needsYou(row.status) || row.status.id === "setup_failed") return row;
+  if (activeTurn && pipelineGroup(pipeline) === "needs") return row;
   const { label } = pipelineListHeadline(pipeline);
   return { status: row.status, mark: pipelineMark(pipeline), words: pipeline.pr ? `${label} · PR #${pipeline.pr.number}` : label };
 }
@@ -109,12 +112,15 @@ export function liveStatusOf(session: SessionSummary): LiveStatusGroup {
   const tabs = session.tabs ?? [];
   const statusTabs = session.rowStatus?.tabs ?? [];
   const pipeline = session.pipeline ? pipelineGroup(session.pipeline) : null;
-  if (pipeline === "needs") return "needs_attention";
+  let activeTurn = false;
   let running = pipeline === "working";
 
   for (const tab of tabs) {
     if (tab.status === "waiting") return "needs_attention";
-    if (tab.status === "in_progress") running = true;
+    if (tab.status === "in_progress") {
+      activeTurn = true;
+      running = true;
+    }
   }
 
   const hasWaitingTab = tabs.some((tab) => tab.status === "waiting");
@@ -128,11 +134,16 @@ export function liveStatusOf(session: SessionSummary): LiveStatusGroup {
     if ((tabs.length === 0 && tab.status === "waiting") || activityGroup === "needs_attention") {
       return "needs_attention";
     }
-    if ((tabs.length === 0 && tab.status === "in_progress") || activityGroup === "running") {
+    if (tabs.length === 0 && tab.status === "in_progress") {
+      activeTurn = true;
+      running = true;
+    } else if (activityGroup === "running") {
       running = true;
     }
   }
 
+  if (activeTurn) return "running";
+  if (pipeline === "needs") return "needs_attention";
   if (running) return "running";
   if (visibleSessionTabs(session).some(tabUnread)) return "unread";
   return "idle";
@@ -306,7 +317,7 @@ function chatRow(session: SessionSummary, aside: boolean): ChatRow {
     status,
     liveStatus,
     unread,
-    needsYou: needsYou(status.status) || (!!session.pipeline && pipelineGroup(session.pipeline) === "needs"),
+    needsYou: needsYou(status.status) || (liveStatus === "needs_attention" && !!session.pipeline && pipelineGroup(session.pipeline) === "needs"),
     pinned: session.pinned === true,
     pinnedRank: session.pinned === true && typeof session.pinnedRank === "number" && Number.isFinite(session.pinnedRank) ? session.pinnedRank : null,
     archived: session.archived === true,
