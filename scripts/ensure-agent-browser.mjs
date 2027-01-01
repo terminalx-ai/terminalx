@@ -5,13 +5,14 @@
 // copies are git-ignored. `cargo test` and `clippy` do not need it: build.rs
 // writes a stand-in when nothing is there.
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readSync, realpathSync, renameSync, statSync, unlinkSync, utimesSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const out = join(root, "src-tauri", "binaries");
+const HASH_CHUNK_BYTES = 1024 * 1024;
 
 // npm binary name → Rust target triple Tauri expects in the file name.
 export const PLATFORMS = {
@@ -22,13 +23,30 @@ export const PLATFORMS = {
   "win32-x64": "x86_64-pc-windows-msvc",
 };
 
-export function sha256File(path) {
-  return createHash("sha256").update(readFileSync(path)).digest("hex");
+export function sha256File(filePath) {
+  const hash = createHash("sha256");
+  const fd = openSync(filePath, "r");
+  const buffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
+  try {
+    let bytesRead = 0;
+    while ((bytesRead = readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+      hash.update(bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead));
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return hash.digest("hex");
 }
 
 export function isTargetFresh(source, target) {
   if (!existsSync(target)) return false;
-  if (statSync(target).size !== statSync(source).size) return false;
+  const targetStat = statSync(target);
+  const sourceStat = statSync(source);
+  if (!target.endsWith(".exe") && process.platform !== "win32" && (targetStat.mode & 0o111) === 0) return false;
+  if (targetStat.size !== sourceStat.size) return false;
+  // Fast path: when size and mtime match the copied npm binary, skip reading
+  // 10-30 MB from disk; any metadata mismatch falls back to streaming SHA-256.
+  if (Math.abs(targetStat.mtimeMs - sourceStat.mtimeMs) < 0.01) return true;
   return sha256File(target) === sha256File(source);
 }
 
@@ -52,8 +70,12 @@ export function syncAgentBrowser({ wanted, binDir, outDir = out, version = "unkn
     if (!fresh) {
       const tmp = `${target}.tmp.${process.pid}`;
       try {
+        const sourceStat = statSync(source);
         copyFileSync(source, tmp);
         if (!ext) chmodSync(tmp, 0o755);
+        // Stamp the source mtime onto the target before publishing so later
+        // builds hit the (size, mtimeMs) fast path without re-hashing.
+        utimesSync(tmp, sourceStat.atimeMs / 1000, sourceStat.mtimeMs / 1000);
         renameSync(tmp, target);
       } catch (err) {
         try { unlinkSync(tmp); } catch {}

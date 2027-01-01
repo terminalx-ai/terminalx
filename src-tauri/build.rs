@@ -259,6 +259,15 @@ fn link_clang_builtins() {
 }
 
 #[cfg(all(target_os = "macos", feature = "desktop"))]
+fn apple_clang_target(target: &str) -> Option<&'static str> {
+    match target {
+        "aarch64-apple-darwin" => Some("arm64-apple-darwin"),
+        "x86_64-apple-darwin" => Some("x86_64-apple-darwin"),
+        _ => None,
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "desktop"))]
 fn compile_ios_simulator_bridge() {
     use std::path::PathBuf;
     use std::process::Command;
@@ -269,25 +278,60 @@ fn compile_ios_simulator_bridge() {
     let obj = out_dir.join("tx_ios_sim.o");
     let lib = out_dir.join("libtx_ios_sim.a");
 
-    let status = Command::new("clang")
-        .args(["-fobjc-arc", "-O2", "-c", src, "-o"])
-        .arg(&obj)
-        .status()
-        .expect("invoke clang for ios_native.m");
-    assert!(status.success(), "clang failed compiling {src}");
+    // Reuse the archived bridge when build.rs re-runs for an unrelated input so
+    // warm builds avoid re-invoking clang and ar on every Cargo pass.
+    if !is_up_to_date(&lib, std::path::Path::new(src)) {
+        let mut clang = Command::new("clang");
+        if let Ok(target) = std::env::var("TARGET") {
+            if let Some(apple_target) = apple_clang_target(&target) {
+                clang.args(["-target", apple_target]);
+            }
+        }
+        let status = clang
+            .args(["-fobjc-arc", "-O2", "-c", src, "-o"])
+            .arg(&obj)
+            .status()
+            .expect("invoke clang for ios_native.m");
+        assert!(status.success(), "clang failed compiling {src}");
 
-    let ar_status = Command::new("ar")
-        .args(["rcs"])
-        .arg(&lib)
-        .arg(&obj)
-        .status()
-        .expect("invoke ar for libtx_ios_sim.a");
-    assert!(ar_status.success(), "ar failed archiving libtx_ios_sim.a");
+        let tmp_lib = out_dir.join(format!("libtx_ios_sim.a.tmp-{}", std::process::id()));
+        let _ = std::fs::remove_file(&tmp_lib);
+        let ar_status = Command::new("ar")
+            .args(["rcs"])
+            .arg(&tmp_lib)
+            .arg(&obj)
+            .status()
+            .expect("invoke ar for libtx_ios_sim.a");
+        if !ar_status.success() {
+            let _ = std::fs::remove_file(&tmp_lib);
+            panic!("ar failed archiving libtx_ios_sim.a");
+        }
+        std::fs::rename(&tmp_lib, &lib).expect("publish libtx_ios_sim.a");
+    }
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=tx_ios_sim");
     for fw in ["IOSurface", "CoreImage", "CoreGraphics", "ImageIO", "Foundation"] {
         println!("cargo:rustc-link-lib=framework={fw}");
+    }
+}
+
+/// Returns true when `output` exists, is non-empty, and is at least as new as
+/// `source`, allowing build.rs to skip redundant native recompilations.
+#[cfg(feature = "desktop")]
+fn is_up_to_date(output: &std::path::Path, source: &std::path::Path) -> bool {
+    let Ok(out_meta) = std::fs::metadata(output) else {
+        return false;
+    };
+    if out_meta.len() == 0 {
+        return false;
+    }
+    let Ok(src_meta) = std::fs::metadata(source) else {
+        return false;
+    };
+    match (out_meta.modified(), src_meta.modified()) {
+        (Ok(out_time), Ok(src_time)) => out_time >= src_time,
+        _ => false,
     }
 }
 
@@ -311,6 +355,12 @@ fn ensure_terminalx_launcher() {
     let source = "../native/terminalx-launcher/main.rs";
     println!("cargo:rerun-if-changed={source}");
     let output = format!("binaries/terminalx-{target}");
+    // Keep a launcher already built by scripts/build-terminalx-launcher.mjs or
+    // an earlier build.rs run so Cargo avoids duplicate rustc work and keeps
+    // the sidecar's stamp valid across launches.
+    if is_up_to_date(std::path::Path::new(&output), std::path::Path::new(source)) {
+        return;
+    }
     let temporary = format!("{output}.tmp-{}", std::process::id());
     std::fs::create_dir_all("binaries").expect("create sidecar directory");
     let status = std::process::Command::new(std::env::var_os("RUSTC").expect("Cargo rustc"))

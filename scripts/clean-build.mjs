@@ -22,7 +22,7 @@
 //   node scripts/clean-build.mjs --dry-run    report what would go
 //   node scripts/clean-build.mjs --all        remove every build dir; a cold build follows
 //
-//   --keep <n>          builds to keep per crate (default 3)
+//   --keep <n>          builds to keep per crate (default 6)
 //   --idle-days <n>     drop a side target dir idle this long (default 14)
 //   --target-dir <dir>  default $CARGO_TARGET_DIR, else src-tauri/target
 //   --quiet             print only when something was removed, never fail
@@ -36,8 +36,10 @@ import { fileURLToPath } from 'node:url'
 
 const repoRoot = path.resolve(import.meta.dirname, '..')
 const DAY_MS = 24 * 60 * 60 * 1000
+const DEFAULT_KEEP = 6
 const TEMP_DIR = /^(?:rmeta|rustc)[A-Za-z0-9]{6}$/
 const INCREMENTAL_DIR = /^(.+)-[0-9a-z]{8,}$/
+const TARGET_TRIPLE_DIR = /^(aarch64|x86_64|i686|armv7|arm64)-(apple-darwin|unknown-linux-(gnu|musl)|pc-windows-(msvc|gnu))$/
 
 function entries(dir) {
   try {
@@ -204,7 +206,7 @@ export function planProfile(profileDir, { crates, keep, now }) {
  * The whole plan for a target dir: a list of steps, each naming the paths to
  * remove and why. `busy(dir)` says a running process is using that dir.
  */
-export function planClean(targetDir, { crates, keep = 3, idleDays = 14, all = false, now = Date.now(), busy = () => false }) {
+export function planClean(targetDir, { crates, keep = DEFAULT_KEEP, idleDays = 14, all = false, now = Date.now(), busy = () => false }) {
   const { profiles, sides } = findTargets(targetDir)
   const steps = []
   if (all) {
@@ -228,6 +230,13 @@ export function planClean(targetDir, { crates, keep = 3, idleDays = 14, all = fa
   }
   for (const dir of profiles) prune(dir)
   for (const side of sides) {
+    // Standard Rust target-triple directories hold cross-compile dependency caches
+    // (such as x86_64-apple-darwin for universal builds). Never wipe them whole via
+    // idleDays; prune only stale local-crate artifacts inside their profiles.
+    if (TARGET_TRIPLE_DIR.test(path.basename(side.dir))) {
+      side.profiles.forEach(prune)
+      continue
+    }
     const idle = Math.floor((now - lastBuilt(side)) / DAY_MS)
     if (idle < idleDays) side.profiles.forEach(prune)
     else if (busy(side.dir)) steps.push({ dir: side.dir, skipped: 'in use' })
@@ -237,13 +246,13 @@ export function planClean(targetDir, { crates, keep = 3, idleDays = 14, all = fa
 }
 
 /** Removes what the plan names and returns the bytes freed per step. */
-export function applyPlan(steps, { dryRun = false } = {}) {
+export function applyPlan(steps, { dryRun = false, measureSize = true } = {}) {
   const links = new Map()
   return steps.map((step) => {
     if (step.skipped) return { ...step, bytes: 0 }
     let bytes = 0
     for (const file of step.paths) {
-      bytes += sizeOf(file, links)
+      if (measureSize) bytes += sizeOf(file, links)
       if (!dryRun) rmSync(file, { recursive: true, force: true })
     }
     return { ...step, bytes }
@@ -298,7 +307,7 @@ function main(args) {
   const quiet = args.includes('--quiet')
   const dryRun = args.includes('--dry-run')
   const all = args.includes('--all')
-  const keep = count(args, '--keep', 3)
+  const keep = count(args, '--keep', DEFAULT_KEEP)
   const idleDays = count(args, '--idle-days', 14)
   const targetDir = path.resolve(option(args, '--target-dir', process.env.CARGO_TARGET_DIR ?? path.join(repoRoot, 'src-tauri', 'target')))
   if (!existsSync(targetDir)) {
@@ -312,19 +321,27 @@ function main(args) {
     all,
     busy: busyDirs(),
   })
-  const done = applyPlan(steps, { dryRun })
+  // Quiet non-dry-run housekeeping (such as `pnpm tauri:dev` startup) skips the
+  // recursive `sizeOf()` filesystem walk so pruning does not traverse every file twice.
+  const measureSize = dryRun || !quiet
+  const done = applyPlan(steps, { dryRun, measureSize })
   const freed = done.reduce((sum, step) => sum + step.bytes, 0)
-  if (quiet && !freed) return
+  const removed = done.some((step) => !step.skipped && step.paths?.length)
+  if (quiet && !removed) return
   console.log(`clean-build: ${targetDir}${dryRun ? ' (dry run)' : ''}`)
   for (const step of done) {
     const name = path.relative(targetDir, step.dir)
     if (step.skipped) {
       if (!quiet) console.log(`  ${name}: ${step.skipped}, left alone`)
-    } else {
+    } else if (measureSize) {
       console.log(`  ${name}: ${step.why} (${formatBytes(step.bytes)})`)
+    } else {
+      console.log(`  ${name}: ${step.why}`)
     }
   }
-  console.log(freed ? `${dryRun ? 'would free' : 'freed'} ${formatBytes(freed)}` : 'nothing to remove')
+  if (measureSize) {
+    console.log(freed ? `${dryRun ? 'would free' : 'freed'} ${formatBytes(freed)}` : 'nothing to remove')
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
