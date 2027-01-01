@@ -35,26 +35,34 @@ def build_command(release: Release) -> list[str]:
             '--config', str(release.record('signing-config.json')), '--', '--locked']
 
 
-def build_env(release: Release, runner: Runner, env=os.environ) -> tuple[dict[str, str], str]:
+def build_env(
+    release: Release,
+    runner: Runner,
+    env=os.environ,
+    *,
+    allow_waived_checks: bool = False,
+) -> tuple[dict[str, str], str]:
     identity = credentials.signing_identity(runner, env)
     notary = credentials.notary_key(env)
     # Verify the updater key exists upfront before running the long build,
     # without exposing it to the build process environment.
     credentials.updater_key(env)
     build = {k: v for k, v in env.items() if k not in _BUILD_STRIPPED_ENV}
+    # Release builds inherit `[profile.release]` from src-tauri/Cargo.toml
+    # (opt-level = 2, lto = false, codegen-units = 64) rather than forcing fat LTO.
     build.update({
         'CARGO_TARGET_DIR': str(release.target_dir),
         'TERMINALX_MAC_RELEASE': '1',
         'APPLE_SIGNING_IDENTITY': identity,
-        # The shipped app keeps full-fat release optimisation. Cargo's
-        # `[profile.release]` default is thin LTO + parallel codegen for fast
-        # local builds; these restore fat LTO + a single codegen unit so the
-        # released binary is as optimised/small as before (the Windows and
-        # Linux release workflows set the same overrides). See src-tauri/Cargo.toml.
-        'CARGO_PROFILE_RELEASE_LTO': 'fat',
-        'CARGO_PROFILE_RELEASE_CODEGEN_UNITS': '1',
         **notary.tauri_env(),
     })
+    if allow_waived_checks:
+        # Waived-check builds did not run `source.check`, so pre-build must still run `tsc`.
+        build.pop('TERMINALX_SKIP_PREBUILD_TSC', None)
+    else:
+        # `source.check` already ran `tsc --noEmit` on the exact pinned commit, so
+        # `scripts/prepare-desktop.mjs --build` can skip the redundant third typecheck.
+        build['TERMINALX_SKIP_PREBUILD_TSC'] = '1'
     return build, identity
 
 
@@ -97,7 +105,7 @@ def package_and_sign_updater(release: Release, runner: Runner, env=os.environ) -
 def build(release: Release, runner: Runner, env=os.environ, *, allow_waived_checks: bool = False) -> dict:
     source = pinned_source(release, runner)
     require_checks_passed(release, source, allow_waived=allow_waived_checks)
-    build_environment, identity = build_env(release, runner, env)
+    build_environment, identity = build_env(release, runner, env, allow_waived_checks=allow_waived_checks)
     write_json(release.record('signing-config.json'), {'bundle': {'macOS': {'signingIdentity': identity}}})
     # A DMG or archive left by an earlier, failed build must never be mistaken for this one.
     for stale in (release.bundle / 'dmg', release.bundle / 'macos'):

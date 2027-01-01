@@ -1160,14 +1160,41 @@ class NextestProfile(unittest.TestCase):
 
 
 RELEASE_DESKTOP = ROOT / ".github/workflows/release-desktop.yml"
+RELEASE_SERVE = ROOT / ".github/workflows/release-serve.yml"
 RELEASE_DESKTOP_SECRETS = {("plan", "secrets"), ("sign-windows", "import-cert"), ("sign-updater", "Sign for the updater")}
+RELEASE_DESKTOP_BUILD_JOBS = ("build-windows", "build-linux")
+RELEASE_CARGO_CLEAN = "cargo clean --locked --release -p raccoon -p terminalx-serve"
+
+
+def _validate_release_cargo_cache(job_name, job, expected_prefix):
+    steps = job["steps"]
+    restores = [s for s in steps if s.get("id") == "cargo-cache"]
+    saves = [(i, s) for i, s in enumerate(steps) if s.get("name") == "Save the cargo cache"]
+    assert len(restores) == 1, f"{job_name}: expected one cargo-cache restore step"
+    restore = restores[0]
+    assert "/restore@" in restore.get("uses", ""), f"{job_name}: cargo cache must use actions/cache/restore"
+    key = restore.get("with", {}).get("key", "")
+    assert key.startswith(expected_prefix) and "${{ steps.toolchain.outputs.rustc }}" in key and LOCK in key, f"{job_name}: cargo cache key must name prefix, compiler, and Cargo.lock"
+    assert any(s.get("id") == "toolchain" and 'echo "rustc=$(rustc --version' in s.get("run", "") for s in steps), f"{job_name}: cargo cache must name the compiler"
+    assert len(saves) == 1, f"{job_name}: expected one cargo-cache save step"
+    save_idx, save = saves[0]
+    assert "/save@" in save.get("uses", ""), f"{job_name}: cargo save must use actions/cache/save"
+    assert save.get("with", {}).get("key") == "${{ steps.cargo-cache.outputs.cache-primary-key }}", f"{job_name}: save must use restored primary key"
+    clean = steps[save_idx - 1]
+    assert clean.get("name") == "Leave this crate's own output out of the cache", f"{job_name}: cargo clean must immediately precede save"
+    assert clean.get("working-directory") == "src-tauri", f"{job_name}: cargo clean must run in src-tauri"
+    assert RELEASE_CARGO_CLEAN in clean.get("run", ""), f"{job_name}: cargo clean must strip release artifacts of raccoon and terminalx-serve"
+    assert CACHE_MISS in clean.get("if", ""), f"{job_name}: clean/save must run only on a Cargo.lock miss"
+    assert save.get("if") == save_condition(clean), f"{job_name}: cargo cache save must require clean step success"
 
 
 def validate_release_desktop(workflow):
     triggers = workflow["on"]
     assert set(triggers) == {"release", "workflow_dispatch"}, "a desktop release runs only for a release or by hand"
     assert workflow["permissions"] == {"contents": "read"}, "the workflow's token is read-only"
-    for name, job in workflow["jobs"].items():
+    jobs = workflow["jobs"]
+    assert "build" not in jobs and set(RELEASE_DESKTOP_BUILD_JOBS) <= jobs.keys(), "Windows and Linux builds run as separate parallel jobs"
+    for name, job in jobs.items():
         assert "timeout-minutes" in job, f"{name} has no time limit"
         if name == "publish":
             assert job.get("permissions") == {"contents": "write"}, "publish writes only contents"
@@ -1182,20 +1209,79 @@ def validate_release_desktop(workflow):
                 assert step.get("with", {}).get("persist-credentials") == "false", "checkout token persisted"
             if action.startswith("actions/setup-node@"):
                 assert "cache" not in step.get("with", {}), "implicit shared Node cache"
+            if action.startswith("actions/cache"):
+                assert "/restore@" in action or "/save@" in action, f"{name}: self-saving actions/cache is disallowed"
+            if action.startswith("actions/upload-artifact@"):
+                assert step.get("with", {}).get("compression-level") == "0", f"{name}: release artifact upload must disable redundant zip compression"
             if "secrets." in str(step):
                 assert label in RELEASE_DESKTOP_SECRETS, f"{label} reads a secret"
             if re.search(r"apt-get\b.*\binstall\b", step.get("run", "")):
                 assert step["run"].startswith("sudo infra/ci-runners/apt-mirrors.sh && "), "a package install that leaves the runner's mirror as it is"
                 calls = step["run"].count("apt-get ")
                 assert all(step["run"].count(option) == calls for option in ("Acquire::Retries=5", "Acquire::http::Timeout=30", "Acquire::https::Timeout=30")), "apt without retries and stall limits"
-    build = workflow["jobs"]["build"]
-    assert "GH_TOKEN" not in str(build), "build scripts run with a token that can call the API"
-    builds = [step for step in build["steps"] if "tauri build" in step.get("run", "")]
-    assert builds and all('"createUpdaterArtifacts":false' in step["run"] for step in builds), "the build makes updater artifacts it cannot sign"
-    assert "TAURI_SIGNING_PRIVATE_KEY" not in str(build), "the updater key reaches the build"
-    assert "WINDOWS_CERTIFICATE" not in str(build), "the Windows signing certificate reaches the build"
-    assert "needs.plan.outputs.tag != ''" in workflow["jobs"]["sign-windows"]["if"], "Windows signing runs on an untagged build"
-    assert "needs.plan.outputs.tag != ''" in workflow["jobs"]["sign-updater"]["if"], "the updater key signs an untagged build"
+    for build_name in RELEASE_DESKTOP_BUILD_JOBS:
+        build_job = jobs[build_name]
+        assert "GH_TOKEN" not in str(build_job), f"{build_name}: build scripts run with a token that can call the API"
+        builds = [step for step in build_job["steps"] if "tauri build" in step.get("run", "")]
+        assert builds and all('"createUpdaterArtifacts":false' in step["run"] for step in builds), f"{build_name}: the build makes updater artifacts it cannot sign"
+        assert "TAURI_SIGNING_PRIVATE_KEY" not in str(build_job), f"{build_name}: the updater key reaches the build"
+        assert "WINDOWS_CERTIFICATE" not in str(build_job), f"{build_name}: the Windows signing certificate reaches the build"
+        assert "CARGO_PROFILE_RELEASE_LTO" not in str(build_job) and "CARGO_PROFILE_RELEASE_CODEGEN_UNITS" not in str(build_job), f"{build_name}: build must inherit [profile.release] from Cargo.toml"
+        _validate_release_cargo_cache(build_name, build_job, "release-desktop-v1-main-")
+    linux_steps = jobs["build-linux"]["steps"]
+    linux_names = [s.get("name") for s in linux_steps]
+    assert "Add swap for the compiler" in linux_names and linux_names.index("Add swap for the compiler") < linux_names.index("Build the installers"), "build-linux must add swap before building"
+    linux_swap = linux_steps[linux_names.index("Add swap for the compiler")]
+    assert "fallocate -l 12G /swapfile-build" in linux_swap["run"] and "swapon /swapfile-build" in linux_swap["run"], "build-linux swap step must allocate and enable 12G swapfile"
+    assert any("lld" in s.get("run", "") for s in linux_steps if "apt-get" in s.get("run", "")), "build-linux must install lld"
+    assert set(jobs["sign-windows"]["needs"]) == {"plan", "build-windows"}, "sign-windows must depend only on plan and build-windows so it overlaps with build-linux"
+    assert set(jobs["sign-updater"]["needs"]) == {"plan", "build-linux", "build-windows", "sign-windows"}, "sign-updater must wait on both build jobs and sign-windows"
+    assert not any("/save@" in s.get("uses", "") for s in jobs["sign-updater"]["steps"]), "sign-updater must only restore caches, never save"
+    assert "needs.plan.outputs.tag != ''" in jobs["sign-windows"]["if"], "Windows signing runs on an untagged build"
+    assert "needs.plan.outputs.tag != ''" in jobs["sign-updater"]["if"], "the updater key signs an untagged build"
+
+
+def validate_release_serve(workflow):
+    triggers = workflow["on"]
+    assert set(triggers) == {"workflow_run", "workflow_dispatch"}, "release-serve runs only after CI on main or by manual dispatch"
+    assert workflow["permissions"] == {"contents": "read"}, "release-serve workflow token must be read-only"
+    for expr in re.findall(r"\$\{\{.*?\}\}", str(workflow), re.DOTALL):
+        assert not re.search(r"\bsecrets\b", expr, re.IGNORECASE), "release-serve must never read secrets (prereleases are signed locally)"
+    jobs = workflow["jobs"]
+    for name, job in jobs.items():
+        assert "timeout-minutes" in job, f"{name} has no time limit"
+        if name == "publish":
+            assert job.get("permissions") == {"contents": "write"}, "publish writes only contents"
+        else:
+            assert "permissions" not in job, f"{name} widens the token"
+        for step in job["steps"]:
+            action = step.get("uses", "")
+            if action:
+                assert re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", action), "mutable action reference"
+            if action.startswith("actions/checkout@"):
+                assert step.get("with", {}).get("persist-credentials") == "false", "checkout token persisted"
+            if action.startswith("actions/cache"):
+                assert "/restore@" in action or "/save@" in action, f"{name}: self-saving actions/cache is disallowed"
+    plan = jobs["plan"]
+    plan_checkout = next(s for s in plan["steps"] if s.get("uses", "").startswith("actions/checkout@"))
+    assert plan_checkout.get("with", {}).get("filter") == "blob:none", "plan checkout must use blobless partial clone"
+    assert any("macos-rust.py" in s.get("run", "") for s in plan["steps"]), "plan must gate builds using macos-rust.py"
+    build_job = jobs["build"]
+    assert "GH_TOKEN" not in str(build_job), "build runs with a token that can call the API"
+    assert "CARGO_PROFILE_RELEASE_LTO" not in str(build_job) and "CARGO_PROFILE_RELEASE_CODEGEN_UNITS" not in str(build_job), "build must inherit [profile.release] from Cargo.toml"
+    assert build_job.get("concurrency") == {"group": "release-serve-build", "cancel-in-progress": "true"}, "build must cancel superseded in-flight builds"
+    assert build_job.get("strategy", {}).get("fail-fast") == "false", "build strategy must report every platform"
+    _validate_release_cargo_cache("build", build_job, "release-serve-v1-main-")
+    uploads = [s for s in build_job["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")]
+    assert uploads and all(s.get("with", {}).get("compression-level") == "0" for s in uploads), "serve upload must disable redundant zip compression"
+    publish_job = jobs["publish"]
+    assert publish_job.get("concurrency", {}).get("cancel-in-progress") == "false", "publish must serialize without cancellation"
+    publish_runs = "\n".join(s.get("run", "") for s in publish_job["steps"])
+    assert publish_runs.count("repos/$GH_REPO/releases?per_page=100") == 1, "publish must paginate the releases API once and reuse it for pruning"
+    create_pos = publish_runs.find('gh release create "$TAG" --draft')
+    upload_pos = publish_runs.find('gh release upload "$TAG"')
+    publish_pos = publish_runs.find('gh release edit "$TAG" --draft=false')
+    assert 0 <= create_pos < upload_pos < publish_pos, "publish must atomically create a draft, upload assets, then flip --draft=false"
 
 
 class ReleaseDesktop(unittest.TestCase):
@@ -1218,13 +1304,18 @@ class ReleaseDesktop(unittest.TestCase):
         self.rejects(lambda w: w["on"].update(pull_request=""))
         self.rejects(lambda w: w["on"].update(push={"tags": ["v*"]}))
         self.rejects(lambda w: w.update(permissions={"contents": "write"}))
-        self.rejects(lambda w: w["jobs"]["build"].update(permissions={"contents": "write"}))
+        for build_job in RELEASE_DESKTOP_BUILD_JOBS:
+            with self.subTest(job=build_job):
+                self.rejects(lambda w, j=build_job: w["jobs"][j].update(permissions={"contents": "write"}))
+                self.rejects(lambda w, j=build_job: w["jobs"][j].pop("timeout-minutes"))
         self.rejects(lambda w: w["jobs"]["publish"].update(permissions={"contents": "write", "actions": "write"}))
-        self.rejects(lambda w: w["jobs"]["build"].pop("timeout-minutes"))
 
     def test_a_secret_or_token_where_build_scripts_run_is_rejected(self):
-        self.rejects(lambda w: self.step(w, "build", "Build the installers").update(env={"TAURI_SIGNING_PRIVATE_KEY": "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}"}))
-        self.rejects(lambda w: self.step(w, "build", "Build the installers").update(env={"GH_TOKEN": "${{ github.token }}"}))
+        for build_job in RELEASE_DESKTOP_BUILD_JOBS:
+            with self.subTest(job=build_job):
+                self.rejects(lambda w, j=build_job: self.step(w, j, "Build the installers").update(env={"TAURI_SIGNING_PRIVATE_KEY": "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}"}))
+                self.rejects(lambda w, j=build_job: self.step(w, j, "Build the installers").update(env={"WINDOWS_CERTIFICATE": "cert"}))
+                self.rejects(lambda w, j=build_job: self.step(w, j, "Build the installers").update(env={"GH_TOKEN": "${{ github.token }}"}))
         self.rejects(lambda w: self.step(w, "sign-updater", "Write the update feeds").update(env={"KEY": "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}"}))
 
     def test_signing_an_untagged_build_is_rejected(self):
@@ -1232,14 +1323,67 @@ class ReleaseDesktop(unittest.TestCase):
         self.rejects(lambda w: w["jobs"]["sign-windows"].update({"if": "needs.plan.outputs.sign_windows == 'true'"}))
 
     def test_updater_artifacts_in_the_build_are_rejected(self):
-        def unsigned(w):
-            step = self.step(w, "build", "Build the installers")
-            step["run"] = step["run"].replace(' --config \'{"bundle":{"createUpdaterArtifacts":false}}\'', "")
-        self.rejects(unsigned)
+        for build_job in RELEASE_DESKTOP_BUILD_JOBS:
+            with self.subTest(job=build_job):
+                def unsigned(w, j=build_job):
+                    step = self.step(w, j, "Build the installers")
+                    step["run"] = step["run"].replace(' --config \'{"bundle":{"createUpdaterArtifacts":false}}\'', "")
+                self.rejects(unsigned)
 
     def test_an_unpinned_action_or_kept_credentials_are_rejected(self):
-        self.rejects(lambda w: w["jobs"]["build"]["steps"][1].update(uses="actions/checkout@v4"))
-        self.rejects(lambda w: w["jobs"]["build"]["steps"][1]["with"].update({"persist-credentials": "true"}))
+        for build_job in RELEASE_DESKTOP_BUILD_JOBS:
+            with self.subTest(job=build_job):
+                def unpin(w, j=build_job):
+                    checkout = next(s for s in w["jobs"][j]["steps"] if s.get("uses", "").startswith("actions/checkout@"))
+                    checkout["uses"] = "actions/checkout@v4"
+                def persist(w, j=build_job):
+                    checkout = next(s for s in w["jobs"][j]["steps"] if s.get("uses", "").startswith("actions/checkout@"))
+                    checkout["with"]["persist-credentials"] = "true"
+                self.rejects(unpin)
+                self.rejects(persist)
+
+    def test_cache_hygiene_and_parallel_signing_contract_are_enforced(self):
+        self.rejects(lambda w: w["jobs"]["sign-windows"]["needs"].append("build-linux"))
+        self.rejects(lambda w: self.step(w, "build-linux", "cargo-cache").update(uses="actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830"))
+        self.rejects(lambda w: self.step(w, "build-windows", "Leave this crate's own output out of the cache").update(run="true"))
+        self.rejects(lambda w: self.step(w, "build-linux", "Save the cargo cache").update({"if": "always()"}))
+        self.rejects(lambda w: w["jobs"]["sign-updater"]["steps"].append({"name": "Bad save", "uses": "actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830"}))
+
+
+class ReleaseServe(unittest.TestCase):
+    def setUp(self):
+        self.workflow = load(RELEASE_SERVE)
+
+    def test_the_runtime_release_enforces_security_caching_and_atomic_publish(self):
+        validate_release_serve(self.workflow)
+
+    def rejects(self, mutate):
+        workflow = deepcopy(self.workflow)
+        mutate(workflow)
+        with self.assertRaises(AssertionError):
+            validate_release_serve(workflow)
+
+    def step(self, workflow, job, name):
+        return next(step for step in workflow["jobs"][job]["steps"] if step.get("name") == name or step.get("id") == name)
+
+    def test_secrets_tokens_or_unpinned_actions_are_rejected(self):
+        self.rejects(lambda w: w.update(permissions={"contents": "write"}))
+        self.rejects(lambda w: w["jobs"]["build"].update(permissions={"contents": "write"}))
+        self.rejects(lambda w: w["jobs"]["build"].setdefault("env", {}).update(GH_TOKEN="${{ github.token }}"))
+        self.rejects(lambda w: w["jobs"]["publish"].setdefault("env", {}).update(SIGN_KEY="${{ secrets.SIGNING_KEY }}"))
+        self.rejects(lambda w: w["jobs"]["build"]["steps"][0].update(uses="actions/checkout@v4"))
+        self.rejects(lambda w: w["jobs"]["build"]["steps"][0]["with"].update({"persist-credentials": "true"}))
+
+    def test_unsafe_caching_or_non_atomic_publish_is_rejected(self):
+        self.rejects(lambda w: self.step(w, "build", "cargo-cache").update(uses="actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830"))
+        self.rejects(lambda w: self.step(w, "build", "Leave this crate's own output out of the cache").update(run="cargo clean --locked -p raccoon"))
+        self.rejects(lambda w: self.step(w, "build", "Save the cargo cache").update({"if": "always()"}))
+        self.rejects(lambda w: self.step(w, "publish", "Publish the runtime prerelease").update(
+            run=self.step(w, "publish", "Publish the runtime prerelease")["run"].replace('gh release create "$TAG" --draft', 'gh release create "$TAG"')
+        ))
+        self.rejects(lambda w: self.step(w, "publish", "Publish the runtime prerelease").update(
+            run=self.step(w, "publish", "Publish the runtime prerelease")["run"].replace('gh release edit "$TAG" --draft=false', 'echo done')
+        ))
 
 
 if __name__ == "__main__":

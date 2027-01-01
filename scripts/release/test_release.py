@@ -321,6 +321,79 @@ class UpdaterArchiveTests(TempCase):
         env = build.archive_env({'PATH': '/bin', 'TAURI_SIGNING_PRIVATE_KEY': 'secret', 'WINDOWS_CERTIFICATE': 'cert'})
         self.assertEqual(env, {'PATH': '/bin', 'COPYFILE_DISABLE': '1'})
 
+    def _signing_env(self) -> dict[str, str]:
+        key = self.directory / 'AuthKey_BUILD.p8'
+        key.write_text(PEM_KEY.format(body='BUILDKEYBODY0123456789'))
+        notary = self.directory / 'notary-build.json'
+        notary.write_text(json.dumps({'keyPath': str(key), 'keyId': 'KEYID12345', 'issuerId': 'issuer-uuid-1'}))
+        updater = self.directory / 'updater-build.key'
+        updater.write_text('dGVzdC11cGRhdGVyLWtleQ==')
+        return {
+            'PATH': '/bin',
+            'HOME': str(self.directory),
+            'APPLE_SIGNING_IDENTITY': IDENTITY,
+            'TERMINALX_NOTARY_CONFIG': str(notary),
+            'TERMINALX_UPDATER_KEY': str(updater),
+            'TAURI_SIGNING_PRIVATE_KEY': 'must-not-reach-build',
+            'WINDOWS_CERTIFICATE': 'must-not-reach-build',
+        }
+
+    def test_build_env_inherits_cargo_profile_and_skips_prebuild_tsc_only_when_checks_ran(self):
+        release = Fixture(self.directory).release
+        base_env = self._signing_env()
+
+        checked_env, identity = build.build_env(release, FakeRunner(), base_env, allow_waived_checks=False)
+        self.assertEqual(identity, IDENTITY)
+        self.assertEqual(checked_env.get('TERMINALX_SKIP_PREBUILD_TSC'), '1')
+        self.assertNotIn('CARGO_PROFILE_RELEASE_LTO', checked_env)
+        self.assertNotIn('CARGO_PROFILE_RELEASE_CODEGEN_UNITS', checked_env)
+        self.assertNotIn('TAURI_SIGNING_PRIVATE_KEY', checked_env)
+        self.assertNotIn('WINDOWS_CERTIFICATE', checked_env)
+
+        # Even if the caller's shell set TERMINALX_SKIP_PREBUILD_TSC=1, waived-check builds must run tsc.
+        waived_env, _ = build.build_env(
+            release, FakeRunner(), {**base_env, 'TERMINALX_SKIP_PREBUILD_TSC': '1'}, allow_waived_checks=True
+        )
+        self.assertNotIn('TERMINALX_SKIP_PREBUILD_TSC', waived_env)
+        self.assertNotIn('CARGO_PROFILE_RELEASE_LTO', waived_env)
+        self.assertNotIn('CARGO_PROFILE_RELEASE_CODEGEN_UNITS', waived_env)
+
+    def test_build_passes_prebuild_tsc_env_based_on_waived_checks(self):
+        for allow_waived in (False, True):
+            with self.subTest(allow_waived=allow_waived):
+                fixture = Fixture(self.directory / f'build-{allow_waived}')
+                release = fixture.release
+                if allow_waived:
+                    write_json(release.record('release-checks.json'),
+                               {'passed': False, 'waived': True, 'sourceCommit': HEAD, 'steps': []})
+                recorded_build_env: dict[str, str] = {}
+
+                class BuildSpyRunner(FakeRunner):
+                    def execute(self, argv, *, cwd, env, log, timeout=None):
+                        if argv[:3] == ['pnpm', 'tauri', 'build']:
+                            recorded_build_env.update(env or {})
+                            (release.bundle / 'dmg').mkdir(parents=True, exist_ok=True)
+                            release.built_app.mkdir(parents=True, exist_ok=True)
+                            release.built_dmg.write_bytes(b'built dmg')
+                            return Result(0, '')
+                        if argv[:1] == ['tar']:
+                            make_archive(release.built_archive, {'TerminalX.app/Contents/Info.plist': b'<plist/>'})
+                            return Result(0, '')
+                        if argv[:4] == ['pnpm', 'tauri', 'signer', 'sign']:
+                            release.built_archive.with_name(config.SIGNATURE).write_bytes(b'c2ln\n')
+                            return Result(0, '')
+                        return super().execute(argv, cwd=cwd, env=env, log=log, timeout=timeout)
+
+                runner = BuildSpyRunner(git_responses())
+                with contextlib.redirect_stdout(io.StringIO()):
+                    build.build(release, runner, env=self._signing_env(), allow_waived_checks=allow_waived)
+                self.assertNotIn('CARGO_PROFILE_RELEASE_LTO', recorded_build_env)
+                self.assertNotIn('CARGO_PROFILE_RELEASE_CODEGEN_UNITS', recorded_build_env)
+                if allow_waived:
+                    self.assertNotIn('TERMINALX_SKIP_PREBUILD_TSC', recorded_build_env)
+                else:
+                    self.assertEqual(recorded_build_env.get('TERMINALX_SKIP_PREBUILD_TSC'), '1')
+
     def test_verify_finds_appledouble_members_that_bsdtar_would_hide(self):
         clean = self.directory / 'clean.tar.gz'
         make_archive(clean, {'TerminalX.app/Contents/MacOS/raccoon': b'bin'})

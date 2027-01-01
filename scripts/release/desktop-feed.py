@@ -18,8 +18,10 @@ error. The URLs point at the release of this version's tag.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 import shutil
 import sys
 from datetime import datetime, timezone
@@ -92,33 +94,88 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def write(directory: Path, repo: str, version: str, notes: str | None = None, pub_date: str | None = None) -> list[str]:
-    """Write the feeds, the fixed-name copies and the checksums into ``directory``. Returns every file
-    to upload, the feeds last: an updater reading a feed finds everything it names already there."""
+def materialize_copies(directory: Path) -> list[str]:
+    """Create each fixed-name ``TerminalX-latest-*`` alias beside its installer via hardlink,
+    falling back to copying when the filesystem does not support hardlinks."""
+    found = find(directory)
+    if not found:
+        raise FeedError('no Windows or Linux installer found')
+    for feed_name, kinds in FEEDS.items():
+        present = [kind for kind in kinds if kind in found]
+        missing = [kind for kind in kinds if kind not in found]
+        if present and missing:
+            raise FeedError(f'{feed_name}: no {", ".join(missing)} installer beside {", ".join(found[k].name for k in present)}')
+    created: list[str] = []
+    for kind, installer in sorted(found.items()):
+        alias = directory / KINDS[kind][3]
+        if alias.exists() or alias.is_symlink():
+            alias.unlink()
+        try:
+            os.link(installer, alias)
+        except OSError:
+            shutil.copy2(installer, alias)
+        created.append(alias.name)
+    return created
+
+
+def write(
+    directory: Path,
+    repo: str,
+    version: str,
+    notes: str | None = None,
+    pub_date: str | None = None,
+    *,
+    copy_latest: bool = True,
+) -> list[str]:
+    """Write the feeds, the checksums, and (unless ``copy_latest=False``) the fixed-name copies
+    into ``directory``. Returns every file to upload, the feeds last: an updater reading a feed
+    finds everything it names already there."""
     found = find(directory)
     when = pub_date or datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
     documents = feeds(found, repo, version, notes or f'TerminalX {version}', when)
     uploads: list[str] = []
+    alias_of: dict[str, str] = {}
     for kind, installer in sorted(found.items()):
-        copy = directory / KINDS[kind][3]
-        shutil.copy2(installer, copy)
-        uploads += [installer.name, installer.name + '.sig', copy.name]
+        copy_name = KINDS[kind][3]
+        if copy_latest:
+            shutil.copy2(installer, directory / copy_name)
+        alias_of[copy_name] = installer.name
+        uploads += [installer.name, installer.name + '.sig', copy_name]
     for feed, document in documents.items():
         (directory / feed).write_text(json.dumps(document, indent=2) + '\n')
     listed = uploads + list(documents)
-    (directory / CHECKSUMS).write_text(''.join(f'{sha256(directory / name)}  {name}\n' for name in listed))
+    # Hash each distinct file once in parallel and reuse each installer's digest for its
+    # byte-identical `TerminalX-latest-*` alias instead of reading every installer twice.
+    unique_names = [name for name in listed if name not in alias_of]
+    with ThreadPoolExecutor(max_workers=min(8, max(1, len(unique_names)))) as pool:
+        digests = dict(zip(unique_names, pool.map(lambda name: sha256(directory / name), unique_names)))
+    (directory / CHECKSUMS).write_text(
+        ''.join(f'{digests[alias_of.get(name, name)]}  {name}\n' for name in listed)
+    )
     return uploads + [CHECKSUMS] + list(documents)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    parser.add_argument('--version', required=True, help='the release version, without the v')
-    parser.add_argument('--repo', required=True, help='owner/name of the repository the release is in')
+    parser.add_argument('--version', help='the release version, without the v')
+    parser.add_argument('--repo', help='owner/name of the repository the release is in')
     parser.add_argument('--dir', required=True, type=Path, help='the folder with the installers and their .sig files')
     parser.add_argument('--notes', help='the notes the feeds carry (default "TerminalX <version>")')
+    parser.add_argument('--no-copies', action='store_true',
+                        help='record TerminalX-latest-* aliases in SHA256SUMS-desktop without copying installers on disk')
+    parser.add_argument('--materialize-copies', action='store_true',
+                        help='create TerminalX-latest-* aliases via hardlinks for installers already in --dir')
     args = parser.parse_args(argv)
     try:
-        for name in write(args.dir, args.repo, args.version, args.notes):
+        if args.materialize_copies:
+            if args.no_copies:
+                parser.error('--materialize-copies cannot be combined with --no-copies')
+            for name in materialize_copies(args.dir):
+                print(name)
+            return 0
+        if not args.version or not args.repo:
+            parser.error('--version and --repo are required unless --materialize-copies is given')
+        for name in write(args.dir, args.repo, args.version, args.notes, copy_latest=not args.no_copies):
             print(name)
     except FeedError as error:
         print(f'desktop-feed: {error}', file=sys.stderr)
