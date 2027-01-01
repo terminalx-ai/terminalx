@@ -1,5 +1,12 @@
 # TerminalX changelog
 
+## 0.2.92
+
+- Computer-use engine & performance: added the SkyCUA real-time dual-path engine with fast `captureFrame` and `executeBatch` (#2285); batched macOS Accessibility IPC, top-down redaction, and GPU-scaled ScreenCaptureKit capture (#2281); eliminated Rust bridge mutex blocking, cold-start stalls, and sanitizer overhead (#2284); accelerated Linux and Windows computer-use providers with a persistent NDJSON worker and O(1) caches (#2283); eliminated UI polling and Docker CLI storms (#2282); and fixed computer-use Clippy lints (#2288).
+- Front desk, typography & polish: unified front-desk session, merge, and notification handling across Home, Overview, Dynamic Island, and phone, refined typography roles, gutters, spacing, and the shared TerminalX mark across Home, phone, and menu bar, and kept controls usable at larger text sizes (#2279).
+- Crash recovery, save safety & automations: hardened file saves, Git recovery, damaged session-list recovery, unsaved-editor guards, full-disk message handling, and notification/update flows (#2239), and fixed failing and disappearing build automations with manual precheck history, repeat guards, and isolated mobile polling (#2280).
+- Mobile release: bumped mobile to `0.1.26` (build `30`), aligned across Android APK and iOS TestFlight.
+
 ## 0.2.91
 
 - Dynamic Island & Live Activities: added a macOS session island beside the notch and unified iOS Live Activities to display active sessions with direct controls (#2276).
