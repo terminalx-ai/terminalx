@@ -469,5 +469,190 @@ class SecurityHardeningTests(unittest.TestCase):
         self.assertEqual(selected, ("a" * runtime.TEXT_LIMIT) + "...")
 
 
+class RuntimeOptimizationTests(unittest.TestCase):
+    def test_elide_before_record_skips_extents_and_toolkit_cached_per_tree(self):
+        class InstrumentedAccessible(FakeAccessible):
+            def __init__(self, *args, actions=(), **kwargs):
+                super().__init__(*args, **kwargs)
+                self._actions = list(actions)
+                self.component_calls = 0
+                self.toolkit_calls = 0
+                self.parent_calls = 0
+                self.action_name_calls = 0
+                self.action_desc_calls = 0
+
+            def get_component_iface(self):
+                self.component_calls += 1
+                return super().get_component_iface()
+
+            def get_toolkit_name(self):
+                self.toolkit_calls += 1
+                return "gtk"
+
+            def get_parent(self):
+                self.parent_calls += 1
+                return super().get_parent()
+
+            def get_n_actions(self):
+                return len(self._actions)
+
+            def get_action_name(self, idx):
+                self.action_name_calls += 1
+                return self._actions[idx][0]
+
+            def get_action_description(self, idx):
+                self.action_desc_calls += 1
+                return self._actions[idx][1]
+
+        focused = InstrumentedAccessible(
+            "entry",
+            "Query",
+            value="hello world",
+            states={FakeStateType.FOCUSED},
+            selections=[FakeSelection(0, 5)],
+            actions=[("activate", "Activate input"), ("", "Fallback description")],
+        )
+        w3 = InstrumentedAccessible("filler", children=[focused])
+        w2 = InstrumentedAccessible("panel", children=[w3])
+        w1 = InstrumentedAccessible("section", children=[w2])
+        root = InstrumentedAccessible("frame", "Main", children=[w1])
+
+        records, lines, _, focus_info = runtime.render_accessibility_tree_with_focus(root, None, [0])
+
+        self.assertEqual([r["name"] for r in records], ["Main", "Query"])
+        self.assertEqual(records[1]["runtimeId"], [0, 0, 0, 0, 0])
+        self.assertEqual(records[1]["className"], "gtk")
+        self.assertEqual(records[1]["actions"], ["activate", "Fallback description"])
+        self.assertEqual(focus_info["selectedText"], "hello")
+        # Elided wrappers never query component/extents or toolkit_name.
+        for wrapper in (w1, w2, w3):
+            self.assertEqual(wrapper.component_calls, 0)
+            self.assertEqual(wrapper.toolkit_calls, 0)
+        # toolkit_name is queried once on root, never on descendants.
+        self.assertEqual(root.toolkit_calls, 1)
+        self.assertEqual(focused.toolkit_calls, 0)
+        # Lazy get_action_description only called for the action with empty name.
+        self.assertEqual(focused.action_name_calls, 2)
+        self.assertEqual(focused.action_desc_calls, 1)
+        # Top-down focused_text_secure avoids upward get_parent() traversal.
+        self.assertEqual(focused.parent_calls, 0)
+
+    def test_plain_text_rejected_memoizes_intrinsic_rejections_without_poisoning_depth_cutoff(self):
+        # Depth-6 pure text chain: root exceeds max_depth=4, but inner depth-2 container must still summarize.
+        leaf1 = FakeAccessible("text", "One")
+        leaf2 = FakeAccessible("text", "Two")
+        inner = FakeAccessible("section", children=[leaf1, leaf2])
+        d4 = FakeAccessible("section", children=[inner])
+        d3 = FakeAccessible("section", children=[d4])
+        d2 = FakeAccessible("section", children=[d3])
+        d1 = FakeAccessible("section", children=[d2])
+        root = FakeAccessible("frame", "Doc", children=[d1])
+
+        records, lines, _ = render(root)
+        self.assertEqual(lines, ["0 frame Doc", "\t1 section, Text: One Two"])
+        self.assertEqual(len(records), 2)
+
+    def test_compact_browser_tabs_direct_tracking_matches_wrapped_and_direct_tabs(self):
+        tabs = []
+        for i in range(15):
+            states = {FakeStateType.SELECTED} if i == 4 else set()
+            tab = FakeAccessible("page tab", f"Tab {i}", states=states)
+            # Wrap some tabs in elided wrappers to ensure elision + direct tracking agree.
+            tabs.append(FakeAccessible("panel", children=[tab]) if i % 2 == 0 else tab)
+        strip = FakeAccessible("page tab list", "Tabs", children=tabs)
+        root = FakeAccessible("frame", "Browser", children=[strip])
+
+        records, lines, _ = runtime.render_accessibility_tree(root, None, [0], compact_browser_tabs=True)
+        self.assertIn("\t\t... 14 inactive browser tabs omitted", lines)
+        self.assertTrue(any("page tab Tab 4" in line for line in lines))
+        self.assertEqual(len([r for r in records if r["controlType"] == "page tab"]), 1)
+
+    def test_png_bytes_uses_fast_compression_level_1(self):
+        captured = {}
+
+        class SpyPixbuf:
+            def save_to_bufferv(self, fmt, keys, values):
+                captured["args"] = (fmt, keys, values)
+                return True, b"\x89PNGdata"
+
+        data = runtime.png_bytes(SpyPixbuf())
+        self.assertEqual(data, b"\x89PNGdata")
+        self.assertEqual(captured["args"], ("png", ["compression"], ["1"]))
+
+    def test_app_matches_short_circuits_and_list_apps_caches_name_and_pid(self):
+        class SpyApp(FakeAccessible):
+            def __init__(self, name, pid, children=()):
+                super().__init__("application", name=name, pid=pid, children=children)
+                self.name_calls = 0
+                self.pid_calls = 0
+
+            def get_name(self):
+                self.name_calls += 1
+                return self.name
+
+            def get_process_id(self):
+                self.pid_calls += 1
+                return self.pid
+
+        win = FakeAccessible("frame", "Editor Window")
+        app = SpyApp("Editor", 4242, children=[win])
+        self.assertTrue(runtime.app_matches(app, "Editor"))
+        self.assertEqual(app.child_count_calls, 0)
+
+        app.name_calls = 0
+        app.pid_calls = 0
+        orig_desktop_apps = runtime.desktop_apps
+        try:
+            runtime.desktop_apps = lambda: [app]
+            listed = runtime.list_apps_response()
+            self.assertEqual(listed, [{"name": "Editor", "bundleIdentifier": "Editor", "pid": 4242}])
+            self.assertEqual(app.name_calls, 1)
+            self.assertEqual(app.pid_calls, 1)
+        finally:
+            runtime.desktop_apps = orig_desktop_apps
+
+    def test_assert_no_protected_active_window_uses_x11_fast_path_and_falls_back_on_wayland(self):
+        own_app = {"pid": 9999, "allowOwnWindowsForTests": False}
+        desktop_calls = {"count": 0}
+
+        def spy_desktop():
+            desktop_calls["count"] += 1
+            return []
+
+        orig_desktop = runtime.desktop_apps
+        orig_x11_active = runtime.x11_active_window
+        orig_display = runtime.os.environ.get("DISPLAY")
+        orig_session = runtime.os.environ.get("XDG_SESSION_TYPE")
+        try:
+            runtime.desktop_apps = spy_desktop
+            runtime.os.environ["DISPLAY"] = ":0"
+            runtime.os.environ["XDG_SESSION_TYPE"] = "x11"
+
+            runtime.x11_active_window = lambda: {"window_id": 1, "pid": 5555, "names": ["Editor"]}
+            runtime.assert_no_protected_active_window(own_app=own_app)
+            self.assertEqual(desktop_calls["count"], 0)
+
+            runtime.x11_active_window = lambda: {"window_id": 2, "pid": 9999, "names": ["TerminalX"]}
+            with self.assertRaisesRegex(RuntimeError, "own_app_protected"):
+                runtime.assert_no_protected_active_window(own_app=own_app)
+            self.assertEqual(desktop_calls["count"], 0)
+
+            # Wayland must fall back to AT-SPI desktop scan.
+            runtime.os.environ["XDG_SESSION_TYPE"] = "wayland"
+            runtime.assert_no_protected_active_window(own_app=own_app)
+            self.assertEqual(desktop_calls["count"], 1)
+        finally:
+            runtime.desktop_apps = orig_desktop
+            runtime.x11_active_window = orig_x11_active
+            if orig_display is None:
+                runtime.os.environ.pop("DISPLAY", None)
+            else:
+                runtime.os.environ["DISPLAY"] = orig_display
+            if orig_session is None:
+                runtime.os.environ.pop("XDG_SESSION_TYPE", None)
+            else:
+                runtime.os.environ["XDG_SESSION_TYPE"] = orig_session
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -525,6 +525,7 @@ pub struct WindowLease {
     #[cfg(unix)]
     file: File,
     metadata: LeaseMetadata,
+    waited: bool,
 }
 
 impl WindowLease {
@@ -549,6 +550,7 @@ impl WindowLease {
 
         let started = Instant::now();
         let poll = config.poll_interval.max(Duration::from_millis(1));
+        let mut waited = false;
         let desired_meta = LeaseMetadata {
             pid: std::process::id(),
             window_id: safe_id.clone(),
@@ -565,6 +567,7 @@ impl WindowLease {
                         #[cfg(unix)]
                         file,
                         metadata: desired_meta,
+                        waited,
                     });
                 }
                 Err(TryLockErr::Busy(holder_hint)) => {
@@ -572,6 +575,7 @@ impl WindowLease {
                         let holder = holder_hint.or_else(|| read_holder_metadata(&path));
                         return Err(window_busy_error(&safe_id, holder.as_ref()));
                     }
+                    waited = true;
                     let remaining = config.wait_timeout.saturating_sub(started.elapsed());
                     std::thread::sleep(poll.min(remaining));
                 }
@@ -595,6 +599,12 @@ impl WindowLease {
 
     pub fn metadata(&self) -> &LeaseMetadata {
         &self.metadata
+    }
+
+    /// True if acquiring this lease had to wait at least one retry cycle for
+    /// a contending holder to release it.
+    pub fn waited(&self) -> bool {
+        self.waited
     }
 }
 

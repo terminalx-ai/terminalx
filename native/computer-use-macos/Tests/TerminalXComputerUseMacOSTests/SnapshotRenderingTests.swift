@@ -325,4 +325,24 @@ final class SnapshotRenderingTests: XCTestCase {
         XCTAssertEqual(fallback, Array(5..<25))
         XCTAssertEqual(checkedRows, 25)
     }
+
+    func testRoleGatedActionAndValueQueriesSkipStaticLeafAndContainerRoles() {
+        XCTAssertFalse(SnapshotRenderHeuristics.shouldQueryActions(forRole: "AXStaticText"))
+        XCTAssertFalse(SnapshotRenderHeuristics.shouldQueryActions(forRole: "AXImage"))
+        XCTAssertFalse(SnapshotRenderHeuristics.shouldQueryActions(forRole: "AXHeading"))
+        XCTAssertTrue(SnapshotRenderHeuristics.shouldQueryActions(forRole: "AXButton"))
+        XCTAssertTrue(SnapshotRenderHeuristics.shouldQueryActions(forRole: "AXGroup"))
+        XCTAssertTrue(SnapshotRenderHeuristics.shouldQueryActions(forRole: "AXScrollArea"))
+
+        XCTAssertFalse(SnapshotRenderHeuristics.shouldQueryValue(forRole: "AXGroup"))
+        XCTAssertFalse(SnapshotRenderHeuristics.shouldQueryValue(forRole: "AXUnknown"))
+        XCTAssertFalse(SnapshotRenderHeuristics.shouldQueryValue(forRole: "AXWindow"))
+        XCTAssertFalse(SnapshotRenderHeuristics.shouldQueryValue(forRole: "AXScrollArea"))
+        XCTAssertFalse(SnapshotRenderHeuristics.shouldQueryValue(forRole: "AXImage"))
+        XCTAssertTrue(SnapshotRenderHeuristics.shouldQueryValue(forRole: "AXStaticText"))
+        XCTAssertTrue(SnapshotRenderHeuristics.shouldQueryValue(forRole: "AXTextField"))
+        XCTAssertTrue(SnapshotRenderHeuristics.shouldQueryValue(forRole: "AXSecureTextField"))
+        XCTAssertTrue(SnapshotRenderHeuristics.shouldQueryValue(forRole: "AXCheckBox"))
+        XCTAssertTrue(SnapshotRenderHeuristics.shouldQueryValue(forRole: "AXLink"))
+    }
 }

@@ -25,4 +25,17 @@ final class ComputerSnapshotCachePolicyTests: XCTestCase {
             )
         )
     }
+
+    func testCanonicalWindowIndexKeysAreScopedByPidToPreventCrossAppPoisoning() {
+        let chromeKey = ComputerSnapshotCachePolicy.canonicalWindowIndexKey(pid: 1001, windowIndex: 0)
+        let finderKey = ComputerSnapshotCachePolicy.canonicalWindowIndexKey(pid: 2002, windowIndex: 0)
+
+        XCTAssertNotEqual(chromeKey, finderKey)
+        XCTAssertEqual(chromeKey, "pid:1001#window-index:0")
+        XCTAssertEqual(finderKey, "pid:2002#window-index:0")
+
+        let chromeQueryKey = ComputerSnapshotCachePolicy.windowIndexKey(query: "Google Chrome", windowIndex: 0)
+        let finderQueryKey = ComputerSnapshotCachePolicy.windowIndexKey(query: "Finder", windowIndex: 0)
+        XCTAssertNotEqual(chromeQueryKey, finderQueryKey)
+    }
 }

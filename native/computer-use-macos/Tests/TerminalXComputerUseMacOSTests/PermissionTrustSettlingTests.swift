@@ -56,4 +56,34 @@ struct PermissionTrustSettlingTests {
         #expect(sleeps == [100, 100, 50])
         #expect(outcome == .init(settled: false, attempts: 4, waitedMs: 250))
     }
+
+    @Test("startup grace window gates retries after launch and honors noSettle")
+    func startupGraceWindowGating() {
+        // Fresh launch within 3s grace window keeps requested timeout (clamped to remaining grace).
+        #expect(PermissionTrustSettling.effectiveTimeoutMs(
+            requestedTimeoutMs: 1_500,
+            processUptimeSeconds: 0.2
+        ) == 1_500)
+        #expect(PermissionTrustSettling.effectiveTimeoutMs(
+            requestedTimeoutMs: 2_000,
+            processUptimeSeconds: 2.75
+        ) == 250)
+
+        // Past startup grace window fails fast (0ms timeout, 1 probe).
+        #expect(PermissionTrustSettling.effectiveTimeoutMs(
+            requestedTimeoutMs: 2_000,
+            processUptimeSeconds: 3.0
+        ) == 0)
+        #expect(PermissionTrustSettling.effectiveTimeoutMs(
+            requestedTimeoutMs: 1_500,
+            processUptimeSeconds: 45.0
+        ) == 0)
+
+        // Explicit --no-settle always fails fast even at t=0.
+        #expect(PermissionTrustSettling.effectiveTimeoutMs(
+            requestedTimeoutMs: 2_000,
+            processUptimeSeconds: 0.0,
+            noSettle: true
+        ) == 0)
+    }
 }
