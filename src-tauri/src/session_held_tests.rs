@@ -666,6 +666,38 @@ fn a_message_written_during_a_limit_joins_the_queue_and_leaves_the_timer() {
 }
 
 #[test]
+fn a_message_sent_again_during_a_limit_joins_the_queue_and_one_tried_again_does_not() {
+    let rig = started();
+    enqueue(&rig, "then the tests");
+    // One the agent never took, before the turn that met the limit.
+    let (lost, ran) = {
+        let rt_arc = rig.rt();
+        let mut rt = rt_arc.lock().unwrap();
+        let says = |text: &str| -> Payload { serde_json::from_value(json!({ "type": "user_message", "text": text, "queued": false })).unwrap() };
+        let lost = rig.manager.publish(&mut rt, says("write the notes"), None).seq;
+        rig.manager.publish(&mut rt, Payload::PromptWithdrawn { prompt_seq: lost, unconfirmed: false }, None);
+        (lost, rig.manager.publish(&mut rt, says("a turn that ran"), None).seq)
+    };
+    let until = meets_its_limit(&rig);
+    rig.wait("the queue waits", || waits_until(&rig) == Some(until));
+
+    assert!(rig.manager.resend_message(SESSION, TAB, lost, true).unwrap().queued);
+    assert_eq!((texts(&rig), waits_until(&rig)), (vec!["then the tests".to_string(), "write the notes".into()], Some(until)));
+    assert_eq!(queue(&rig).items[1].replaces, Some(lost), "its bubble in the chat goes with it");
+    // Asked for from somewhere else too, it still goes out once.
+    let error = rig.manager.resend_message(SESSION, TAB, lost, true).unwrap_err();
+    assert!(error.to_string().contains("already waits"), "{error:#}");
+    assert_eq!(texts(&rig).len(), 2);
+    assert!(rig.manager.auto_resume().get(SESSION, TAB).unwrap().status.is_pending(), "the chat still goes on by itself");
+    assert!(!rig.typed().contains("write the notes"));
+
+    // "Retry" on a turn that ran is a person who tries the limit again.
+    rig.manager.resend_message(SESSION, TAB, ran, true).unwrap();
+    prompt(&rig, "a turn that ran");
+    assert!(!rig.manager.auto_resume().get(SESSION, TAB).unwrap().status.is_pending());
+}
+
+#[test]
 fn a_queue_held_by_the_person_does_not_go_with_the_limit() {
     let rig = started();
     enqueue(&rig, "held back");

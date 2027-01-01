@@ -348,20 +348,33 @@ impl SessionManager {
     /// sent, images and all. One the agent never took is then the new message:
     /// left in the chat, any window drawn later would offer to send it again.
     /// The prompt of a turn that did run stays where it is.
+    ///
+    /// While the chat waits for its plan's limit, one the agent never took joins the queue, as a new message does:
+    /// sent now it would only be refused, and end the wait for everything behind it. "Retry" on a turn that ran is a
+    /// person who tries the limit again, and goes at once.
     pub fn resend_message(&self, session_id: &str, tab_id: &str, seq: u64, by_person: bool) -> Result<SendOutcome> {
         let log = store::log_path(session_id, tab_id)?;
         let sent = sent_at(&log, seq).ok_or_else(|| anyhow!("That message is no longer in this conversation's record."))?;
         let _under_way = UnderWay::begin(&log, seq)?;
         let fate = fate_of(&log, seq);
         anyhow::ensure!(!fate.went_again, "This message was already sent again.");
+        // In the queue it can wait for hours, and only the queue says so until it goes out.
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let before = {
+            let rt = rt_arc.lock().unwrap();
+            anyhow::ensure!(!rt.held_queue.items.iter().any(|item| item.replaces == Some(seq)), "This message already waits to be sent again.");
+            rt.seq
+        };
         let images = sent.images.iter().map(image_input).collect::<Result<Vec<_>>>()?;
         let files = crate::attachments::admit_refs(session_id, &sent.files, images.len())?;
         crate::checkpoints::requeue_sent(session_id, tab_id, seq)?;
-        let rt_arc = self.runtime(session_id, tab_id)?;
-        let before = rt_arc.lock().unwrap().seq;
         let text = sent.text.clone();
         // Whose it is now is who sends it again, not who wrote it.
-        let outcome = if by_person {
+        let waits = fate.undelivered && !tui::is_slash_command(&sent.text) && self.goes_on_after_limit(session_id, tab_id).is_some();
+        let outcome = if waits {
+            let change = held::Change::Enqueue { text: sent.text, images, files: sent.files, send_now: false };
+            self.change_held_by(session_id, tab_id, change, by_person)
+        } else if by_person {
             self.send_from_person(session_id, tab_id, sent.text, images, None, files, None)
         } else {
             self.send_pressed(session_id, tab_id, sent.text, images, None, files)
@@ -376,7 +389,7 @@ impl SessionManager {
             if let Some(into_seq) = again {
                 self.publish(&mut rt, Payload::PromptJoined { prompt_seq: seq, into_seq }, None);
             } else if outcome.is_ok() {
-                // A turn began in that instant, and it waits in the queue: from there it goes.
+                // It waits in the queue, for the limit or for a turn that began in that instant: from there it goes.
                 let mut queue = rt.held_queue.clone();
                 let at = queue.items.iter().rposition(|item| item.text == text && item.replaces.is_none());
                 if let Some(at) = at {
