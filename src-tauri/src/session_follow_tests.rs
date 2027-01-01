@@ -1042,6 +1042,56 @@ fn stop_ends_a_hand_started_cli_and_leaves_the_shell_it_was_started_from() {
     assert!(rig.manager.pane_agents().is_empty());
 }
 
+/// The CLI has ended since it was last seen, and Windows has given its number
+/// to another program: that one is not ended, and Stop does not wait for it.
+#[cfg(windows)]
+#[test]
+fn stop_leaves_a_program_alone_that_was_given_a_hand_started_clis_number() {
+    for of_the_session in [false, true] {
+        let rig = Rig::new(json!([]));
+        let pane = rig.shell(1);
+        let mut other = std::process::Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let pid = other.id();
+        rig.told.set(pid, Some(located(CLAUDE_ID, &rig.dir.path().join("claude.jsonl"))), Some(Activity::Busy));
+        rig.manager.pane_foreground(&pane, Some(agent("claude", pid)));
+        let tab = rig.tab();
+        if of_the_session {
+            rig.manager.stop_agents_confirmed(&index::get(SESSION).unwrap()).unwrap();
+        } else {
+            rig.manager.stop(SESSION, &tab.id).unwrap();
+        }
+        assert!(other.try_wait().unwrap().is_none(), "another program was ended");
+        assert_eq!(rig.tab().follow.front, Front::Terminal);
+        assert!(rig.manager.terminals.is_running(&pane));
+        other.kill().unwrap();
+        other.wait().unwrap();
+    }
+}
+
+/// The outer process of a CLI has ended and the inner one lives on, with no
+/// parent that leads to it from the shell: Stop does not say it has stopped.
+#[cfg(windows)]
+#[test]
+fn stop_is_not_sure_while_a_hand_started_clis_inner_process_lives_on() {
+    let rig = Rig::new(json!([]));
+    let pane = rig.shell(1);
+    let mut outer = std::process::Command::new("cmd").args(["/d", "/c", "exit"]).spawn().unwrap();
+    outer.wait().unwrap();
+    let mut inner = std::process::Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+    crate::pty::pane_jobs::join(rig.manager.terminals.pid(&pane).unwrap(), inner.id());
+    rig.told.set(outer.id(), Some(located(CLAUDE_ID, &rig.dir.path().join("claude.jsonl"))), Some(Activity::Busy));
+    rig.manager.pane_foreground(&pane, Some(Agent { pids: vec![outer.id(), inner.id()], ..agent("claude", outer.id()) }));
+    let tab = rig.tab();
+
+    let stopped = rig.manager.stop(SESSION, &tab.id);
+    assert!(stopped.as_ref().is_err_and(|error| error.to_string().contains("could not be confirmed")), "{stopped:?}");
+    assert_ne!(rig.tab().follow.front, Front::Terminal, "the agent was given up while it runs");
+    inner.kill().unwrap();
+    inner.wait().unwrap();
+    rig.manager.stop(SESSION, &tab.id).unwrap();
+    assert_eq!(rig.tab().follow.front, Front::Terminal);
+}
+
 #[test]
 fn a_suspended_agent_gives_the_tab_back_and_takes_it_again() {
     let rig = Rig::new(json!([]));
@@ -1409,4 +1459,62 @@ fn phase2_collaboration_v2_actual_shell_adoption_and_safe_reports_never_authoriz
     assert!(rig.tab().is_terminal());
     assert!(permit.with(|| rig.manager.send(SESSION, &tab.id, "must not wake shell".into(), vec![])).is_err());
     assert!(!rig.typed(&pane).contains("must not"));
+}
+
+#[test]
+fn user_prompt_submit_clears_screen_prompt_state_and_emits_terminal_prompt_none() {
+    let rig = Rig::new(json!([agent_tab("t1", "claude", CLAUDE_ID)]));
+    let transcript = rig.dir.path().join("claude.jsonl");
+    let _pane = rig.launched("t1", CliKind::Claude, &transcript);
+    let rt_arc = rig.runtime("t1");
+    let prompt = tui::ScreenPrompt {
+        id: "trust-1".into(),
+        title: Some("Trust this folder?".into()),
+        text: None,
+        options: Vec::new(),
+        selected: None,
+        dismiss: None,
+        hint: None,
+    };
+    let (token, key) = {
+        let mut rt = rt_arc.lock().unwrap();
+        rt.turn_open = false;
+        rig.manager.screen_prompt_is(&mut rt, Some(prompt.clone()));
+        let token = match &mut rt.engine {
+            Engine::Cli(p) => {
+                p.input.prompt.candidate = Some(prompt);
+                p.input.prompt.unread_passes = 2;
+                p.input.made_waiting = true;
+                p.origin.token.clone()
+            }
+            _ => panic!("expected CLI engine"),
+        };
+        (token, rt.key())
+    };
+    assert!(rig.manager.screen_prompts.lock().unwrap().contains(&key));
+    assert_eq!(rig.status("t1"), TabStatus::Waiting);
+
+    rig.manager.on_hook(HookFrame {
+        session: SESSION.into(),
+        tab: "t1".into(),
+        token,
+        event: "UserPromptSubmit".into(),
+        payload: json!({ "prompt": "continue" }),
+    });
+
+    assert!(!rig.manager.screen_prompts.lock().unwrap().contains(&key));
+    assert_eq!(rig.status("t1"), TabStatus::InProgress);
+    {
+        let rt = rt_arc.lock().unwrap();
+        let Engine::Cli(p) = &rt.engine else { panic!("expected CLI engine") };
+        assert!(p.input.prompt.shown.is_none());
+        assert!(p.input.prompt.was.is_none());
+        assert!(p.input.prompt.candidate.is_none());
+        assert_eq!(p.input.prompt.unread_passes, 0);
+        assert!(!p.input.made_waiting);
+    }
+    let cleared = rig.events("t1").into_iter().rev().any(|event| {
+        matches!(event.payload, Payload::TerminalPrompt { prompt: None })
+    });
+    assert!(cleared, "UserPromptSubmit must emit TerminalPrompt {{ prompt: None }}");
 }

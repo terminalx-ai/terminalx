@@ -103,7 +103,9 @@ function SessionCard({ session, column, project, line, agentName, ask = null, ma
   useMinute();
   const { card, title } = useCardFocus(focused, focusSignal);
   const harnesses = [...new Set(session.tabs.map((tab) => tab.harness))];
-  const { pipeline } = session;
+  const { pipeline: rawPipeline } = session;
+  const works = !session.tabs.some((tab) => tab.status === "waiting") && session.tabs.some((tab) => tab.status === "in_progress");
+  const pipeline = works && rawPipeline?.group === "needs" ? null : rawPipeline;
   const issue = ((session as Pick<SessionEntry, "issue">).issue ?? pipeline?.issue) || null;
   const asking = pipeline ? askingFor(session as SessionEntry) : null;
   // Under Needs you the line above has said it already.

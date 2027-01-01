@@ -5,6 +5,7 @@ import { getCloudAgents, type CloudAgentTab } from "@/lib/cloudAgents";
 import { buildMachineSessions, getMachineCatalog, machineAgentScope, subscribeMachineCatalog, type MachineCatalogState } from "@/lib/machineCatalog";
 import { getMachineConnections, subscribeMachineConnections } from "@/lib/machineConnections";
 import { selectCloudSession } from "@/lib/sessions";
+import { selectSessionTab } from "@/lib/terminal";
 import { machineProjectKey, type MachineKey } from "@/types/target";
 import type { MachineConnectionState, PairedMachine } from "@/types/machines";
 
@@ -31,6 +32,8 @@ export interface MachineDashboardTab extends DashboardTab {
   title: string | null;
   /** The runtime's pending permission requests on this tab. */
   pendingApprovals: number;
+  /** What the agent waits on (the tool it asks to use), when known. */
+  waitingOn?: string | null;
   /** The status came from the connected machine, not the saved catalog. */
   live: boolean;
 }
@@ -96,6 +99,7 @@ export function projectMachineSessions(input: MachineProjectionInput): MachineDa
           status,
           lastMessageAt: tab.lastMessageAt ?? null,
           pendingApprovals: tab.pendingApprovals,
+          ...(tab.waitingOn ? { waitingOn: tab.waitingOn } : {}),
           live,
         };
       });
@@ -145,9 +149,10 @@ export function machineAttentionTab(session: MachineDashboardSession): MachineDa
   return session.tabs.find((tab) => tab.status === "waiting") ?? session.tabs.find((tab) => tab.status === "in_progress") ?? session.tabs.find((tab) => tab.status === "completed") ?? session.tabs[0];
 }
 
-/** Open a machine session from the overview, a notice or a shortcut: AppShell shows it in its machine's view. */
-export function openMachineSession(key: string) {
+/** Open a machine session from the overview, a notice or a shortcut: AppShell shows it in its machine's view, on `tabId` when named. */
+export function openMachineSession(key: string, tabId?: string | null) {
   selectCloudSession(key);
+  if (tabId) selectSessionTab(key, { kind: "agent", id: tabId });
 }
 
 // ---- the store -------------------------------------------------------------

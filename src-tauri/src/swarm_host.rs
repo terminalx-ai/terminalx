@@ -695,7 +695,7 @@ impl SwarmSessionDriver for crate::session::SessionManager {
         let deadline = Instant::now() + within;
         loop {
             let ended = !self.is_running(session_id, tab_id)
-                && process.is_none_or(|pid| !crate::harness::host::is_alive(pid));
+                && process.as_ref().is_none_or(|process| !process.alive());
             if ended {
                 return Ok(true);
             }

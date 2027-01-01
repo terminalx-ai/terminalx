@@ -693,10 +693,10 @@ const ROW_STATUS: Partial<Record<PipelineTone, string>> = { add: "ready_to_merge
  * A sidebar row's status by its session's run, for a session whose computer
  * tells nothing of the pull request; null where the session's own status is
  * the news. As on a card, an agent that waits comes before its run. So does
- * one at work after its run is over.
+ * one actively working when the run is over or paused on Needs you.
  */
 export function pipelineRowStatus(pipeline: PipelineSummary | null | undefined, agents: "waiting" | "in_progress" | "completed" | "idle"): StatusDescription | null {
-  if (!pipeline || agents === "waiting" || (agents === "in_progress" && pipeline.group === null)) return null;
+  if (!pipeline || agents === "waiting" || (agents === "in_progress" && pipeline.group !== "working")) return null;
   const mark = SESSION_STATUSES.find(({ id }) => id === ROW_STATUS[pipeline.headline.tone]);
   if (!mark) return null;
   const { label } = pipeline.headline;

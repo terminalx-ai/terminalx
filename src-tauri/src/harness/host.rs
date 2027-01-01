@@ -26,6 +26,10 @@ pub struct LiveChild {
     stdin: Mutex<Option<ChildStdin>>,
     frame: Mutex<()>,
     terminal: Arc<Mutex<Option<TerminalReceipt>>>,
+    /// Keeps `pid` from passing to another program for as long as anybody
+    /// knows this child, also after it has ended. `None` in tests only.
+    #[cfg(windows)]
+    held: Option<crate::win::process::Held>,
 }
 
 /// Reader termination is separate from leader exit. Only Eof confirms drain.
@@ -124,6 +128,42 @@ impl LiveChild {
     pub fn close_stdin(&self) {
         let mut guard = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
         guard.take();
+    }
+
+    /// End it and what it started; one that has ended already, and what it
+    /// left running, is left alone on Windows.
+    pub(crate) fn end(&self) {
+        #[cfg(unix)]
+        terminate(self.pid);
+        #[cfg(windows)]
+        self.end_after(|| {});
+    }
+
+    /// [`Self::end`] with its input closed first, at which it may end by itself.
+    pub(crate) fn close_and_end(&self) {
+        #[cfg(unix)]
+        {
+            self.close_stdin();
+            terminate(self.pid);
+        }
+        #[cfg(windows)]
+        self.end_after(|| self.close_stdin());
+    }
+
+    /// [`Self::end`] for one that was asked before and is still there.
+    fn end_now(&self) {
+        #[cfg(unix)]
+        kill_now(self.pid);
+        #[cfg(windows)]
+        self.end();
+    }
+
+    #[cfg(windows)]
+    fn end_after(&self, close_input: impl FnOnce()) {
+        let Some(held) = &self.held else { return close_input() };
+        if let Err(error) = crate::win::process::end_tree(held, close_input) {
+            log::warn!("end process {}: {error}", self.pid);
+        }
     }
 }
 
@@ -300,8 +340,10 @@ impl Host {
         secret_scope: Option<(&str, Option<&str>)>,
         sink: Arc<dyn Sink>,
     ) -> Result<Arc<LiveChild>> {
-        if let Some(old) = self.children.lock().unwrap().remove(key) {
-            terminate(old.pid);
+        // Ending it can take a moment, in which other tabs need the list.
+        let old = self.children.lock().unwrap().remove(key);
+        if let Some(old) = old {
+            old.end();
         }
         let epoch = self.bump_epoch(key);
         let gen = self.kill_gen.load(Ordering::SeqCst);
@@ -350,7 +392,15 @@ impl Host {
             let stdout = child.stdout.take().context("no stdout")?;
             let stderr = child.stderr.take().context("no stderr")?;
             let stdin = child.stdin.take().context("no stdin")?;
-            let live = Arc::new(LiveChild { pid, epoch, stdin: Mutex::new(Some(stdin)), frame: Mutex::new(()), terminal: terminal.clone() });
+            let live = Arc::new(LiveChild {
+                pid,
+                epoch,
+                stdin: Mutex::new(Some(stdin)),
+                frame: Mutex::new(()),
+                terminal: terminal.clone(),
+                #[cfg(windows)]
+                held: Some(crate::win::process::Held::child(child).context("hold the process")?),
+            });
             let out_sink = sink.clone();
             let out_patterns = Arc::clone(&child_secrets);
             start.readers.push(start_reader(format!("stdout-{key}"), move || {
@@ -457,18 +507,17 @@ impl Host {
     }
 
     pub fn kill(&self, key: &str) {
-        if let Some(c) = self.children.lock().unwrap().remove(key) {
-            c.close_stdin();
-            terminate(c.pid);
+        let child = self.children.lock().unwrap().remove(key);
+        if let Some(child) = child {
+            child.close_and_end();
         }
     }
 
     pub fn kill_all(&self) {
         self.kill_gen.fetch_add(1, Ordering::SeqCst);
         let all: Vec<Arc<LiveChild>> = self.children.lock().unwrap().drain().map(|(_, c)| c).collect();
-        for c in all {
-            c.close_stdin();
-            terminate(c.pid);
+        for child in all {
+            child.close_and_end();
         }
     }
 
@@ -479,12 +528,13 @@ impl Host {
     /// A process that is about to exit cannot leave escalation on a detached
     /// timer thread. Wait here, forcing stubborn children before returning.
     pub(crate) fn kill_all_and_wait(&self, timeout: Duration) {
-        let pids: Vec<u32> = self.children.lock().unwrap().values().map(|child| child.pid).collect();
+        // Kept until they are gone, and their numbers with them.
+        let children: Vec<Arc<LiveChild>> = self.children.lock().unwrap().values().cloned().collect();
         self.kill_all();
         let started = std::time::Instant::now();
-        while pids.iter().copied().any(group_or_process_alive) && started.elapsed() < timeout {
+        while children.iter().any(|child| group_or_process_alive(child.pid)) && started.elapsed() < timeout {
             if started.elapsed() >= Duration::from_millis(400) {
-                for pid in pids.iter().copied().filter(|pid| group_or_process_alive(*pid)) { kill_now(pid); }
+                for child in children.iter().filter(|child| group_or_process_alive(child.pid)) { child.end_now(); }
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -503,6 +553,64 @@ pub(crate) fn group_or_process_alive(pid: u32) -> bool {
     }
     #[cfg(not(unix))]
     is_alive(pid)
+}
+
+/// A process whose end somebody waits for. On Windows it is held meanwhile: a
+/// program that is given its number later is not waited for in its place.
+#[derive(Clone)]
+pub(crate) struct Awaited {
+    pid: u32,
+    /// `None` for one that runs but may not be held: only its number is known.
+    #[cfg(windows)]
+    held: Option<Arc<crate::win::process::Held>>,
+}
+
+impl Awaited {
+    /// The process that has this number now; on Windows `None` if none has.
+    pub(crate) fn of(pid: u32) -> Option<Self> {
+        #[cfg(windows)]
+        {
+            let held = crate::win::process::Held::open(pid).ok().map(Arc::new);
+            (held.is_some() || is_alive(pid)).then_some(Self { pid, held })
+        }
+        #[cfg(not(windows))]
+        Some(Self { pid })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn held(held: crate::win::process::Held) -> Self {
+        Self { pid: held.pid(), held: Some(Arc::new(held)) }
+    }
+
+    pub(crate) fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// [`is_alive`], of this process.
+    pub(crate) fn alive(&self) -> bool {
+        #[cfg(windows)]
+        if let Some(held) = &self.held {
+            return held.running().unwrap_or(true);
+        }
+        is_alive(self.pid)
+    }
+
+    /// [`group_or_process_alive`], of this process.
+    pub(crate) fn group_alive(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.alive()
+        }
+        #[cfg(not(windows))]
+        group_or_process_alive(self.pid)
+    }
+
+    /// Each process once.
+    pub(crate) fn distinct(mut processes: Vec<Self>) -> Vec<Self> {
+        processes.sort_by_key(Self::pid);
+        processes.dedup_by_key(|process| process.pid);
+        processes
+    }
 }
 
 // A parked reader owns its pipe but cannot read or call a sink before admission.
@@ -610,7 +718,12 @@ fn stop_and_reap(child: &mut Child) -> std::io::Result<()> {
     // No delayed PID-based escalation for a failed launch. Keep the Child until
     // wait has attempted reaping. kill errors alone do not prove it is alive:
     // it may already have exited. Successful wait is the teardown evidence.
+    #[cfg(unix)]
     kill_now(child.id());
+    #[cfg(windows)]
+    if let Err(error) = crate::win::process::Held::child(child).and_then(|held| crate::win::process::end_tree(&held, || {})) {
+        log::warn!("end process {}: {error}", child.id());
+    }
     let _ = child.kill();
     child.wait().map(|_| ())
 }
@@ -687,16 +800,20 @@ fn parse_lsof_names(output: &str) -> Vec<std::path::PathBuf> {
     output.lines().filter_map(|line| line.strip_prefix('n')).filter(|name| name.starts_with('/')).map(std::path::PathBuf::from).collect()
 }
 
+/// By the number alone, so only where a number does not pass to another
+/// program as fast as it does on Windows: see [`LiveChild::end`].
+#[cfg(unix)]
 pub fn kill_now(pid: u32) {
-    #[cfg(unix)]
     unsafe {
         libc::kill(-(pid as i32), libc::SIGKILL);
         libc::kill(pid as i32, libc::SIGKILL);
     }
-    #[cfg(not(unix))]
-    taskkill(pid);
 }
 
+/// End a process of which only the number is known. Windows gives a number
+/// to another program soon after its process has ended, and whoever has it by
+/// now may have unsaved work: nothing is ended there, and the caller, which
+/// waits for the process to go, says that its exit could not be confirmed.
 pub fn terminate(pid: u32) {
     #[cfg(unix)]
     {
@@ -713,19 +830,7 @@ pub fn terminate(pid: u32) {
         });
     }
     #[cfg(not(unix))]
-    taskkill(pid);
-}
-
-/// End process `pid` and its descendants. Windows has no signal a process
-/// can take as a request to stop; `taskkill /T /F` ends the tree. Started
-/// with no console, so a runtime without one opens no window for it.
-#[cfg(windows)]
-fn taskkill(pid: u32) {
-    use std::os::windows::process::CommandExt;
-    // System32's taskkill, never one from PATH or the current folder.
-    let Some(taskkill) = crate::binpath::system_tool("taskkill") else { return };
-    let _ = std::process::Command::new(taskkill).args(["/PID", &pid.to_string(), "/T", "/F"])
-        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW).output();
+    log::warn!("process {pid} is not ended: only its number is known");
 }
 
 impl Drop for Host {
@@ -784,6 +889,24 @@ mod tests {
         assert!(!is_alive(pid));
     }
 
+    #[test]
+    fn a_process_waited_for_is_over_when_it_has_ended() {
+        #[cfg(windows)]
+        let mut child = std::process::Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
+        #[cfg(not(windows))]
+        let mut child = std::process::Command::new("/bin/sh").args(["-c", "sleep 60"]).spawn().unwrap();
+        let process = Awaited::of(child.id()).unwrap();
+        assert!(process.alive() && process.group_alive());
+        let twice = Awaited::distinct(vec![process.clone(), Awaited::of(std::process::id()).unwrap(), process.clone()]);
+        assert_eq!(twice.len(), 2);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!process.alive());
+        // Held, its number is still its own on Windows.
+        #[cfg(windows)]
+        assert!(Awaited::of(process.pid()).is_some_and(|same| !same.alive()));
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_windows_child_reads_a_line_and_a_full_pipe_never_blocks_the_writer() {
@@ -828,6 +951,33 @@ mod tests {
         // A writer that blocked would never get here; the bound only catches a stall.
         assert!(started.elapsed() < Duration::from_secs(60));
         host.kill("idle");
+    }
+
+    /// What an agent has started goes with it, whether the agent is ended or
+    /// ends by itself as its input closes, and nothing is left when the app closes.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_child_is_ended_with_what_it_started() {
+        let cwd = std::env::temp_dir();
+        for (command, closing) in [("ping -n 60 127.0.0.1", false), ("start /b ping -n 60 127.0.0.1 & set /p line=", false), ("ping -n 60 127.0.0.1", true)] {
+            let host = Host::new();
+            let (tx, _rx) = mpsc::channel();
+            let args = ["/d", "/c", command].map(String::from);
+            let child = host.spawn("k", SpawnSpec { program: Path::new("cmd.exe"), args: &args, cwd: &cwd, env: &[], unset: &[] }, Arc::new(S(Mutex::new(tx)))).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            let helper = loop {
+                let below = crate::win::process::descendants(child.pid).unwrap();
+                if let Some((entry, _)) = below.iter().find(|(entry, _)| entry.name.eq_ignore_ascii_case("ping.exe")) { break entry.pid; }
+                assert!(std::time::Instant::now() < deadline, "{command}: the helper never ran");
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            if closing { host.kill_all_and_wait(Duration::from_secs(10)); } else { host.kill("k"); }
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while is_alive(child.pid) || is_alive(helper) {
+                assert!(std::time::Instant::now() < deadline, "{command}: still running");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
     }
 
     /// Closing a child's input after a partial write: it reads what was

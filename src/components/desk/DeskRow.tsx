@@ -3,7 +3,7 @@ import { AgentMark } from "@/components/AgentMark";
 import { BotAvatar } from "@/components/bots/BotAvatar";
 import { askChoices, askClamp, askOpens, askSubject, askTitle, useOpenWait, type AskChoice, type RowAsk } from "@/components/dashboard/askInPlace";
 import { ticketRepository, ticketTitle } from "@/components/dashboard/overviewTickets";
-import { branchFact, placeFact, sessionLine, waitFact, type OverviewSession } from "@/components/dashboard/sessionFacts";
+import { branchFact, placeFact, sessionLine, waitFact, waitingTabLabel, type OverviewSession } from "@/components/dashboard/sessionFacts";
 import { TicketPlaceIcon } from "@/components/dashboard/TicketCard";
 import { Button } from "@/components/ui/button";
 import type { SessionSummary } from "@/lib/api";
@@ -115,11 +115,19 @@ function nameOf(thing: DeskThing): string {
   return thing.entry.kind === "item" ? thing.entry.item.title : thing.entry.sessionTitle || "A chat";
 }
 
-/** "storefront · fix-cart · build-01": with only what there is. */
+/** "storefront · fix-cart · build-01 · Tab": with only what there is. */
 export function Whereabouts({ session, context }: { session: OverviewSession; context: DeskContext }) {
   const place = placeFact(session, isMachineDashboardSession(session) ? context.machineOf(session.machineId) : null);
   const branch = branchFact(session);
-  return <Parts parts={[context.projectName(session), branch && <span className="font-mono">{branch}</span>, place && <span title={place.title} className="inline-flex items-center gap-1 align-bottom">{place.icon}{place.label}</span>]} />;
+  const tab = waitingTabLabel(session);
+  const autopilot = !session.tabs.some((candidate) => candidate.status === "waiting") && session.pipeline?.group === "needs" ? "Autopilot" : null;
+  return <Parts parts={[
+    context.projectName(session),
+    branch && <span className="font-mono">{branch}</span>,
+    place && <span title={place.title} className="inline-flex items-center gap-1 align-bottom">{place.icon}{place.label}</span>,
+    tab && <span title={`Waiting in tab ${tab}`}>{tab}</span>,
+    autopilot,
+  ]} />;
 }
 
 function Parts({ parts }: { parts: ReactNode[] }) {

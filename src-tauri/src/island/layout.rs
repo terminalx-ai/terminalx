@@ -73,10 +73,21 @@ pub struct Item {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct ScrollArea {
+    /// Viewport frame inside the panel, capped at [`VISIBLE_ROWS`] tall.
+    pub frame: Rect,
+    /// Total height of the scrolled content inside the viewport.
+    pub content_height: f64,
+    /// Items laid out inside the scrolled content, with `y` starting at `0.0`.
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Panel {
     pub width: f64,
     pub height: f64,
     pub items: Vec<Item>,
+    pub scroll: Option<ScrollArea>,
 }
 
 /// Text sizes, as the platform measures them.
@@ -88,6 +99,9 @@ pub trait Measure {
 const EDGE: f64 = 14.0;
 const TEXT_X: f64 = 52.0;
 const PRESS: f64 = 36.0;
+/// Maximum rows shown at once in the open island list before the list scrolls.
+pub const VISIBLE_ROWS: usize = 5;
+const ROW_HEIGHT: f64 = 48.0;
 
 fn text(frame: Rect, text: &str, font: Font, ink: Ink) -> Item {
     Item { frame, kind: Kind::Text { text: text.into(), font, ink, wraps: false, at_end: false } }
@@ -184,7 +198,26 @@ pub fn card(card: &Card, bar: f64, notch: f64, measure: &dyn Measure) -> Panel {
             y += PRESS;
         }
     }
-    Panel { width, height: y + EDGE, items }
+    Panel { width, height: y + EDGE, items, scroll: None }
+}
+
+fn push_row(items: &mut Vec<Item>, row: &super::model::Row, width: f64, y: f64, now: i64, measure: &dyn Measure) {
+    let frame = Rect::new(8.0, y, width - 16.0, ROW_HEIGHT);
+    items.push(press(frame, &row.id, &format!("{}, {}, {}", row.title, row.project, row.state), Look::Row));
+    items.push(Item { frame: Rect::new(20.0, y + 14.0, 20.0, 20.0), kind: Kind::Agent(row.agent.clone()) });
+    let time_x = width - 20.0 - 30.0;
+    items.push(Item {
+        frame: Rect::new(time_x, y + 15.0, 30.0, 18.0),
+        kind: Kind::Text { text: age(row.since, now), font: Font::Small, ink: Ink::Muted, wraps: false, at_end: true },
+    });
+    let state_width = measure.width(&row.state, Font::Small).ceil() + 2.0;
+    let state_x = time_x - 7.0 - state_width;
+    items.push(text(Rect::new(state_x, y + 15.0, state_width, 18.0), &row.state, Font::Small, Ink::Strong));
+    let sign = if row.tone == Tone::Working { (Rect::new(state_x - 21.0, y + 17.0, 14.0, 14.0), Kind::Dots(row.tone)) } else { (Rect::new(state_x - 13.0, y + 21.0, 6.0, 6.0), Kind::Dot(row.tone)) };
+    let name_width = (sign.0.x - 10.0 - TEXT_X).max(0.0);
+    items.push(Item { frame: sign.0, kind: sign.1 });
+    items.push(text(Rect::new(TEXT_X, y + 5.0, name_width, 19.0), &row.title, Font::Name, Ink::Strong));
+    items.push(text(Rect::new(TEXT_X, y + 24.0, name_width, 18.0), &row.project, Font::Small, Ink::Muted));
 }
 
 pub fn list(list: &List, now: i64, bar: f64, notch: f64, measure: &dyn Measure) -> Panel {
@@ -192,31 +225,34 @@ pub fn list(list: &List, now: i64, bar: f64, notch: f64, measure: &dyn Measure) 
     let mut items = Vec::new();
     head(&mut items, width, bar, notch, &list.word, list.tone, list.note.as_deref());
     let mut y = bar + 8.0;
-    for row in &list.rows {
-        let frame = Rect::new(8.0, y, width - 16.0, 48.0);
-        items.push(press(frame, &row.id, &format!("{}, {}, {}", row.title, row.project, row.state), Look::Row));
-        items.push(Item { frame: Rect::new(20.0, y + 14.0, 20.0, 20.0), kind: Kind::Agent(row.agent.clone()) });
-        let time_x = width - 20.0 - 30.0;
-        items.push(Item {
-            frame: Rect::new(time_x, y + 15.0, 30.0, 18.0),
-            kind: Kind::Text { text: age(row.since, now), font: Font::Small, ink: Ink::Muted, wraps: false, at_end: true },
-        });
-        let state_width = measure.width(&row.state, Font::Small).ceil() + 2.0;
-        let state_x = time_x - 7.0 - state_width;
-        items.push(text(Rect::new(state_x, y + 15.0, state_width, 18.0), &row.state, Font::Small, Ink::Strong));
-        let sign = if row.tone == Tone::Working { (Rect::new(state_x - 21.0, y + 17.0, 14.0, 14.0), Kind::Dots(row.tone)) } else { (Rect::new(state_x - 13.0, y + 21.0, 6.0, 6.0), Kind::Dot(row.tone)) };
-        let name_width = (sign.0.x - 10.0 - TEXT_X).max(0.0);
-        items.push(Item { frame: sign.0, kind: sign.1 });
-        items.push(text(Rect::new(TEXT_X, y + 5.0, name_width, 19.0), &row.title, Font::Name, Ink::Strong));
-        items.push(text(Rect::new(TEXT_X, y + 24.0, name_width, 18.0), &row.project, Font::Small, Ink::Muted));
-        y += 48.0;
-    }
+    let scroll = if list.rows.len() > VISIBLE_ROWS {
+        let viewport_height = VISIBLE_ROWS as f64 * ROW_HEIGHT;
+        let mut scrolled = Vec::with_capacity(list.rows.len() * 7);
+        let mut row_y = 0.0;
+        for row in &list.rows {
+            push_row(&mut scrolled, row, width, row_y, now, measure);
+            row_y += ROW_HEIGHT;
+        }
+        let area = ScrollArea {
+            frame: Rect::new(0.0, y, width, viewport_height),
+            content_height: row_y,
+            items: scrolled,
+        };
+        y += viewport_height;
+        Some(area)
+    } else {
+        for row in &list.rows {
+            push_row(&mut items, row, width, y, now, measure);
+            y += ROW_HEIGHT;
+        }
+        None
+    };
     y += 8.0;
     let overview = measure.width("Open Overview", Font::Name).ceil() + 28.0;
     let start = measure.width("New session", Font::Name).ceil() + 28.0;
     items.push(press(Rect::new(12.0, y, overview, 32.0), "overview", "Open Overview", Look::Plain));
     items.push(press(Rect::new(width - 12.0 - start, y, start, 32.0), "newSession", "New session", Look::Filled));
-    Panel { width, height: y + 32.0 + 12.0, items }
+    Panel { width, height: y + 32.0 + 12.0, items, scroll }
 }
 
 #[cfg(test)]
@@ -330,6 +366,48 @@ mod tests {
         let panel = list(&sessions, 41 * 60_000, 32.0, 185.0, &Ruler);
         let marks: Vec<&Item> = panel.items.iter().filter(|item| matches!(item.kind, Kind::Text { font: Font::Name, .. } | Kind::Dot(_) | Kind::Dots(_))).collect();
         assert!(!overlaps(&marks[0].frame, &marks[1].frame));
+        assert!(panel.scroll.is_none());
         assert_eq!(panel.items.iter().filter(|item| matches!(&item.kind, Kind::Button { look: Look::Row, .. })).count(), 2);
+    }
+
+    #[test]
+    fn a_list_beyond_five_rows_scrolls_inside_a_five_row_viewport_with_fixed_footer() {
+        let row = |index: usize| Row {
+            id: format!("r{index}"),
+            agent: "claude".into(),
+            title: format!("Session {index}"),
+            project: "storefront · dev-server".into(),
+            state: "Needs approval".into(),
+            tone: Tone::Waiting,
+            since: Some(0),
+        };
+        let five = list(
+            &List { word: "5 need you".into(), tone: Tone::Waiting, note: None, rows: (0..5).map(row).collect() },
+            60_000,
+            32.0,
+            185.0,
+            &Ruler,
+        );
+        assert!(five.scroll.is_none());
+        assert_eq!(five.items.iter().filter(|item| matches!(&item.kind, Kind::Button { look: Look::Row, .. })).count(), 5);
+
+        let nine = list(
+            &List { word: "9 need you".into(), tone: Tone::Waiting, note: None, rows: (0..9).map(row).collect() },
+            60_000,
+            32.0,
+            185.0,
+            &Ruler,
+        );
+        let scroll = nine.scroll.as_ref().expect("lists above VISIBLE_ROWS must use a scroll area");
+        assert_eq!(scroll.frame.h, VISIBLE_ROWS as f64 * ROW_HEIGHT);
+        assert_eq!(scroll.content_height, 9.0 * ROW_HEIGHT);
+        assert_eq!(scroll.items.iter().filter(|item| matches!(&item.kind, Kind::Button { look: Look::Row, .. })).count(), 9);
+        assert_eq!(nine.items.iter().filter(|item| matches!(&item.kind, Kind::Button { look: Look::Row, .. })).count(), 0);
+        // Header and footer stay fixed outside the scroll viewport and the total panel stays inside WINDOW.1.
+        let overview = buttons(&nine).into_iter().find(|(id, ..)| *id == "overview").unwrap().2;
+        assert!(overview.y >= scroll.frame.bottom());
+        assert!(overview.bottom() < nine.height);
+        assert!(nine.height < WINDOW.1);
+        assert_eq!(nine.height, five.height);
     }
 }

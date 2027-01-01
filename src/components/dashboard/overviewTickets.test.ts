@@ -21,6 +21,17 @@ it("is under Needs you while an agent of it asks, whatever its run says", () => 
   expect([view!.column, view!.headline]).toEqual(["needs", { label: "Needs you", tone: "warning" }]);
 });
 
+it("moves a Needs you ticket back to Working once its session is actively running again", () => {
+  const stopped: ComputerPipeline = { id: "p46", state: "needsYou", stage: "work", issue: run(46).issue, author: { sessionId: "s46" } };
+  const [working] = show(card([run(46, { status: "completed" })], [stopped]), [session("s46", "in_progress")]).views;
+  expect([working!.column, working!.headline]).toEqual(["working", { label: "Working", tone: "info" }]);
+  // Idle stays under Needs you, and a waiting tab stays under Needs you.
+  const [idle] = show(card([run(46, { status: "completed" })], [stopped]), [session("s46", "idle")]).views;
+  expect(idle!.column).toBe("needs");
+  const [waiting] = show(card([run(46, { status: "completed" })], [stopped]), [session("s46", "waiting")]).views;
+  expect(waiting!.column).toBe("needs");
+});
+
 it("does not hide a chat that goes on after its ticket is over, nor an earlier run's that still wants something", () => {
   const done = card([run(46, { status: "cancelled", endedAt: at(15, 30) })]);
   expect([...show(done, [session("s46", "in_progress")]).folded]).toEqual([]);

@@ -1,6 +1,6 @@
 [package]
 name = "raccoon"
-version = "0.2.91"
+version = "0.2.92"
 description = "TerminalX — a desktop workbench for coding agents"
 authors = ["Paresh Dudhat"]
 edition = "2021"
@@ -209,7 +209,7 @@ notify-rust = { version = "4", optional = true }
 # there (docs/MACHINES.md decision 4).
 security-framework = "3.7"
 objc2 = { version = "0.6", optional = true }
-objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSButton", "NSControl", "NSDockTile", "NSSecureTextField", "NSTextField", "NSWindow", "NSResponder", "NSView", "NSColor", "NSPasteboard", "NSAccessibility", "NSWorkspace", "NSAccessibilityConstants", "NSAttributedString", "NSButtonCell", "NSCell", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSImage", "NSImageCell", "NSImageView", "NSPanel", "NSParagraphStyle", "NSScreen", "NSStringDrawing", "NSText", "NSTrackingArea", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core"], optional = true }
+objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSButton", "NSClipView", "NSControl", "NSDockTile", "NSScrollView", "NSScroller", "NSSecureTextField", "NSTextField", "NSWindow", "NSResponder", "NSView", "NSColor", "NSPasteboard", "NSAccessibility", "NSWorkspace", "NSAccessibilityConstants", "NSAttributedString", "NSButtonCell", "NSCell", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSImage", "NSImageCell", "NSImageView", "NSPanel", "NSParagraphStyle", "NSScreen", "NSStringDrawing", "NSText", "NSTrackingArea", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core"], optional = true }
 # What Tauri and wry already build on, so no new crates: Core Animation for the island.
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"], optional = true }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColor", "CGPath"], optional = true }

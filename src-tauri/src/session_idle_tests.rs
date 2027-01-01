@@ -335,7 +335,10 @@ fn an_agent_whose_command_left_a_process_running_is_not_stopped() {
     assert_eq!(rig.manager.background_work(SESSION, TAB).as_deref(), Some("a process it left running"));
 
     // Gone (and reaped by launchd), the agent has nothing left to wait on.
+    #[cfg(unix)]
     crate::harness::host::kill_now(pid);
+    #[cfg(windows)]
+    crate::win::process::end_tree(&crate::win::process::Held::open(pid).unwrap(), || {}).unwrap();
     rig.wait("the process to be gone", || rig.manager.background_work(SESSION, TAB).is_none());
     assert_eq!(rig.sweep(Some(LIMIT)), [crate::idle_agents::Why::Idle(LIMIT)]);
 }

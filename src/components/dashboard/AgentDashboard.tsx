@@ -73,8 +73,8 @@ type CardSession = OverviewSession;
 function openCard(session: CardSession) {
   // A cloud card opens its session on the tab that wants the reader, and only looks: nothing wakes it.
   if (isCloudDashboardSession(session)) openCloudSession(session.key, attentionTab(session)?.tabId);
-  // A machine card opens its session in the machine's view.
-  else if (isMachineDashboardSession(session)) openMachineSession(session.key);
+  // A machine card opens its session in the machine's view, on the tab that wants the reader.
+  else if (isMachineDashboardSession(session)) openMachineSession(session.key, machineAttentionTab(session)?.tabId);
   else selectSession(session.id);
 }
 
@@ -342,8 +342,10 @@ export function AgentDashboard() {
     const recorded = [...(prs.get(session.id) ?? [])].sort((a, b) => a.number - b.number || a.url.localeCompare(b.url));
     const additions = workspace ? workspace.branchAdditions ?? workspace.additions : null;
     const deletions = workspace ? workspace.branchDeletions ?? workspace.deletions : null;
-    // A tab that waits on the reader says so itself; else a pipeline's own state is the news.
-    const pipeline = session.tabs.some((tab) => tab.status === "waiting") ? null : session.pipeline ?? null;
+    // A tab that waits on the reader says so itself; an active turn supersedes a pipeline stop until that turn ends.
+    const waits = session.tabs.some((tab) => tab.status === "waiting");
+    const works = !waits && session.tabs.some((tab) => tab.status === "in_progress");
+    const pipeline = waits || (works && session.pipeline?.group === "needs") ? null : session.pipeline ?? null;
     return {
       id: session.id,
       session,

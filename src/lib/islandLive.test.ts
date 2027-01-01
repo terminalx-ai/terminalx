@@ -145,7 +145,15 @@ describe("the island in step with the app", () => {
     const { publishDesk, getDesk } = await import("./deskState");
     status("waiting");
     const here = f.sessions.sessions[0] as SessionEntry;
-    const far = { id: "machine:m:p:x", title: "Bisect", projectName: "relay", tabs: [{ id: "x", harness: "claude", status: "waiting" }] };
+    const far = {
+      id: "machine:m:p:x",
+      kind: "machine",
+      title: "Bisect",
+      projectName: "relay",
+      machineName: "dev-server",
+      connected: true,
+      tabs: [{ id: "x", tabId: "x", harness: "claude", status: "waiting", waitingOn: "Bash" }],
+    };
     const helper = { ...here, id: "h", title: "Helper", parent: { sessionId: "s" } };
     f.sessions.sessions = [here, helper];
     const about = { about: [], holds: 1, since: 1 };
@@ -157,9 +165,25 @@ describe("the island in step with the app", () => {
     ];
     publishDesk({ ...getDesk(), things: things as never });
     await settle();
-    const view = views().at(-1) as unknown as { count: number; list: { word: string; rows: { id: string; title: string }[] } };
+    const view = views().at(-1) as unknown as { count: number; list: { word: string; rows: { id: string; title: string; project: string; state: string }[] } };
     expect(view).toMatchObject({ count: things.length, list: { word: "4 need you" } });
     expect(view.list.rows.map((row) => row.title)).toEqual(["Fix cart", "Typed settings", "Helper", "Bisect"]);
+    expect(view.list.rows[3]).toMatchObject({ project: "relay · dev-server", state: "Needs approval" });
+
+    // An Autopilot stop without a waiting tab shows its pipeline headline rather than generic "Stopped".
+    const autopilot = {
+      ...here,
+      id: "auto",
+      title: "Ship checkout",
+      tabs: [{ ...here.tabs[0], status: "completed" }],
+      pipeline: { group: "needs", headline: { label: "Ready to merge", tone: "add" } },
+    };
+    publishDesk({ ...getDesk(), things: [...things, { ...about, id: "auto", source: "chat", kind: "stopped", session: autopilot }] as never });
+    await settle();
+    const withAutopilot = views().at(-1) as unknown as { list: { rows: { id: string; state: string }[] } };
+    expect(withAutopilot.list.rows.find((row) => row.id === "desk:auto")?.state).toBe("Ready to merge");
+    publishDesk({ ...getDesk(), things: things as never });
+    await settle();
     press(null, "desk:run:r");
     await vi.dynamicImportSettled();
     expect(f.openThing).toHaveBeenCalledWith(things[0]);
