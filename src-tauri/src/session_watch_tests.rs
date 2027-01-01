@@ -8311,8 +8311,7 @@ fn a_codex_chats_turn_that_fails_waits_with_its_warning_unless_the_failure_is_a_
         ("unexpected status 401 Unauthorized: Incorrect API key provided.", Some(RecoveryKind::SignedOut)),
         (r#"{"error":{"type":"invalid_request_error","message":"The request was refused."}}"#, None),
     ] {
-        let (rig, engine) = Rig::asked_over_pipes();
-        if let Engine::StructuredStdio(state) = &mut rig.rt.lock().unwrap().engine { state.provider = ProviderKind::Codex; }
+        let (rig, engine) = Rig::codex_asked_over_pipes();
         let mut agent = crate::structured_chat::tests::stand_in_agent(SESSION, None);
         (agent.provider, agent.provider_session_id) = (ProviderKind::Codex, Some("thread".into()));
         let mut codex = CodexProtocol::new(&agent);
@@ -8342,8 +8341,7 @@ fn a_codex_chats_turn_that_fails_waits_with_its_warning_unless_the_failure_is_a_
 fn a_codex_chat_goes_on_when_its_own_words_say_it_can() {
     use crate::structured_chat::{codex_pool::CodexProtocol, provider::ProviderKind};
     let fails = |words: &str, before: &str| {
-        let (rig, engine) = Rig::asked_over_pipes();
-        if let Engine::StructuredStdio(state) = &mut rig.rt.lock().unwrap().engine { state.provider = ProviderKind::Codex; }
+        let (rig, engine) = Rig::codex_asked_over_pipes();
         let mut agent = crate::structured_chat::tests::stand_in_agent(SESSION, None);
         (agent.provider, agent.provider_session_id) = (ProviderKind::Codex, Some("thread".into()));
         let mut codex = CodexProtocol::new(&agent);
@@ -8586,6 +8584,19 @@ impl Rig {
     fn asked_over_pipes() -> (Self, Arc<crate::structured_chat::StructuredChatEngine>) {
         let (rig, engine) = Self::sent_over_pipes();
         index::update_tab(SESSION, TAB, |tab| { tab.provider_session_id = Some("conv-1".into()); Ok(()) }).unwrap();
+        writes_down("Fix the check.", &index::now());
+        (rig, engine)
+    }
+
+    /// The same with Codex, which has written the message into the file of its thread `thread`.
+    fn codex_asked_over_pipes() -> (Self, Arc<crate::structured_chat::StructuredChatEngine>) {
+        let (rig, engine) = Self::sent_over_pipes();
+        index::update_tab(SESSION, TAB, |tab| { (tab.harness, tab.provider_session_id) = ("codex".into(), Some("thread".into())); Ok(()) }).unwrap();
+        {
+            let mut rt = rig.rt.lock().unwrap();
+            rt.harness = "codex".into();
+            if let Engine::StructuredStdio(state) = &mut rt.engine { state.provider = crate::structured_chat::provider::ProviderKind::Codex; }
+        }
         writes_down("Fix the check.", &index::now());
         (rig, engine)
     }
