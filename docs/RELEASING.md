@@ -353,8 +353,9 @@ a release, then merges it back into `main`. Run it from the root of the
 release worktree, on `release/<version>`, on the version and changelog commit.
 Its working directory is the git-ignored `.raccoon/release-<version>/` of that
 worktree, and the Cargo target directory is
-`~/Library/Caches/terminalx-release-<version>` (`TERMINALX_RELEASE_TARGET_DIR`
-moves it):
+`~/Library/Caches/terminalx-release` (reused across releases so compiled Rust
+dependencies stay warm while `build` clears `release/bundle/{dmg,macos}` before
+every build; `TERMINALX_RELEASE_TARGET_DIR` moves it):
 
 ```sh
 python3 -I scripts/release/release.py prepare
@@ -373,7 +374,7 @@ run on a record that is missing, failed, or for another commit:
 | Step | What it does | Record |
 | --- | --- | --- |
 | `prepare` | Requires a clean `release/<version>` cut from `main` (or a clean `main` that contains `origin/main`), equal versions in the three files and a `## <version>` changelog section; records the branch, the commit it was cut from (`baseMainCommit`) and the source commit. Every later step refuses another branch or a head that moved | `release-context.json` |
-| `check` | The project's checks on that commit: TypeScript, frontend and mobile tests, these scripts' tests, icons, the frontend build, WebKit layout, Swift, Clippy, desktop Rust tests and the runtime (serve) tests | `release-checks.json`, `<check>.log` |
+| `check` | The project's checks on that commit: TypeScript, frontend and mobile tests, these scripts' tests, icons, the frontend build, WebKit layout, Swift, Clippy, desktop Rust tests and the runtime (serve) tests (pass `--resume` to skip steps already recorded as passing for this commit) | `release-checks.json`, `<check>.log` |
 | `build` | `pnpm tauri build --bundles app,dmg` with the Developer ID identity, the updater key and the App Store Connect key. Tauri notarizes and staples the app before it packages the DMG and the updater archive. A rejected notarization fails the build | `build-metadata.json`, `build.log` |
 | `notarize` | Requires the app to be stapled and rated `Notarized Developer ID`, submits the DMG with `notarytool --wait`, staples it and checks it with `stapler validate` and `spctl`; records the stapled DMG's SHA-256 | `notarization.json`, `notarization-dmg-log.json` |
 | `verify` | Extracts the updater archive and mounts the DMG: Developer ID signatures on the app, helper, runtime, launcher and DMG; stapled tickets on the DMG, on the app inside it and on the app inside the updater archive; version, bundle ID, icons, entitlements, runtime self-test, updater signature; and the same files in the DMG as in the archive | `artifact-verification.json` |

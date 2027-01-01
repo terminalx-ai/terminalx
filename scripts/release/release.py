@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from txrelease import assets, build, config, credentials, notarize, publish, secrets_scan, source, verify  # noqa: E402
 from txrelease.config import ReleaseError  # noqa: E402
-from txrelease.proc import Runner  # noqa: E402
+from txrelease.proc import Runner, detach_dmg  # noqa: E402
 
 PIPELINE = ['check', 'build', 'notarize', 'verify', 'assemble', 'scan', 'publish', 'verify-live', 'merge-back']
 
@@ -40,7 +40,7 @@ def run_step(name: str, release: config.Release, runner: Runner, args: argparse.
     if name == 'prepare':
         return source.prepare(release, runner)
     if name == 'check':
-        return source.waive_checks(release, runner) if args.skip_checks else source.check(release, runner)
+        return source.waive_checks(release, runner) if args.skip_checks else source.check(release, runner, resume=args.resume)
     if name == 'build':
         return build.build(release, runner, allow_waived_checks=args.skip_checks)
     if name == 'notarize':
@@ -71,13 +71,14 @@ def check_dmg(path: Path, runner: Runner) -> dict:
     """Read-only: is this DMG, and the app inside it, notarized, stapled and accepted by Gatekeeper?"""
     report = notarize.assess(runner, path)
     with tempfile.TemporaryDirectory(prefix='tx-dmg-') as mount:
-        runner.run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', mount, path])
+        mount_path = Path(mount)
+        runner.run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', mount_path, path], timeout=120)
         try:
-            app = Path(mount) / 'TerminalX.app'
+            app = mount_path / 'TerminalX.app'
             report['appStapled'] = notarize.stapled(runner, app)
             report['appGatekeeper'] = notarize.gatekeeper_app(runner, app)
         finally:
-            runner.run(['hdiutil', 'detach', mount])
+            detach_dmg(runner, mount_path)
     return report
 
 
@@ -91,12 +92,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--base', help='scan: scan commits from this revision (default: the main commit prepare recorded)')
     parser.add_argument('--commits-only', action='store_true', help='scan: scan only the commits and notes, not release assets')
     parser.add_argument('--skip-checks', action='store_true', help='waive local release checks (explicit owner opt-in)')
+    parser.add_argument('--resume', action='store_true', help='check: skip steps already passed for this commit in release-checks.json')
     args = parser.parse_args(argv)
     runner = Runner(dry_run=args.dry_run)
     try:
         if args.dry_run and args.step != 'publish':
             # Building and notarizing have no dry run: they submit to Apple. publish is the step a dry run is for.
             raise ReleaseError('--dry-run applies to the publish step only')
+        if args.resume and args.step not in ('check', 'all'):
+            raise ReleaseError('--resume applies to the check or all step only')
         if args.step == 'check-dmg':
             if not args.target:
                 raise ReleaseError('check-dmg needs the path of a DMG')

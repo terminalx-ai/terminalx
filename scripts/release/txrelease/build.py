@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import os
 import shutil
+from typing import Mapping
 
 from . import credentials
 from .config import SIGNATURE, Release, ReleaseError
-from .proc import Runner, now, write_json
+from .proc import Runner, now, tail_lines, write_json
 from .source import pinned_source, require_checks_passed
 
 # Sensitive signing variables that must never be exposed to build scripts.
@@ -65,12 +66,15 @@ def updater_sign_env(env=os.environ) -> dict[str, str]:
     return sign_env
 
 
-def archive_command(release: Release) -> list[str]:
+def archive_command(release: Release, env: Mapping[str, str] = os.environ) -> list[str]:
     # macOS tar stores each file's extended attributes (every built file carries
     # com.apple.provenance) as AppleDouble `._` members. bsdtar hides them when it lists or
     # extracts, but the updater's tar extractor writes them into the bundle as files, which
     # breaks the app's code seal. --no-mac-metadata and COPYFILE_DISABLE leave them out.
-    return ['tar', '--no-mac-metadata', '-czf', str(release.built_archive),
+    # Use pigz for parallel gzip compression when available; both macOS bsdtar and GNU tar
+    # accept --use-compress-program (whereas bsdtar reserves -I for --files-from).
+    compress = ['--use-compress-program', 'pigz', '-cf'] if shutil.which('pigz', path=env.get('PATH')) else ['-czf']
+    return ['tar', '--no-mac-metadata', *compress, str(release.built_archive),
             '-C', str(release.built_app.parent), release.built_app.name]
 
 
@@ -82,7 +86,7 @@ def archive_env(env=os.environ) -> dict[str, str]:
 
 def package_and_sign_updater(release: Release, runner: Runner, env=os.environ) -> None:
     """Archive the notarized `.app` and sign it in isolation after build scripts finish."""
-    runner.run(archive_command(release), cwd=release.root, env=archive_env(env))
+    runner.run(archive_command(release, env), cwd=release.root, env=archive_env(env))
     sign_env = updater_sign_env(env)
     runner.run(['pnpm', 'tauri', 'signer', 'sign', str(release.built_archive)], cwd=release.root, env=sign_env)
     signature = release.built_archive.with_name(SIGNATURE)
@@ -111,7 +115,7 @@ def build(release: Release, runner: Runner, env=os.environ, *, allow_waived_chec
     meta['finishedAt'] = now()
     write_json(release.record('build-metadata.json'), meta)
     if result.code:
-        tail = '\n'.join(release.record('build.log').read_text().splitlines()[-40:])
+        tail = tail_lines(release.record('build.log'), 40)
         raise ReleaseError(f'tauri build exited {result.code} (a failed app notarization stops it here); log in build.log:\n{tail}')
     for path in (release.built_app, release.built_dmg):
         if not path.exists():
