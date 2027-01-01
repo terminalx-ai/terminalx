@@ -1,5 +1,5 @@
 import "@testing-library/dom";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComputerPermissionStatus } from "@/lib/api";
 
@@ -20,6 +20,7 @@ const status = (accessibility: string, screenshots: string, reason: string | nul
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   mocks.invoke.mockReset();
 });
@@ -113,5 +114,78 @@ describe("ComputerUseRows", () => {
     render(<ComputerUseRows />);
     await screen.findByRole("button", { name: "Allow Accessibility" });
     expect(screen.queryByTestId("computer-use-upgrade-note")).toBeNull();
+  });
+
+  it("uses single-flight chained polling so slow probes never overlap and refreshes on app resume", async () => {
+    vi.useFakeTimers();
+    let statusCalls = 0;
+    let inFlight = 0;
+    let maxConcurrent = 0;
+    let resolveSlowProbe: ((value: ComputerPermissionStatus) => void) | null = null;
+    let nextStatus = status("not-granted", "not-granted");
+
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "computer_permission_status") {
+        statusCalls++;
+        inFlight++;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        try {
+          if (statusCalls === 2) {
+            return await new Promise<ComputerPermissionStatus>((resolve) => {
+              resolveSlowProbe = resolve;
+            });
+          }
+          return nextStatus;
+        } finally {
+          inFlight--;
+        }
+      }
+      if (command === "computer_open_permission") {
+        return { ...nextStatus, openedSettings: true, launchedHelper: true, nextStep: "Allow Accessibility" };
+      }
+      throw new Error(`unexpected ${command}`);
+    });
+
+    render(<ComputerUseRows />);
+    await act(async () => { await Promise.resolve(); });
+    expect(statusCalls).toBe(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Allow Accessibility" }));
+    await act(async () => { await Promise.resolve(); });
+
+    // First poll fires at 2000ms and stays in-flight (simulating a 2.5s+ ungranted probe).
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(statusCalls).toBe(2);
+    expect(inFlight).toBe(1);
+
+    // Even after 6000ms more (3x interval) + a window focus resume, no overlapping probe starts.
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(6000);
+    });
+    expect(statusCalls).toBe(2);
+    expect(maxConcurrent).toBe(1);
+
+    // Resolve the slow probe; next poll waits a full 2000ms after completion.
+    await act(async () => {
+      resolveSlowProbe!(status("granted", "not-granted"));
+      await Promise.resolve();
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(statusCalls).toBe(2);
+
+    // Returning from System Settings refreshes immediately (canceling the pending poll timer) and stops polling once all granted.
+    nextStatus = status("granted", "granted");
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(150);
+    });
+    expect(statusCalls).toBe(3);
+    expect(screen.queryByText(/Waiting for the macOS prompt/)).toBeNull();
+
+    // No further polling after all permissions are granted.
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(statusCalls).toBe(3);
+    expect(maxConcurrent).toBe(1);
   });
 });

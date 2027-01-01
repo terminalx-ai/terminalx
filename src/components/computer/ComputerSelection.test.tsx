@@ -5,7 +5,7 @@ import { computerKey, type ComputerInventory, type ComputerSelection as Selectio
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@/lib/api", () => ({ invoke: mocks.invoke, fs: {}, errorMessage: (error: unknown) => String(error) }));
 import { ComputerSelection } from "./ComputerSelection";
-import { EnvironmentPicker } from "./EnvironmentPicker";
+import { EnvironmentPicker, useComputerInventory } from "./EnvironmentPicker";
 const context = { sessionId: "session", tabId: "tab", conversation: "conversation" };
 const linux: ComputerTarget = { kind: "linuxContainer", runtime: "podman", id: "a".repeat(64) };
 const mac: ComputerTarget = { kind: "macosGuest", environmentId: "env", generation: "generation" };
@@ -85,4 +85,43 @@ it("disables Linux guest-task selection and retains a replaced macOS generation"
   expect((screen.getByRole("option", { name: /Linux/ }) as HTMLOptionElement).disabled).toBe(true);
   expect((screen.getByLabelText("Environment") as HTMLSelectElement).value).toBe(computerKey(selected));
   expect(screen.getByRole("option", { name: /The one you chose is gone/ })).toBeTruthy();
+});
+
+it("deduplicates concurrent and short-TTL computer.inventory RPCs across consumers", async () => {
+  let inventoryCalls = 0;
+  mocks.invoke.mockReset().mockImplementation(async (_command, { method }) => {
+    if (method === "computer.inventory") {
+      inventoryCalls++;
+      return inventory;
+    }
+    if (method === "computer.selection") return saved;
+    throw new Error(`Unexpected ${method}`);
+  });
+
+  function SecondaryConsumer() {
+    const { inventory: shared, refresh } = useComputerInventory(true);
+    return (
+      <div>
+        <span data-testid="secondary-count">{shared?.entries.length ?? 0}</span>
+        <button type="button" onClick={() => void refresh()}>Secondary refresh</button>
+      </div>
+    );
+  }
+
+  render(
+    <>
+      <ComputerSelection context={context} active>{() => <div />}</ComputerSelection>
+      <SecondaryConsumer />
+    </>,
+  );
+
+  await screen.findByRole("option", { name: "Linux · podman" });
+  expect(screen.getByTestId("secondary-count").textContent).toBe("2");
+  expect(inventoryCalls).toBe(1);
+
+  // Explicit refresh updates both consumers with a single RPC.
+  inventory = { ...inventory, entries: [inventory.entries[0]] };
+  fireEvent.click(screen.getByRole("button", { name: "Secondary refresh" }));
+  await waitFor(() => expect(screen.getByTestId("secondary-count").textContent).toBe("1"));
+  expect(inventoryCalls).toBe(2);
 });

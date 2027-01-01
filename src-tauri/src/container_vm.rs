@@ -425,8 +425,97 @@ pub fn parse_port(out: &str) -> Option<u16> {
     })
 }
 
+const STATUS_INSPECT_FORMAT: &str = "{{.State.Running}}\n{{json .NetworkSettings.Ports}}";
+const STATUS_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InspectFailure {
+    NotCreated,
+    RuntimeDown,
+    Unknown,
+}
+
+fn classify_inspect_error(err: &anyhow::Error) -> InspectFailure {
+    let Some(exited) = err.downcast_ref::<Exited>() else {
+        return InspectFailure::RuntimeDown;
+    };
+    let lower = exited.0.to_ascii_lowercase();
+    if lower.contains("no such object")
+        || lower.contains("no such container")
+        || lower.contains("no container with name")
+    {
+        return InspectFailure::NotCreated;
+    }
+    if lower.contains("cannot connect to the docker daemon")
+        || lower.contains("is the docker daemon running")
+        || lower.contains("cannot connect to podman")
+        || lower.contains("unable to connect to podman")
+        || lower.contains("podman machine")
+        || lower.contains("error during connect")
+        || lower.contains("connection refused")
+        || lower.contains("connect: no such file or directory")
+    {
+        return InspectFailure::RuntimeDown;
+    }
+    InspectFailure::Unknown
+}
+
+fn parse_loopback_port_from_ports_json(ports_json: &str) -> Result<Option<u16>> {
+    let value: serde_json::Value = serde_json::from_str(ports_json)?;
+    let key = format!("{VIEWER_PORT}/tcp");
+    let Some(bindings) = value.get(&key).and_then(|v| v.as_array()) else {
+        return Ok(None);
+    };
+    let port = bindings.iter().find_map(|binding| {
+        let host = binding
+            .get("HostIp")
+            .or_else(|| binding.get("HostIP"))
+            .and_then(|v| v.as_str())?
+            .trim();
+        let port_str = binding.get("HostPort").and_then(|v| v.as_str())?.trim();
+        matches!(host, "127.0.0.1" | "::1" | "[::1]" | "localhost")
+            .then(|| port_str.parse::<u16>().ok())
+            .flatten()
+    });
+    Ok(port)
+}
+
 fn viewer_port(runtime: &Path) -> Option<u16> {
     run(runtime, &["port", CONTAINER, &format!("{VIEWER_PORT}/tcp")], QUICK).ok().as_deref().and_then(parse_port)
+}
+
+fn status_for_runtime(path: &Path, colima: bool) -> VmStatus {
+    let name = Some(runtime_name(path));
+    match run(path, &["inspect", "--format", STATUS_INSPECT_FORMAT, CONTAINER], STATUS_PROBE_TIMEOUT) {
+        Ok(out) => {
+            let mut lines = out.lines();
+            let running = lines.next().is_some_and(|line| line.trim() == "true");
+            if !running {
+                return VmStatus { state: VmState::Stopped, runtime: name, colima, viewer: None };
+            }
+            let ports_json = lines.collect::<Vec<_>>().join("\n");
+            let port = match parse_loopback_port_from_ports_json(ports_json.trim()) {
+                Ok(port) => port,
+                Err(_) => viewer_port(path),
+            };
+            let viewer = port.zip(password().ok()).map(|(port, password)| Viewer { port, password });
+            VmStatus { state: VmState::Running, runtime: name, colima, viewer }
+        }
+        Err(err) => {
+            let state = match classify_inspect_error(&err) {
+                InspectFailure::NotCreated => VmState::NotCreated,
+                InspectFailure::RuntimeDown => VmState::RuntimeDown,
+                InspectFailure::Unknown => {
+                    if daemon_up(path) {
+                        VmState::NotCreated
+                    } else {
+                        VmState::RuntimeDown
+                    }
+                }
+            };
+            VmStatus { state, runtime: name, colima, viewer: None }
+        }
+    }
 }
 
 pub fn status() -> VmStatus {
@@ -434,19 +523,7 @@ pub fn status() -> VmStatus {
     let Some(path) = runtime() else {
         return VmStatus { state: VmState::NoRuntime, runtime: None, colima, viewer: None };
     };
-    let name = Some(runtime_name(&path));
-    if !daemon_up(&path) {
-        return VmStatus { state: VmState::RuntimeDown, runtime: name, colima, viewer: None };
-    }
-    let (state, viewer) = match container_running(&path) {
-        None => (VmState::NotCreated, None),
-        Some(false) => (VmState::Stopped, None),
-        Some(true) => {
-            let viewer = viewer_port(&path).zip(password().ok()).map(|(port, password)| Viewer { port, password });
-            (VmState::Running, viewer)
-        }
-    };
-    VmStatus { state, runtime: name, colima, viewer }
+    status_for_runtime(&path, colima)
 }
 
 /// The arguments the container is created with: loopback-only viewer, no
@@ -903,6 +980,110 @@ mod tests {
         assert_eq!(parse_port("[::1]:32770\n127.0.0.1:32768"), Some(32770));
         assert_eq!(parse_port("0.0.0.0:6901"), None);
         assert_eq!(parse_port(""), None);
+    }
+
+    #[test]
+    fn status_inspect_ports_json_accepts_only_loopback_for_docker_and_podman() {
+        assert_eq!(
+            parse_loopback_port_from_ports_json(r#"{"6901/tcp":[{"HostIp":"127.0.0.1","HostPort":"32768"}]}"#).unwrap(),
+            Some(32768)
+        );
+        // Podman emits HostIP with uppercase IP.
+        assert_eq!(
+            parse_loopback_port_from_ports_json(r#"{"6901/tcp":[{"HostIP":"::1","HostPort":"32770"}]}"#).unwrap(),
+            Some(32770)
+        );
+        assert_eq!(
+            parse_loopback_port_from_ports_json(r#"{"6901/tcp":[{"HostIp":"0.0.0.0","HostPort":"6901"}]}"#).unwrap(),
+            None
+        );
+        assert_eq!(parse_loopback_port_from_ports_json("null").unwrap(), None);
+        assert!(parse_loopback_port_from_ports_json("not-json").is_err());
+    }
+
+    #[test]
+    fn classify_inspect_error_distinguishes_missing_container_from_daemon_down() {
+        assert_eq!(
+            classify_inspect_error(&Exited("Error: No such object: terminalx-computer".into()).into()),
+            InspectFailure::NotCreated
+        );
+        assert_eq!(
+            classify_inspect_error(&Exited("Error response from daemon: No such container: terminalx-computer".into()).into()),
+            InspectFailure::NotCreated
+        );
+        assert_eq!(
+            classify_inspect_error(&Exited("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?".into()).into()),
+            InspectFailure::RuntimeDown
+        );
+        assert_eq!(
+            classify_inspect_error(&Exited("Cannot connect to Podman. Try podman machine start".into()).into()),
+            InspectFailure::RuntimeDown
+        );
+        assert_eq!(
+            classify_inspect_error(&Exited("unexpected localized failure".into()).into()),
+            InspectFailure::Unknown
+        );
+        assert_eq!(
+            classify_inspect_error(&anyhow!("docker inspect took too long")),
+            InspectFailure::RuntimeDown
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn status_for_runtime_uses_single_inspect_call_across_all_known_states() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let docker = dir.path().join("docker");
+        let log = dir.path().join("calls.log");
+
+        let write_fixture = |body: &str| {
+            let _ = std::fs::remove_file(&log);
+            let script = format!("#!/bin/sh\necho \"$1\" >> \"{}\"\n{body}\n", log.display());
+            std::fs::write(&docker, script).unwrap();
+            std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        let calls = || -> Vec<String> {
+            std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .map(String::from)
+                .collect()
+        };
+
+        // Running: single `inspect` call returns state + loopback port, no `info` or `port`.
+        write_fixture(r#"printf 'true\n{"6901/tcp":[{"HostIp":"127.0.0.1","HostPort":"32768"}]}\n'"#);
+        let running = status_for_runtime(&docker, false);
+        assert_eq!(running.state, VmState::Running);
+        assert_eq!(running.viewer.as_ref().map(|v| v.port), Some(32768));
+        assert_eq!(calls(), vec!["inspect"]);
+
+        // Stopped: single `inspect` call.
+        write_fixture(r#"printf 'false\n{"6901/tcp":null}\n'"#);
+        let stopped = status_for_runtime(&docker, false);
+        assert_eq!(stopped.state, VmState::Stopped);
+        assert!(stopped.viewer.is_none());
+        assert_eq!(calls(), vec!["inspect"]);
+
+        // NotCreated: single `inspect` call classified from stderr, no `info`.
+        write_fixture(r#"echo "Error: No such object: terminalx-computer" >&2; exit 1"#);
+        let absent = status_for_runtime(&docker, false);
+        assert_eq!(absent.state, VmState::NotCreated);
+        assert_eq!(calls(), vec!["inspect"]);
+
+        // RuntimeDown: single `inspect` call classified from stderr, no `info`.
+        write_fixture(r#"echo "Cannot connect to the Docker daemon. Is the docker daemon running?" >&2; exit 1"#);
+        let down = status_for_runtime(&docker, true);
+        assert_eq!(down.state, VmState::RuntimeDown);
+        assert!(down.colima);
+        assert_eq!(calls(), vec!["inspect"]);
+
+        // Ambiguous stderr safely falls back to `info` to distinguish NotCreated vs RuntimeDown.
+        write_fixture(r#"if [ "$1" = "inspect" ]; then echo "ambiguous error" >&2; exit 1; fi; echo "25.0.5""#);
+        let fallback_up = status_for_runtime(&docker, false);
+        assert_eq!(fallback_up.state, VmState::NotCreated);
+        assert_eq!(calls(), vec!["inspect", "info"]);
     }
 
     #[test]
