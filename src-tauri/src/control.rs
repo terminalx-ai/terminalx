@@ -11966,6 +11966,58 @@ mod tests {
         }
     }
 
+    /// Only the end of a long log is read for it. The reason must be the one the whole log gives, also where that
+    /// short read has no end of a turn in it.
+    #[test]
+    fn a_wait_says_why_a_turn_failed_however_long_its_log_is() {
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let project = projects::add(dir.path().to_str().unwrap()).unwrap();
+        let (service, _sink) = headless_service();
+        const WHY: &str = "API Error: 400 The request was refused.";
+        let turn = |n: usize, end: Value| vec![
+            json!({"type": "user_message", "text": format!("Task {n}")}),
+            json!({"type": "turn_started"}),
+            json!({"type": "assistant_text", "text": format!("Answer {n}")}),
+            end,
+        ];
+        let ok = || json!({"type": "turn_completed", "status": "ok"});
+        let failed = || json!({"type": "turn_completed", "status": "error", "detail": WHY});
+        let before = || (0..10).flat_map(|n| turn(n, ok())).collect::<Vec<_>>();
+        // (what the log ends with, whether the short read has the end of the turn, what is said)
+        let mut long_turn = turn(10, failed());
+        drop(long_turn.splice(2..2, (0..650).map(|n| json!({"type": "status", "text": format!("step {n}")}))));
+        let sent_since = [json!({"type": "user_message", "text": "Try again"}), json!({"type": "user_message", "text": "Are you there?"})];
+        let cases = [
+            ("the last of many turns", turn(10, failed()), true, Some(WHY)),
+            ("a turn longer than the short read", long_turn, true, Some(WHY)),
+            ("messages sent since, which it never took", [turn(10, failed()), sent_since.to_vec()].concat(), false, Some(WHY)),
+            ("a turn that failed without a word", turn(10, json!({"type": "turn_completed", "status": "error"})), true, None),
+        ];
+        for (label, end, short_has_it, said) in cases {
+            let session = crate::session_ops::create_session_entry(serde_json::from_value(json!({
+                "projectPath": project.path, "useWorktree": false, "title": label, "tab": {"harness": "codex"},
+            })).unwrap()).unwrap();
+            let tab = session.tabs[0].id.clone();
+            let log = crate::store::log_path(&session.id, &tab).unwrap();
+            for (at, payload) in before().into_iter().chain(end).enumerate() {
+                let seq = at + 1;
+                let event = json!({"id": format!("e{seq}"), "sessionId": session.id, "tabId": tab, "harness": "codex", "seq": seq, "ts": "2026-11-10T10:00:00.000Z", "payload": payload});
+                crate::store::append_line(&log, &event.to_string()).unwrap();
+            }
+            let (short, more) = service.manager.load_events_recent_turns(&session.id, &tab, 2).unwrap();
+            let has_end = short.iter().any(|event| matches!(event.payload, crate::events::Payload::TurnCompleted { .. }));
+            assert_eq!((more, has_end), (true, short_has_it), "{label}: the log is not what this case is about");
+
+            let target = resolve_target(&session.id).unwrap();
+            let mut answer = json!({});
+            service.add_reply(&mut answer, WaitEnd::Recovery(RecoveryKind::Failed), &json!({"withReply": true}), &target, 1);
+            // Never the answer of the turn before it, nor what this one said before it failed.
+            assert_eq!(answer, said.map_or(json!({}), |why| json!({"reply": why})), "{label}");
+            assert_eq!(said.map(str::to_owned), crate::worker_report::why_it_failed(&service.manager.load_events(&session.id, &tab).unwrap()), "{label}");
+        }
+    }
+
     #[test]
     fn control_worktree_resolution_matches_full_list_across_edge_cases() {
         use std::process::{Command, Stdio};
