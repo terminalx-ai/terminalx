@@ -12,7 +12,7 @@ import { useTheme } from "./theme";
  * once connected (where a screen says so at all), and the wait for the computer in
  * the warning colour. The words are the shared ones (`connectionWords`).
  */
-export function ConnectionLine({ state, showDot = true, style }: { state: ConnectionState; showDot?: boolean; style?: StyleProp<ViewStyle> }) {
+export function ConnectionLine({ state, showDot = true, maxFontSizeMultiplier, style }: { state: ConnectionState; showDot?: boolean; maxFontSizeMultiplier?: number; style?: StyleProp<ViewStyle> }) {
   const { palette } = useTheme();
   const words = connectionWords(state, useHostWords());
   if (!words) return null;
@@ -20,7 +20,7 @@ export function ConnectionLine({ state, showDot = true, style }: { state: Connec
   return <View accessibilityLiveRegion="polite" accessibilityLabel={words} style={[styles.line, style]}>
     {connectionBusy(state) ? <Spinner testID="connection-spinner" size={14} color={palette.muted} /> : null}
     {state === "connected" && showDot ? <StatusDot color={palette.success} /> : null}
-    <Text numberOfLines={1} style={[styles.words, { color: colour }]}>{words}</Text>
+    <Text numberOfLines={1} maxFontSizeMultiplier={maxFontSizeMultiplier} style={[styles.words, { color: colour }]}>{words}</Text>
   </View>;
 }
 

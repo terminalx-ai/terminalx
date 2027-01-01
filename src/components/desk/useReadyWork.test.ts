@@ -2,7 +2,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ prs: vi.fn(async (): Promise<{ rows: object[]; error: null }> => ({ rows: [], error: null })), stack: vi.fn(async () => null), runs: vi.fn(async (): Promise<object[]> => []) }));
-vi.mock("@/lib/sessionPrs", () => ({ sessionPrs: mocks.prs }));
+vi.mock("@/lib/sessionPrs", async (real) => ({ ...(await real<typeof import("@/lib/sessionPrs")>()), sessionPrs: mocks.prs }));
 vi.mock("@/lib/gitSource", () => ({ localGitSource: () => ({ errorMessage: String, prStack: mocks.stack }) }));
 vi.mock("@/lib/verifyPr", async (real) => ({ ...(await real<typeof import("@/lib/verifyPr")>()), verifyPr: { listRuns: mocks.runs, status: vi.fn(async () => null) } }));
 
@@ -136,4 +136,51 @@ it("does not mark an older snapshot current when a background refresh is cancell
   await pass(1);
   expect(result.current.stacked).toBe(true);
   expect(result.current.current()).toBe(true);
+});
+
+it("rechecks the stack when the pull request base changes without a new commit, and marks a lower-merged stack needing rebase as stacked", async () => {
+  let base = "main";
+  const pr = () => ({ number: 7, state: "OPEN", base, head: "coupons", headSha: "abc", url: "https://github.com/acme/shop/pull/7", checks: [] });
+  mocks.prs.mockImplementation(async () => ({ rows: [{ current: true, pr: pr() }], error: null }));
+  mocks.stack.mockResolvedValueOnce(null);
+  const { result } = renderHook(() => useReadyWork(session));
+  await pass(1);
+  expect(result.current.stacked).toBe(false);
+  expect(mocks.stack).toHaveBeenCalledTimes(1);
+
+  base = "feat-lower";
+  mocks.stack.mockResolvedValueOnce({
+    items: [
+      { number: 6, state: "MERGED", isCurrent: false, needsRebase: false },
+      { number: 7, state: "OPEN", isCurrent: true, needsRebase: true },
+    ],
+  } as never);
+  await pass(60);
+  expect(mocks.stack).toHaveBeenCalledTimes(2);
+  expect(result.current.stacked).toBe(true);
+});
+
+it("keeps refreshing while the merge dialog is open even after the row scrolls out of sight", async () => {
+  const pr = { number: 7, state: "OPEN", base: "main", head: "coupons", headSha: "abc", url: "https://github.com/acme/shop/pull/7", checks: [] };
+  mocks.prs.mockResolvedValue({ rows: [{ current: true, pr }], error: null });
+  const { rerender } = renderHook(({ seen, asking }) => useReadyWork(session, { seen, asking }), { initialProps: { seen: true, asking: true } });
+  await pass(1);
+  expect(mocks.prs).toHaveBeenCalledTimes(1);
+  rerender({ seen: false, asking: true });
+  await pass(31);
+  expect(mocks.prs).toHaveBeenCalledTimes(2);
+});
+
+it("canonicalizes merged pull request URLs and advances readSeq even when another association fails", async () => {
+  mocks.prs.mockResolvedValue({
+    rows: [
+      { current: false, pr: { number: 7, state: "MERGED", url: "https://github.com/Acme/Shop/pull/7/", checks: [] } },
+      { current: false, error: "Other repository unavailable" },
+    ],
+    error: null,
+  });
+  const { result } = renderHook(() => useReadyWork(session));
+  await pass(1);
+  expect(result.current.merged).toEqual(["https://github.com/acme/shop/pull/7"]);
+  expect(result.current.readSeq).toBeGreaterThan(0);
 });

@@ -3,7 +3,7 @@ import type { PullRequest } from "@/lib/api";
 import { proofOf, provesSomething, type Proof } from "@/lib/deskProof";
 import { localGitSource } from "@/lib/gitSource";
 import { useDocumentVisible } from "@/lib/recoveryReports";
-import { sessionPrs, type SessionPr } from "@/lib/sessionPrs";
+import { prIdentity, sessionPrs, type SessionPr } from "@/lib/sessionPrs";
 import { parseGithubPrTarget, verifyPr } from "@/lib/verifyPr";
 import type { SessionEntry } from "@/types/session";
 
@@ -49,26 +49,29 @@ export interface ReadyWork {
   empty: boolean;
   /** Every part was read, and none of it is from before the last thing done here. */
   fresh: boolean;
-  /** The pull requests of this chat that GitHub has as merged. */
+  /** The pull requests of this chat that GitHub has as merged, normalized by `prIdentity`. */
   merged: readonly string[];
+  /** Increments each time a GitHub read finishes, even if another association or proof read failed. */
+  readSeq: number;
   /** GitHub, or the record of proofs, could not be read. */
   error: string | null;
 }
 
 /** What GitHub said last, and when. */
 interface Asked {
+  seq: number;
   at: number;
   rows: SessionPr[];
   error: string | null;
   checksRun: boolean;
-  /** Of which pull request and commit the stack was read; asking for it lists a hundred of them. */
+  /** Of which pull request, base branch and commit the stack was read; asking for it lists a hundred of them. */
   stackOf: string;
   stackAt: number;
   stacked: boolean;
   stackUnread: boolean;
 }
 
-const NOTHING: ReadyWork = { row: null, pr: null, stacked: false, stackUnread: false, proof: { state: "none" }, recorded: false, empty: false, fresh: false, merged: [], error: null };
+const NOTHING: ReadyWork = { row: null, pr: null, stacked: false, stackUnread: false, proof: { state: "none" }, recorded: false, empty: false, fresh: false, merged: [], readSeq: 0, error: null };
 
 const openPr = (rows: readonly SessionPr[], branch: string): SessionPr | null => rows.find((candidate) => candidate.current && candidate.pr?.state === "OPEN" && candidate.pr.head === branch) ?? null;
 
@@ -85,6 +88,7 @@ export function useReadyWork(session: Pick<SessionEntry, "id" | "cwd" | "branch"
   /** When the last reading ended; 0 for none that still counts. */
   const readAt = useRef(0);
   const asked = useRef<Asked | null>(null);
+  const githubSeq = useRef(0);
   const again = useCallback(() => { setWork((before) => ({ ...before, fresh: false })); readAt.current = 0; asked.current = null; setTurn((count) => count + 1); }, []);
   const id = session?.id ?? "";
   const cwd = session?.cwd ?? "";
@@ -101,7 +105,7 @@ export function useReadyWork(session: Pick<SessionEntry, "id" | "cwd" | "branch"
     setWork((before) => (before.fresh ? { ...before, fresh: false } : before));
   }, [visible]);
   useEffect(() => {
-    if (!id || !cwd || !branch || !seen || !visible) return;
+    if (!id || !cwd || !branch || (!seen && !asking) || !visible) return;
     let live = true;
     let timer: number | undefined;
     const githubPace = () => (asking ? MERGE_ON_MS : asked.current?.checksRun ? CHECKS_MS : further ? FURTHER_MS : AGAIN_MS);
@@ -109,13 +113,13 @@ export function useReadyWork(session: Pick<SessionEntry, "id" | "cwd" | "branch"
       const { rows, error } = await sessionPrs(source, id, branch, () => live);
       const pr = openPr(rows, branch)?.pr ?? null;
       const before = asked.current;
-      const stackOf = pr ? `${pr.url} ${pr.headSha ?? ""}` : "";
-      const next: Asked = { at: Date.now(), rows, error: error ?? null, checksRun: !!pr?.checks.some((check) => ["pending", "in_progress", "queued"].includes(check.state)), stackOf, stackAt: Date.now(), stacked: false, stackUnread: false };
+      const stackOf = pr ? `${pr.url} ${pr.base} ${pr.headSha ?? ""}` : "";
+      const next: Asked = { seq: ++githubSeq.current, at: Date.now(), rows, error: error ?? null, checksRun: !!pr?.checks.some((check) => ["pending", "in_progress", "queued"].includes(check.state)), stackOf, stackAt: Date.now(), stacked: false, stackUnread: false };
       if (!pr || !parseGithubPrTarget(pr.url) || !source.prStack) return next;
       if (before && !before.stackUnread && before.stackOf === stackOf && next.at - before.stackAt < (asking ? MERGE_ON_MS : STACK_MS)) return { ...next, stackAt: before.stackAt, stacked: before.stacked };
       try {
         const stack = await source.prStack(pr.number);
-        return { ...next, stacked: !!stack && stack.items.filter((item) => item.state === "OPEN").length > 1 };
+        return { ...next, stacked: !!stack && (stack.items.filter((item) => item.state === "OPEN").length > 1 || stack.items.some((item) => item.isCurrent && item.needsRebase)) };
       } catch {
         return { ...next, stackUnread: true };
       }
@@ -146,7 +150,7 @@ export function useReadyWork(session: Pick<SessionEntry, "id" | "cwd" | "branch"
         readAt.current = Date.now();
         soon.current = proof.state === "running";
         const failed = error ?? rows.find((candidate) => candidate.error)?.error ?? (runs ? null : "The record of proofs could not be read.");
-        setWork({ row, pr, stacked, stackUnread, proof, recorded, empty, fresh: !failed, merged: rows.flatMap((candidate) => (candidate.pr?.state === "MERGED" ? [candidate.pr.url] : [])), error: failed });
+        setWork({ row, pr, stacked, stackUnread, proof, recorded, empty, fresh: !failed, merged: rows.flatMap((candidate) => (candidate.pr?.state === "MERGED" ? [prIdentity(candidate.pr.url)] : [])), readSeq: github.seq, error: failed });
       } catch (cause) {
         if (!live) return;
         readAt.current = Date.now();

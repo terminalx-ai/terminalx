@@ -24,6 +24,7 @@ import { showPanelTab } from "@/lib/panelRequests";
 import { usePrefs } from "@/lib/prefs";
 import { mergePullRequest, mergeReadiness } from "@/lib/prMerge";
 import { openAttentionSession } from "@/lib/sessionNavigation";
+import { prIdentity } from "@/lib/sessionPrs";
 import { useSessionStore } from "@/lib/sessions";
 import { tomorrowMorning, wantsPerson } from "@/lib/setAside";
 import { setAsideWithUndo } from "@/lib/setAsideActions";
@@ -51,7 +52,7 @@ function Facts({ facts }: { facts: readonly Fact[] }) {
  * request panel, passes the same gate and is the same command; where the panel would ask more than this row can show,
  * a stack or a merge queue, the row leads there instead.
  */
-export function ReadyRow({ thing, goneAt = null, closing = false, context, further = false, onMerged, onSetAside }: {
+export function ReadyRow({ thing, goneAt = null, closing = false, context, further = false, onMerged, onMergingChange, onSetAside }: {
   thing: ReadyThing;
   /** It is no longer finished work that waits: somebody dealt with it. */
   goneAt?: number | null;
@@ -61,6 +62,8 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
   further?: boolean;
   /** Which pull request was merged from here. `late`: found out afterwards, with nobody at the row. */
   onMerged?: (number: number, late: boolean) => void;
+  /** True while a merge or lost-reply reconciliation is in flight so FrontDesk keeps this row mounted. */
+  onMergingChange?: (active: boolean) => void;
   /** This row was set aside from here, so keep its settled text under the pointer and advance keyboard focus. */
   onSetAside?: () => void;
 }) {
@@ -72,16 +75,20 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
   const [place, setPlace] = useState<HTMLElement | null>(null);
   const seen = useInSight(place);
   const [asking, setAsking] = useState(false);
-  const status = (session?.rowStatus ?? null) as SessionStatusInput | null;
-  const known = session ? openPrOf(session) : null;
-  const { row, pr, stacked, stackUnread, proof, recorded, empty, fresh, merged, error, again, current } = useReadyWork(local && known !== null ? local : null, { seen, further, asking });
   const [proving, setProving] = useState(false);
   const [working, setWorking] = useState(false);
   const [asideDone, setAsideDone] = useState(false);
   const [done, setDone] = useState<{ ok: boolean; text: string } | null>(null);
   const busy = useRef(false);
   /** The merge that was said to have failed, and what was ticked with it. */
-  const lost = useRef<{ url: string; number: number; choices: MergeChoices } | null>(null);
+  const lost = useRef<{ url: string; number: number; choices: MergeChoices; afterSeq: number } | null>(null);
+  const onMergingChangeRef = useRef(onMergingChange);
+  onMergingChangeRef.current = onMergingChange;
+  useEffect(() => () => onMergingChangeRef.current?.(false), []);
+  const status = (session?.rowStatus ?? null) as SessionStatusInput | null;
+  const known = session ? openPrOf(session) : null;
+  const recovering = Boolean(done && !done.ok && lost.current);
+  const { row, pr, stacked, stackUnread, proof, recorded, empty, fresh, merged, readSeq, error, again, current } = useReadyWork(local && (known !== null || recovering) ? local : null, { seen: seen || recovering, further, asking });
 
   const project = local ? store.projects.find((candidate) => candidate.path === local.projectPath) : undefined;
   const ready = pr ? mergeReadiness(pr, { treatOptionalChecksAsBlocking: prefs.treatOptionalChecksAsBlocking }) : null;
@@ -91,9 +98,14 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
   const target = pr ? parseGithubPrTarget(pr.url) : null;
   const workspace = local ? store.workspaces?.[local.projectPath]?.find((candidate) => candidate.path === local.cwd) : undefined;
 
+  /** Record an explicit keep choice before merging so a lost reply or row unmount cannot let cleanup archive it. */
+  const holdIfWanted = async (choices: MergeChoices) => {
+    if (local && archives && afterMerge(true, choices, mergedCleanupOn(getMergedCleanup().settings, local.projectPath)) === "hold") await holdMergedWorkspace(LOCAL_HOST, local.cwd, true).catch(() => {});
+  };
+
   /** What was ticked is kept to before the sweep looks: it would archive a session that was to stay. */
   const sweep = async (choices: MergeChoices) => {
-    if (local && archives && afterMerge(true, choices, mergedCleanupOn(getMergedCleanup().settings, local.projectPath)) === "hold") await holdMergedWorkspace(LOCAL_HOST, local.cwd, true).catch(() => {});
+    await holdIfWanted(choices);
     await requestMergedSweep();
   };
 
@@ -105,9 +117,11 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
     setWorking(true);
     setDone(null);
     lost.current = null;
+    onMergingChangeRef.current?.(true);
     let landed = false;
     const source = localGitSource(local.cwd);
     try {
+      await holdIfWanted(choices);
       await mergePullRequest(source, { association: row.association, number: asked.number }, method, asked.headSha);
       noteMerge(pr.url, method);
       let kept = "";
@@ -116,12 +130,13 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
       }
       setDone({ ok: true, text: `Merged #${asked.number}${kept && `.${kept}`}` });
       onMerged?.(asked.number, false);
+      onMergingChangeRef.current?.(false);
       landed = true;
       await sweep(choices);
     } catch (cause) {
       // It is merged; only what comes after it did not go through, and that is tried again by itself.
       if (landed) return;
-      lost.current = { url: pr.url, number: asked.number, choices };
+      lost.current = { url: prIdentity(pr.url), number: asked.number, choices, afterSeq: readSeq };
       setDone({ ok: false, text: source.errorMessage(cause) || errorMessage(cause) });
     } finally {
       busy.current = false;
@@ -131,10 +146,11 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
   };
 
   // The answer to a merge can be lost on its way though GitHub merged it. What GitHub says afterwards counts.
-  const lostUrl = done && !done.ok ? lost.current?.url : undefined;
+  const lostRef = done && !done.ok ? lost.current : null;
   // One chat can have associations in two repositories with the same pull request number.
-  // The compact branch status has no repository identity. Wait for the full association.
-  const wasMerged = !!lostUrl && fresh && merged.includes(lostUrl);
+  // The compact branch status has no repository identity. Wait for a fresh full association read after the failure.
+  const postFailureRead = !!lostRef && readSeq > lostRef.afterSeq;
+  const wasMerged = postFailureRead && merged.includes(lostRef.url);
   useEffect(() => {
     const failed = lost.current;
     if (!wasMerged || !failed) return;
@@ -142,9 +158,13 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
     // The branch goes only with a merge that is known to be this one.
     setDone({ ok: true, text: `Merged #${failed.number}${failed.choices.deleteBranch ? ". Its branch was kept" : ""}` });
     onMerged?.(failed.number, true);
+    onMergingChangeRef.current?.(false);
     void sweep(failed.choices).catch(() => {});
   // eslint-disable-next-line react-hooks/exhaustive-deps -- once for the merge that was found
   }, [wasMerged]);
+  useEffect(() => {
+    if (postFailureRead && !wasMerged) onMergingChangeRef.current?.(false);
+  }, [postFailureRead, wasMerged]);
 
   const facts = useMemo(() => {
     const state = session ? stateFact(session) : null;

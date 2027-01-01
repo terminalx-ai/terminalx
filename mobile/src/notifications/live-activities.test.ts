@@ -789,6 +789,75 @@ describe("LiveActivitiesController lifecycle", () => {
       }
     }
   });
+
+  it("isolates live activities and cached notification details across two hosts that share a sessionId", async () => {
+    const spy = createMockNative(true);
+    const settings = makeSettings({ lockScreen: { show: "everything", sound: true } });
+    const controller = createLiveActivitiesController({
+      nativeModule: spy.module,
+      loadSettings: async () => settings,
+    });
+
+    await controller.syncFromNotification("mac-a", "Studio A", {
+      seq: 1,
+      epoch: "ea",
+      kind: "approval",
+      title: "Session A",
+      body: "Run command on A",
+      sessionId: "shared-1",
+      tabId: "t-1",
+      approval: { requestId: "r-a" },
+    });
+    await controller.syncFromNotification("mac-b", "Studio B", {
+      seq: 1,
+      epoch: "eb",
+      kind: "approval",
+      title: "Session B",
+      body: "Run command on B",
+      sessionId: "shared-1",
+      tabId: "t-1",
+      approval: { requestId: "r-b" },
+    });
+
+    expect(controller.getActiveCount()).toBe(2);
+    expect(controller.getActiveActivityId("shared-1", "mac-a")).toBe("activity-1");
+    expect(controller.getActiveActivityId("shared-1", "mac-b")).toBe("activity-2");
+
+    // Answering on mac-b clears only mac-b's cached detail, not mac-a's.
+    await controller.forgetRequest("mac-b", "shared-1");
+    await controller.syncSessions({
+      hostId: "mac-a",
+      hostName: "Studio A",
+      sessions: [
+        makeSessionSummary({
+          id: "shared-1",
+          title: "Session A",
+          tabs: [{ id: "t-1", harness: "claude", status: "waiting" }],
+          rowStatus: { tabs: [{ status: "waiting", activity: "needs_permission" }] },
+        }),
+      ],
+    });
+    expect(spy.updated.at(-1)?.payload.detail ?? spy.started[0]?.detail).toBe("Run command on A");
+    const activeIdA = controller.getActiveActivityId("shared-1", "mac-a");
+    expect(activeIdA).not.toBeNull();
+
+    // mac-b going idle ends only mac-b's Live Activity and leaves mac-a active.
+    await controller.syncSessions({
+      hostId: "mac-b",
+      hostName: "Studio B",
+      sessions: [
+        makeSessionSummary({
+          id: "shared-1",
+          title: "Session B",
+          tabs: [{ id: "t-1", harness: "claude", status: "idle" }],
+          rowStatus: { tabs: [{ status: "idle" }] },
+        }),
+      ],
+    });
+    expect(controller.getActiveActivityId("shared-1", "mac-a")).toBe(activeIdA);
+    expect(controller.getActiveActivityId("shared-1", "mac-b")).toBeNull();
+    expect(controller.getActiveCount()).toBe(1);
+  });
 });
 
 describe("local.ts & notification settings store runtime integration", () => {

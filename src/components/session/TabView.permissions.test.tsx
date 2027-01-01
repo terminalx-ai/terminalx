@@ -189,3 +189,52 @@ it("shows the tab as working once the send is answered, when nothing newer was r
   await answer();
   expect(status()).toBe("in_progress");
 });
+
+it("guards plan feedback through the same request answer guard as the permission card", async () => {
+  const planRequest: AgentEvent = {
+    ...request,
+    id: "plan-asked",
+    harness: "claude",
+    payload: {
+      type: "permission_requested",
+      requestId: "plan-1",
+      toolUseId: "tool-plan",
+      toolName: "ExitPlanMode",
+      input: { plan: "1. Edit file" },
+      options: [
+        { id: "allow", label: "Approve plan", kind: "allow_once" },
+        { id: "deny", label: "Reject", kind: "deny" },
+      ],
+    },
+  };
+  let finish!: () => void;
+  const answers: unknown[] = [];
+  mocks.invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
+    if (command === "load_tab_events") return Promise.resolve([planRequest]);
+    if (command === "respond_permission") {
+      answers.push(args);
+      return new Promise<void>((resolve) => { finish = resolve; });
+    }
+    return Promise.resolve(command.startsWith("list_") ? [] : null);
+  });
+  upsertSession({ ...session, tabs: [{ ...session.tabs[0], harness: "claude", status: "waiting" }] });
+  const { container } = render(<LiveTab id={session.id} />);
+  const composer = await waitFor(() => {
+    const found = container.querySelector<HTMLTextAreaElement>("textarea[data-composer]");
+    expect(found).toBeTruthy();
+    return found!;
+  });
+  const planCard = await screen.findByTestId("plan-card");
+  // Submitting feedback via the composer claims the request via giveAnswer so a simultaneous card click cannot double-send.
+  fireEvent.change(composer, { target: { value: "Please keep the tests green" } });
+  fireEvent.keyDown(composer, { key: "Enter" });
+  expect(answers).toHaveLength(1);
+  expect(answers[0]).toEqual(expect.objectContaining({ requestId: "plan-1", optionId: "deny", message: "Please keep the tests green" }));
+  const buttons = planCard.querySelectorAll("button");
+  for (const btn of buttons) {
+    if (!btn.disabled && /approve|implement|allow/i.test(btn.textContent ?? "")) fireEvent.click(btn);
+  }
+  expect(answers).toHaveLength(1);
+  await act(async () => finish());
+  expect(answers).toHaveLength(1);
+});

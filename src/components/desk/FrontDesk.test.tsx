@@ -158,3 +158,44 @@ it("counts out each of two pieces of work whose merges ran at the same time", as
   expect(await screen.findByText("Merged #2")).toBeTruthy();
   expect(screen.getByText("One finished piece of work to look at")).toBeTruthy();
 });
+
+it("keeps a ready row mounted while reconciling a lost merge reply even after rowStatus marks it merged", async () => {
+  const pr = (state: "OPEN" | "MERGED") => ({
+    number: 1, title: "one", url: "https://github.com/acme/shop/pull/1", state, isDraft: false, base: "main", head: "one", headSha: "abc1234",
+    additions: 1, deletions: 1, mergeable: "MERGEABLE", mergeState: "CLEAN", reviewDecision: null, checks: [{ name: "test", state: "success" }], requiredChecks: ["test"], body: "", author: "octo",
+  });
+  let state: "OPEN" | "MERGED" = "OPEN";
+  let prListCalls = 0;
+  let releaseSecondRead = () => {};
+  const rowStatusOf = (s: "OPEN" | "MERGED") => ({ tabs: [{ status: "completed" }], branch: "one", branchStatus: { branch: "one", checked: true, headMatches: true, pr: { number: 1, state: s, draft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", checks: "SUCCESS", inMergeQueue: false } } });
+  listed = [chat("asks", "waiting", 5), { ...chat("one", "completed", 3), branch: "one", rowStatus: rowStatusOf("OPEN") } as unknown as SessionEntry];
+  const usual = mocks.invoke.getMockImplementation()!;
+  mocks.invoke.mockImplementation(async (name: string, args: { branch?: string; sessionKey?: string }) => {
+    switch (name) {
+      case "session_row_statuses": return { one: rowStatusOf(state) };
+      case "pr_list": {
+        prListCalls += 1;
+        if (prListCalls === 2) await new Promise<void>((resolve) => { releaseSecondRead = resolve; });
+        return args.branch === "one" ? [pr(state)] : [];
+      }
+      case "pr_associations": return args.sessionKey === "one" ? [{ url: pr("OPEN").url, number: 1, head: "one", scope: { kind: "local", cwd: "/shop" } }] : [];
+      case "pr_merge": {
+        state = "MERGED";
+        throw "The connection was closed";
+      }
+      case "verify_pr_list_runs": return [];
+      default: return usual(name, args);
+    }
+  });
+  await show();
+  fireEvent.click(await screen.findByRole("button", { name: "Merge Chat one" }));
+  const yes = within(await screen.findByTestId("merge-dialog")).getByRole("button", { name: "Squash and merge" });
+  await waitFor(() => expect(yes.getAttribute("aria-disabled")).toBeNull());
+  await act(async () => { fireEvent.click(yes); });
+  expect((await screen.findByRole("alert")).textContent).toContain("Not merged: The connection was closed");
+  // Trigger session_row_statuses refresh so ready drops "one" before pr_list returns.
+  const { refreshSessionRowSoon } = await import("@/lib/sessionRowStatus");
+  await act(async () => { refreshSessionRowSoon("one"); await new Promise((r) => setTimeout(r, 20)); });
+  await act(async () => { releaseSecondRead(); });
+  expect(await screen.findByText("Merged #1")).toBeTruthy();
+});

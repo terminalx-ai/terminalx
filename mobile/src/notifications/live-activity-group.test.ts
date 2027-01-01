@@ -186,4 +186,24 @@ describe("the island and the desk", () => {
     expect(make("a", "needs_look")).toMatchObject({ status: "waiting_for_input", allowInlineActions: false, shortChip: "Needs you", title: "Work on a · Needs you" });
     expect(make("a", "needs_look", "nothing")).toMatchObject({ title: "An agent needs attention", shortChip: "Active" });
   });
+
+  it("tracks colliding sessionIds from two hosts separately without leaking hostId to native ActivityKit", async () => {
+    const controller = createLiveActivitiesController({ nativeModule: group });
+    const settings = { ...defaultSettings(), allow: true, sessions: "all" as const, lockScreen: { show: "everything" as const, sound: true } };
+    const waiting = session("s1", "waiting", "needs_permission");
+    const idle = session("s1", "idle");
+
+    await controller.syncSessions({ hostId: "mac-a", hostName: "Studio A", sessions: [waiting], heardAtMs: 1_000, settings });
+    await controller.syncSessions({ hostId: "mac-b", hostName: "Studio B", sessions: [waiting], heardAtMs: 2_000, settings });
+
+    expect(last()).toMatchObject({ waiting: 2, working: 0 });
+    expect(JSON.stringify([...native.started, ...native.updated])).not.toContain("mac-a");
+    expect(JSON.stringify([...native.started, ...native.updated])).not.toContain("mac-b");
+
+    // Ending mac-b's session leaves mac-a waiting in the grouped Live Activity.
+    await controller.syncSessions({ hostId: "mac-b", hostName: "Studio B", sessions: [idle], heardAtMs: 3_000, settings });
+    expect(last()).toMatchObject({ waiting: 1, working: 0 });
+    expect(native.ended).toHaveLength(0);
+    controller.resetForTests();
+  });
 });

@@ -15,12 +15,20 @@ import { requestFixErrors } from "@/lib/fixCheckErrors";
 import { localGitSource } from "@/lib/gitSource";
 import { useShortcutKeycaps } from "@/lib/hotkeys";
 import { bindingText, joinKeycaps } from "@/lib/shortcuts";
+import { usePrefs } from "@/lib/prefs";
 import { useTheme } from "@/lib/theme";
 import { ansiSpans, plainLog } from "./AnsiLog";
 import { webUrl } from "./PrChecks";
 
-/** Fixed line height (px) matching `leading-[1.4]` on `<pre>` for row virtualization. */
+/** Fixed baseline line height (px) matching `leading-[1.4]` on `<pre>` for row virtualization. */
 export const CHECK_LOG_ROW_HEIGHT = 19;
+
+/** Virtual row height scaled with Appearance › Font size (`--type-scale`) so Large text is not clipped. */
+export function checkLogRowHeight(fontScale?: string | null): number {
+  const scale = fontScale === "lg" ? 1.1428571 : fontScale === "sm" ? 0.8571429 : 1;
+  const fontPx = Math.max(12, 13 * scale);
+  return Math.max(CHECK_LOG_ROW_HEIGHT, Math.ceil(fontPx * 1.4));
+}
 /** Logs above this line count render only the visible viewport slice plus overscan. */
 export const CHECK_LOG_VIRTUALIZE_THRESHOLD = 120;
 const CHECK_LOG_OVERSCAN = 20;
@@ -111,7 +119,10 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
   const body = useRef<HTMLDivElement>(null);
   const searchIndexCache = useRef<{ lines: LogLine[]; lower: string[] } | null>(null);
   const keycaps = useShortcutKeycaps();
+  const { fontScale } = usePrefs();
   const { resolvedMode } = useTheme();
+  const domFontScale = typeof document !== "undefined" ? document.documentElement.dataset.fontScale : undefined;
+  const rowHeight = checkLogRowHeight(fontScale !== "md" ? fontScale : (domFontScale ?? fontScale));
   const running = checkBucket(check.state) === "running";
   const log = useMemo(
     () => (isCloud ? cloudCheckLogContent(check) : logs[mode]),
@@ -162,16 +173,16 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
     ? Math.max(0, Math.min(lines.length - 1, viewport.scrollRow - CHECK_LOG_OVERSCAN))
     : 0;
   const end = virtual
-    ? Math.min(lines.length, start + Math.ceil(viewport.height / CHECK_LOG_ROW_HEIGHT) + CHECK_LOG_OVERSCAN * 2)
+    ? Math.min(lines.length, start + Math.ceil(viewport.height / rowHeight) + CHECK_LOG_OVERSCAN * 2)
     : lines.length;
-  const topSpacerHeight = virtual ? start * CHECK_LOG_ROW_HEIGHT : 0;
-  const bottomSpacerHeight = virtual ? (lines.length - end) * CHECK_LOG_ROW_HEIGHT : 0;
+  const topSpacerHeight = virtual ? start * rowHeight : 0;
+  const bottomSpacerHeight = virtual ? (lines.length - end) * rowHeight : 0;
 
   const measureViewport = () => {
     const scroller = body.current;
     if (!scroller) return;
     const bannerHeight = log?.truncated ? CHECK_LOG_TRUNCATED_BANNER_HEIGHT : 0;
-    const scrollRow = Math.floor(Math.max(0, scroller.scrollTop - bannerHeight - CHECK_LOG_PADDING_TOP) / CHECK_LOG_ROW_HEIGHT);
+    const scrollRow = Math.floor(Math.max(0, scroller.scrollTop - bannerHeight - CHECK_LOG_PADDING_TOP) / rowHeight);
     const height = scroller.clientHeight || FALLBACK_VIEWPORT_HEIGHT;
     setViewport((previous) =>
       previous.scrollRow === scrollRow && previous.height === height
@@ -187,9 +198,9 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
     observer.observe(scroller);
     measureViewport();
     return () => observer.disconnect();
-    // Re-sync viewport offset if the truncated banner mounts or unmounts.
+    // Re-sync viewport offset if the truncated banner mounts or unmounts, or row height scales.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [log?.truncated]);
+  }, [log?.truncated, rowHeight]);
 
   useLayoutEffect(() => {
     const scroller = body.current;
@@ -204,15 +215,15 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
     if (virtual) {
       const height = scroller.clientHeight || FALLBACK_VIEWPORT_HEIGHT;
       const bannerHeight = log?.truncated ? CHECK_LOG_TRUNCATED_BANNER_HEIGHT : 0;
-      const totalHeight = bannerHeight + CHECK_LOG_PADDING_TOP * 2 + lines.length * CHECK_LOG_ROW_HEIGHT;
+      const totalHeight = bannerHeight + CHECK_LOG_PADDING_TOP * 2 + lines.length * rowHeight;
       const maxScrollTop = Math.max(0, totalHeight - height);
-      const lineTop = bannerHeight + CHECK_LOG_PADDING_TOP + activeMatchLine * CHECK_LOG_ROW_HEIGHT;
+      const lineTop = bannerHeight + CHECK_LOG_PADDING_TOP + activeMatchLine * rowHeight;
       const targetTop = Math.min(
         maxScrollTop,
-        Math.max(0, Math.round(lineTop - height / 2 + CHECK_LOG_ROW_HEIGHT / 2)),
+        Math.max(0, Math.round(lineTop - height / 2 + rowHeight / 2)),
       );
       scroller.scrollTop = targetTop;
-      const scrollRow = Math.floor(Math.max(0, targetTop - bannerHeight - CHECK_LOG_PADDING_TOP) / CHECK_LOG_ROW_HEIGHT);
+      const scrollRow = Math.floor(Math.max(0, targetTop - bannerHeight - CHECK_LOG_PADDING_TOP) / rowHeight);
       setViewport((previous) =>
         previous.scrollRow === scrollRow && previous.height === height
           ? previous
@@ -223,7 +234,7 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
     if (row && typeof row.scrollIntoView === "function") {
       row.scrollIntoView({ block: "center" });
     }
-  }, [activeMatchLine, jumpNonce, lines.length, log?.truncated, virtual]);
+  }, [activeMatchLine, jumpNonce, lines.length, log?.truncated, rowHeight, virtual]);
 
   const ms = checkDurationMs(check, Date.now());
   const said = [
@@ -261,7 +272,7 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
     ? steps.length === 1 ? `Step · ${steps[0]}` : `${steps.length} steps · ${steps.join(", ")}`
     : steps.length ? `${steps.length} ${steps.length === 1 ? "step" : "steps"}` : "";
 
-  return <div className="flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown} data-testid="check-log-tab" aria-label={`Log for ${check.name}`}>
+  return <div role="region" className="flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown} data-testid="check-log-tab" aria-label={`Log for ${check.name}`}>
     <div className="flex h-11 shrink-0 items-center gap-2 px-3">
       {failed ? <CircleX className="size-3.5 shrink-0 text-destructive" aria-hidden /> : <CircleCheck className="size-3.5 shrink-0 text-add" aria-hidden />}
       <span className="min-w-0 truncate text-dense font-medium">{check.name}</span>
@@ -312,7 +323,7 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
           <pre
             tabIndex={0}
             aria-label="Check log"
-            style={virtual ? { lineHeight: `${CHECK_LOG_ROW_HEIGHT}px` } : undefined}
+            style={virtual ? { lineHeight: `${rowHeight}px` } : undefined}
             className="min-w-fit p-3 font-mono text-dense leading-[1.4] whitespace-pre text-foreground select-text"
           >
             {topSpacerHeight > 0 && <div aria-hidden="true" style={{ height: topSpacerHeight }} />}
@@ -332,7 +343,7 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
                   spans={spans}
                   needle={matchSet.has(index) ? needle : ""}
                   active={activeMatchLine === index}
-                  fixedHeight={virtual}
+                  fixedHeight={virtual ? rowHeight : undefined}
                 />
               );
             })}
@@ -368,7 +379,7 @@ const LogLineRow = memo(function LogLineRow({
   spans: readonly { text: string; style: CSSProperties }[];
   needle: string;
   active: boolean;
-  fixedHeight: boolean;
+  fixedHeight: number | undefined;
 }) {
   // GitHub's own markers: a group's title faint, an error red.
   const marker: CSSProperties | undefined = /^##\[error\]/.test(text)
@@ -379,8 +390,8 @@ const LogLineRow = memo(function LogLineRow({
   return (
     <div
       data-line={index}
-      style={fixedHeight ? { height: CHECK_LOG_ROW_HEIGHT } : undefined}
-      className={cn(fixedHeight && "overflow-hidden", active && "bg-warning/15")}
+      style={fixedHeight !== undefined ? { height: fixedHeight } : undefined}
+      className={cn(fixedHeight !== undefined && "overflow-hidden", active && "bg-warning/15")}
     >
       <span style={marker}>
         {spans.map((span, i) => (

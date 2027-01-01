@@ -373,6 +373,14 @@ async function catchUpMissed(hostId: string, connection: HostConnection, filter:
     for (const event of notificationList(missed.value)) {
       const latest = await readWatermark(hostId);
       if (latest?.epoch === event.epoch && event.seq <= latest.lastSeenSeq) continue;
+      if (event.sessionId && await wasDismissed({ hostId, notificationId: event.sessionId, epoch: event.epoch, seq: event.seq })) {
+        if (event.kind === "finished" || event.kind === "failed") {
+          const settings = await loadNotificationSettings();
+          void syncLiveActivityFromNotification(hostId, FALLBACK_HOST_LABEL, event, settings);
+        }
+        await writeWatermark(hostId, event);
+        continue;
+      }
       await deliver(hostId, event);
       await writeWatermark(hostId, event);
     }

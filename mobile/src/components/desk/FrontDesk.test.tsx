@@ -15,7 +15,11 @@ vi.mock("expo-haptics", () => haptics);
 // A finger goes down before it presses: `press` in the kit is the press alone, as assistive technology does it.
 vi.mock("react-native", async () => {
   const native = await import("@mobile/ui/testing/native");
-  return { ...native, Pressable: ({ onPressIn, ...props }: any) => <div onMouseDown={onPressIn}><native.Pressable {...props} /></div> };
+  return {
+    ...native,
+    Pressable: ({ onPressIn, ...props }: any) => <div onMouseDown={onPressIn}><native.Pressable {...props} /></div>,
+    Text: ({ maxFontSizeMultiplier, ...props }: any) => <span data-max-font-scale={maxFontSizeMultiplier !== undefined ? String(maxFontSizeMultiplier) : undefined}><native.Text {...props} /></span>,
+  };
 });
 vi.mock("@mobile/ui/theme", async (actual) => (await import("@mobile/ui/testing/kit")).boardTheme(await actual()));
 vi.mock("lucide-react-native", async () => (await import("@mobile/ui/testing/kit")).namedIcons());
@@ -211,4 +215,51 @@ it("offers to look at all machines beside the word that one was not looked at, a
   expect(page.byId("desk-note")!.textContent).toBe("build-01 was not looked at, so what waits there is not known.");
   await page.press(page.byId("desk-look-at-all"));
   expect(look).toHaveBeenCalledTimes(1);
+});
+
+it("caps Dynamic Type scaling on desk-note and desk-finished subtitles so the header does not crowd out the list", async () => {
+  const finished: SessionSummary = { ...asking("done", 1_000), modified: new Date(clock).toISOString(), tabs: [{ id: "done-t", harness: "claude", status: "completed" }], rowStatus: undefined };
+  await page.show(<Desk api={host()} connected={false} sessions={[asking("a", 1_000), finished]} />);
+  const noteScale = Number(page.byId("desk-note")!.parentElement?.getAttribute("data-max-font-scale"));
+  const finishedScale = Number(page.byId("desk-finished")!.parentElement?.getAttribute("data-max-font-scale"));
+  expect(noteScale).toBeGreaterThanOrEqual(1);
+  expect(noteScale).toBeLessThanOrEqual(2);
+  expect(finishedScale).toBe(noteScale);
+});
+
+it("keeps colliding session ids from two hosts separate and routes each answer to the right host api", async () => {
+  const apiA = host({ tail: vi.fn(async () => permission("s1", "ask-a")) });
+  const apiB = host({ tail: vi.fn(async () => permission("s1", "ask-b")) });
+  const desk = buildDesk({
+    hosts: [
+      { id: "mac-a", name: "Studio A", state: "read", sessions: [asking("s1", 1_000)], extras: { ...NO_EXTRAS, drives: true } },
+      { id: "mac-b", name: "Studio B", state: "read", sessions: [asking("s1", 2_000)], extras: { ...NO_EXTRAS, drives: true } },
+    ],
+    now: clock,
+  });
+  const placeOf = (hostId: string) =>
+    hostId === "mac-a"
+      ? { api: apiA as unknown as HostApi, hostId: "mac-a", connected: true }
+      : hostId === "mac-b"
+        ? { api: apiB as unknown as HostApi, hostId: "mac-b", connected: true }
+        : null;
+  await page.show(
+    <FrontDesk
+      desk={{ ...desk, loading: false, unread: [], off: [], others: false, placeOf, again: () => undefined, words: deskWords({ needs: desk.things.map((thing) => thing.kind), ready: 0, loading: false, unread: [] }) }}
+      hereId={null} readyShown={4} onReadyShown={() => undefined} actionsFor={() => []} onLongPress={() => undefined}
+      onOpen={() => undefined} onOpenReady={() => undefined} onLookAgain={() => undefined} onAnswered={() => undefined}
+    />,
+  );
+  await pass(STILL_FOR_MS);
+  expect(order()).toEqual(["host:mac-a:session:s1", "host:mac-b:session:s1"]);
+  expect(apiA.tail).toHaveBeenCalledWith("s1", "s1-t");
+  expect(apiB.tail).toHaveBeenCalledWith("s1", "s1-t");
+
+  await tap("allow-host:mac-b:session:s1");
+  expect(apiB.respondPermission).toHaveBeenCalledExactlyOnceWith("s1", "s1-t", "ask-b", "yes");
+  expect(apiA.respondPermission).not.toHaveBeenCalled();
+
+  await pass(STILL_FOR_MS);
+  await tap("allow-host:mac-a:session:s1");
+  expect(apiA.respondPermission).toHaveBeenCalledExactlyOnceWith("s1", "s1-t", "ask-a", "yes");
 });

@@ -220,7 +220,13 @@ export function PrPanel({
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [loadedSelection, setLoadedSelection] = useState<string | null>(null);
-  const visibleRows = loadedSelection === selection ? rows.map((row) => row.pr ? { ...row, pr: withPendingChecks(row.pr, pendingRuns) } : row) : [];
+  const [stale, setStale] = useState(false);
+  const [rowsVersion, setRowsVersion] = useState(0);
+  const [stackLoadedKey, setStackLoadedKey] = useState<string | null>(null);
+  const visibleRows = useMemo(
+    () => (loadedSelection === selection ? rows.map((row) => (row.pr ? { ...row, pr: withPendingChecks(row.pr, pendingRuns) } : row)) : []),
+    [loadedSelection, selection, rows, pendingRuns],
+  );
   const prs = visibleRows.flatMap((row) => row.pr ? [row.pr] : []);
   const [landed, setLanded] = useState<Pick<Landed, "safe" | "head" | "branch"> | null>(null);
   const [status, setStatus] = useState<WorkStatus | null>(null);
@@ -283,6 +289,8 @@ export function PrPanel({
     : workspace ? `${workspace.projectPath}\0${cwd}\0${branch ?? ""}` : null;
 
   useEffect(() => { setLoginSource(null); }, [source]);
+  // While the panel or window is hidden, GitHub may change unseen: nothing from before counts as fresh on return.
+  useEffect(() => { if (!active) setStale(true); }, [active]);
   // A pull request linked or unlinked from the session's menu shows at once.
   useEffect(() => sessionId ? onPrLinksChanged((changed) => { if (changed === sessionId) setTick((t) => t + 1); }) : undefined, [sessionId]);
 
@@ -341,6 +349,8 @@ export function PrPanel({
         // The panel's Checks tab carries a red dot while the session's own open PR has a failing check (PRO-394).
         if (!selectedPr && sessionId) noteChecksMark(sessionId, checksMarkOf(pullRequests.rows.flatMap((row) => row.pr?.state === "OPEN" && (row.current || !row.association?.linked) ? row.pr.checks : [])));
         setLoadedSelection(selection);
+        setStale(false);
+        setRowsVersion((v) => v + 1);
         setStatus(workStatus);
         setLanded(landedWork);
         setCheckedWorkspace(workspaceCheck);
@@ -377,6 +387,8 @@ export function PrPanel({
     setTitle("");
     setBody("");
     setWorking(null);
+    setStale(false);
+    setStackLoadedKey(null);
     setPrStack(null);
     setGraphiteState(null);
     setVerifyOpenPrs({});
@@ -398,9 +410,13 @@ export function PrPanel({
 
   // Detect stacked PRs from PR base chains when a primary PR is loaded (PRO-257, D6).
   const primaryPrNumber = visibleRows.find((row) => row.current && row.pr)?.pr?.number ?? visibleRows[0]?.pr?.number ?? null;
+  const stackKey = active && available === true && !loading && !stale && primaryPrNumber && !gitlab && !source.cloud && source.prStack
+    ? `${selection}\0${primaryPrNumber}\0${rowsVersion}`
+    : null;
+  const stackLoading = stackKey !== null && stackLoadedKey !== stackKey;
   useEffect(() => {
     if (!active || !available || !primaryPrNumber || gitlab) {
-      setPrStack(null);
+      if (!primaryPrNumber || gitlab) setPrStack(null);
       return;
     }
     if (source.cloud || !source.prStack) {
@@ -408,13 +424,14 @@ export function PrPanel({
       setPrStack(buildPrStackFromPrs(loadedPrs, primaryPrNumber));
       return;
     }
+    if (!stackKey) return;
     let cancelled = false;
     void source.prStack(primaryPrNumber).then(
-      (next) => { if (!cancelled) setPrStack(next); },
-      () => { if (!cancelled) setPrStack(null); },
+      (next) => { if (!cancelled) { setPrStack(next); setStackLoadedKey(stackKey); } },
+      () => { if (!cancelled) { setPrStack(null); setStackLoadedKey(stackKey); } },
     );
     return () => { cancelled = true; };
-  }, [active, available, primaryPrNumber, source, tick, gitlab, visibleRows]);
+  }, [active, available, primaryPrNumber, source, gitlab, visibleRows, stackKey]);
 
   // A new pull request's description starts from the repository's template, as GitHub's own form does.
   const wantsTemplate = !!(cwd && !source.cloud && !selectedPr && inline && status && status.branch && status.branch !== status.defaultBranch);
@@ -599,7 +616,7 @@ export function PrPanel({
       : [];
     const stackProp = prStack && openInStack.length >= 2 ? { rootBase: prStack.rootBase, entries: openInStack, onMergeStack: (method: Parameters<typeof mergeStack>[1], choices: MergeChoices, asked: MergeStackOffer) => mergeStack(row, method, choices, asked) } : null;
     return <MergeButton number={pr.number} url={pr.url} base={pr.base} headSha={pr.headSha} methods={read?.mergeMethods ?? pr.mergeMethods} commits={read?.commits} size={size}
-      disabled={!!working || loading || !fresh || !ready.ok} blocked={!ready.ok ? ready.label : offered ? null : "it goes through a merge queue"} working={working === "merge"} offered={offered}
+      disabled={!!working || loading || stackLoading || !fresh || !ready.ok} blocked={!ready.ok ? ready.label : offered ? null : "it goes through a merge queue"} working={working === "merge"} offered={offered}
       onAsking={(asking) => setMergeAsked((was) => asking ? row.identity : was === row.identity ? null : was)}
       archive={archiveDefault(row)} canDeleteBranch={!!source.deleteMergedBranch && !source.cloud && !gitlab} shortcutMethod={row.current ? shortcutMethod : null}
       stack={stackProp}
@@ -635,7 +652,7 @@ export function PrPanel({
   const queueable = (pr: PullRequest) => !gitlab && canQueue(pr);
   const open = visibleRows.filter((row) => ownWork(row) && row.pr?.state === "OPEN");
   const currentBranch = status?.branch ?? branch;
-  const branchFresh = loadedSelection === selection && !loading && (!error || errorFrom === "action");
+  const branchFresh = active && available === true && loadedSelection === selection && !stale && !loading && (!error || errorFrom === "action");
   const fresh = branchFresh && !visibleRows.some((row) => row.error);
   const currentOpen = visibleRows.some((row) => row.current && row.pr?.state === "OPEN");
   const workLanded = status?.aheadOfBase === 0 || !!(landed?.safe && landed.head === status?.head && landed.branch === currentBranch);

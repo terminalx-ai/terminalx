@@ -509,6 +509,26 @@ describe("an agent's question (#979)", () => {
     expect(reducer.snapshot(true).pendingAsks.map((ask) => ask.requestId)).toEqual(["p1"]);
   });
 
+  it("reopens a request id reused by a restarted provider in a later turn or for a distinct request", () => {
+    const reducer = new TranscriptReducer();
+    reducer.push(event(1, { type: "user_message", text: "First turn", queued: false }));
+    reducer.push(event(2, { type: "permission_requested", requestId: "acp:1", toolUseId: "t1", toolName: "Bash", input: { command: "git status" }, options: [] }));
+    reducer.push(event(3, { type: "permission_decided", requestId: "acp:1", allowed: true, label: "Allowed", automatic: false }));
+    expect(reducer.snapshot(true).pendingAsks).toEqual([]);
+    // Stale duplicate at or below the decision seq stays ignored.
+    reducer.push(event(2, { type: "permission_requested", requestId: "acp:1", toolUseId: "t1", toolName: "Bash", input: { command: "git status" }, options: [] }));
+    expect(reducer.snapshot(true).pendingAsks).toEqual([]);
+    // Distinct request reusing the same id at a higher seq opens immediately.
+    reducer.push(event(4, { type: "permission_requested", requestId: "acp:1", toolUseId: "t2", toolName: "Bash", input: { command: "npm test" }, options: [] }));
+    expect(reducer.snapshot(true).pendingAsks.map((ask) => [ask.requestId, ask.seq])).toEqual([["acp:1", 4]]);
+    reducer.push(event(5, { type: "permission_decided", requestId: "acp:1", allowed: true, label: "Allowed", automatic: false }));
+    reducer.push(event(6, { type: "turn_completed", status: "ok" }));
+    reducer.push(event(7, { type: "user_message", text: "Second turn", queued: false }));
+    // Even the exact same command reopens in a later turn when the provider restarts its counter.
+    reducer.push(event(8, { type: "permission_requested", requestId: "acp:1", toolUseId: "t2", toolName: "Bash", input: { command: "npm test" }, options: [] }));
+    expect(reducer.snapshot(true).pendingAsks.map((ask) => [ask.requestId, ask.seq])).toEqual([["acp:1", 8]]);
+  });
+
   it("turns a card's choices into the one answer format every device sends", () => {
     let chosen: QuestionChoices = {};
     // Multi-select: in the order picked, and a label holding ", " is one choice (#703).

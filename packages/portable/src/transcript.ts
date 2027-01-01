@@ -850,8 +850,10 @@ const sameOverrides = (a: Map<CompactionRow, CompactionOperation> | undefined, b
 export class TranscriptReducer {
   private readonly turns: Turn[] = [];
   private readonly asks = new Map<string, PendingAsk>();
-  /** A replayed request cannot reopen an answer, even if it arrives after the decision. */
-  private readonly decidedAsks = new Set<string>();
+  /** A replayed request cannot reopen an answer in the same turn, while a newer turn, restart, or distinct request at a higher seq can reuse the id. */
+  private readonly decidedAsks = new Map<string, { seq: number; epoch: number; fingerprint?: string }>();
+  private readonly askFingerprints = new Map<string, string>();
+  private askEpoch = 0;
   private readonly calls = new Map<string, ToolCall>();
   /** The seqs of the reader's messages read so far, each drawn once. */
   private readonly messageSeqs = new Set<number>();
@@ -986,6 +988,7 @@ export class TranscriptReducer {
   }
 
   private newTurn(event: AgentEvent, prompt?: Turn["prompt"]): Turn {
+    this.askEpoch++;
     const turn: Turn = { key: `t${event.seq}`, seq: event.seq, ts: event.ts, agent: event.harness, model: this.model, work: [], toolCount: 0, editedFiles: 0, live: false };
     if (prompt) turn.prompt = prompt;
     this.current = turn;
@@ -1336,10 +1339,19 @@ export class TranscriptReducer {
         this.retry = undefined;
         this.workingSince = undefined;
         this.current = null;
+        this.askEpoch++;
         break;
       }
-      case "permission_requested":
-        if (this.asks.has(payload.requestId) || this.decidedAsks.has(payload.requestId)) break;
+      case "permission_requested": {
+        const fingerprint = JSON.stringify(["p", payload.toolUseId, payload.toolName, payload.input, payload.title ?? null, payload.description ?? null]);
+        const decided = this.decidedAsks.get(payload.requestId);
+        if (this.asks.has(payload.requestId)) break;
+        if (decided !== undefined) {
+          if (event.seq <= decided.seq) break;
+          if (decided.epoch === this.askEpoch && (decided.fingerprint === undefined || decided.fingerprint === fingerprint)) break;
+          this.decidedAsks.delete(payload.requestId);
+        }
+        this.askFingerprints.set(payload.requestId, fingerprint);
         this.asks.set(payload.requestId, {
           requestId: payload.requestId,
           toolUseId: payload.toolUseId,
@@ -1357,15 +1369,26 @@ export class TranscriptReducer {
         });
         this.asksVersion++;
         break;
-      case "questions_asked":
-        if (this.asks.has(payload.requestId) || this.decidedAsks.has(payload.requestId)) break;
+      }
+      case "questions_asked": {
+        const fingerprint = JSON.stringify(["q", payload.toolUseId, payload.questions]);
+        const decided = this.decidedAsks.get(payload.requestId);
+        if (this.asks.has(payload.requestId)) break;
+        if (decided !== undefined) {
+          if (event.seq <= decided.seq) break;
+          if (decided.epoch === this.askEpoch && (decided.fingerprint === undefined || decided.fingerprint === fingerprint)) break;
+          this.decidedAsks.delete(payload.requestId);
+        }
+        this.askFingerprints.set(payload.requestId, fingerprint);
         this.asks.set(payload.requestId, { requestId: payload.requestId, toolUseId: payload.toolUseId, seq: event.seq, kind: "questions", questions: payload.questions });
         this.lateQuestion = undefined;
         this.asksVersion++;
         break;
+      }
       case "permission_decided": {
-        if (this.decidedAsks.has(payload.requestId)) break;
-        this.decidedAsks.add(payload.requestId);
+        const decided = this.decidedAsks.get(payload.requestId);
+        if (decided !== undefined && (event.seq <= decided.seq || (!this.asks.has(payload.requestId) && decided.epoch === this.askEpoch))) break;
+        this.decidedAsks.set(payload.requestId, { seq: event.seq, epoch: this.askEpoch, fingerprint: this.askFingerprints.get(payload.requestId) });
         const prev = this.asks.get(payload.requestId);
         if (this.asks.delete(payload.requestId)) this.asksVersion++;
         const lapsed = /^lapsed$/i.test(payload.label.trim()) || /^expired\b/i.test(payload.label.trim());
@@ -1572,6 +1595,7 @@ export class TranscriptReducer {
           const turn = this.ensureTurn(event);
           const last = turn.work[turn.work.length - 1];
           const saidOnce = payload.text.startsWith(RUNTIME_RESTARTED_NOTICE) || payload.text.startsWith(SESSION_CLOSED_NOTICE);
+          if (saidOnce) this.askEpoch++;
           if (saidOnce && last?.kind === "status" && last.text === payload.text) break;
           turn.work.push({ kind: "status", text: payload.text, ...(payload.handoff ? { handoff: payload.handoff, ts: event.ts } : {}), key: `st${event.seq}`, seq: event.seq });
         }

@@ -1337,4 +1337,61 @@ describe("a merge that is being confirmed while the panel reads GitHub again", (
       await waitFor(() => expect(onDelete).toHaveBeenCalledTimes(1));
     }
   });
+
+  it("disables confirmation on hide/show while connection status re-checks and while pr_stack is in flight", async () => {
+    let releaseConn: (() => void) | null = null;
+    let holdConn = false;
+    let releaseStack: (() => void) | null = null;
+    let holdStack = false;
+    const item = (number: number, position: number) => ({ number, title: `#${number}`, url: `https://example.test/pull/${number}`, state: "OPEN", isDraft: false, base: "main", head: `b${number}`, headSha: shas.old, isCurrent: number === followup.number, needsRebase: false, position });
+    const stackValue = { rootBase: "main", items: [item(followup.number, 0), item(followup.number + 1, 1)], openCount: 2, currentNumber: followup.number, source: "github" };
+    let prState = { ...openPr, headSha: shas.old };
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "gh_available") return true;
+      if (command === "gh_connection_status") {
+        if (holdConn) await new Promise<void>((resolve) => { releaseConn = resolve; });
+        return { state: "connected", details: null };
+      }
+      if (command === "git_has_remote") return true;
+      if (command === "work_status") return workStatus(followup.head, 1);
+      if (command === "pr_list") return [prState];
+      if (command === "pr_stack") {
+        if (holdStack) await new Promise<void>((resolve) => { releaseStack = resolve; });
+        return stackValue;
+      }
+      if (command === "pr_merge") return;
+      throw Error(command);
+    });
+    render(<PrPanel cwd={cwd} branch={followup.head} active busy={false} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Merge" }));
+    await dialog().findByTestId("merge-stack-item");
+    await waitFor(() => expect(dialog().getByRole("button", { name: "Squash and merge" }).getAttribute("aria-disabled")).toBeNull());
+
+    // Hide the window, flip a check to failed, then return while connection status is still re-checking.
+    const vis = vi.spyOn(document, "visibilityState", "get");
+    vis.mockReturnValue("hidden");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    prState = { ...openPr, headSha: shas.old, checks: [{ name: "ci", state: "failure" }], requiredChecks: ["ci"] };
+    holdConn = true;
+    holdStack = true;
+    vis.mockReturnValue("visible");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(dialog().getByRole("button", { name: "Squash and merge" }).getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(dialog().getByRole("button", { name: "Squash and merge" }));
+    expect(merges()).toEqual([]);
+
+    // Release connection status; pr_list loads a healthy PR again, but pr_stack is still in flight.
+    prState = { ...openPr, headSha: shas.old };
+    holdConn = false;
+    await act(async () => { releaseConn?.(); });
+    await waitFor(() => expect(releaseStack).not.toBeNull());
+    expect(dialog().getByRole("button", { name: "Squash and merge" }).getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(dialog().getByRole("button", { name: "Squash and merge" }));
+    expect(merges()).toEqual([]);
+
+    holdStack = false;
+    await act(async () => { releaseStack?.(); });
+    await waitFor(() => expect(dialog().getByRole("button", { name: "Squash and merge" }).getAttribute("aria-disabled")).toBeNull());
+    vis.mockRestore();
+  });
 });

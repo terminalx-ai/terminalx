@@ -19,25 +19,25 @@ const sections = (sessions: SessionSummary[], filter: "all" | "working" = "all",
 describe("a session that was set aside on the computer", () => {
   it("is not offered as finished work before its time, and is again when that has come", () => {
     const list = [session("here"), session("later", aside)];
-    expect(desk(list).ready.map(({ id }) => id)).toEqual(["here"]);
-    expect(desk(list, Date.parse(until)).ready.map(({ id }) => id).sort()).toEqual(["here", "later"]);
+    expect(desk(list).ready.map(({ id }) => id)).toEqual(["host:h:session:here"]);
+    expect(desk(list, Date.parse(until)).ready.map(({ id }) => id).sort()).toEqual(["host:h:session:here", "host:h:session:later"]);
   });
 
   it("comes back by itself when it wants the person, with its finished work and in the count", () => {
-    expect(desk([session("asks", aside, "waiting")]).things.map(({ id }) => id)).toEqual(["asks"]);
+    expect(desk([session("asks", aside, "waiting")]).things.map(({ id }) => id)).toEqual(["host:h:session:asks"]);
     const failing = session("failing", aside);
     failing.rowStatus!.branchStatus!.pr!.checks = "FAILURE";
-    expect(desk([failing]).ready.map(({ id }) => id)).toEqual(["failing"]);
+    expect(desk([failing]).ready.map(({ id }) => id)).toEqual(["host:h:session:failing"]);
     const answered = session("answered", aside);
     answered.tabs[0]!.lastMessageAt = ago(5);
-    expect(desk([answered]).ready.map(({ id }) => id)).toEqual(["answered"]);
+    expect(desk([answered]).ready.map(({ id }) => id)).toEqual(["host:h:session:answered"]);
   });
 
   it("takes the sessions that it started along, and comes back with one of them that asks", () => {
     const child = session("child", { parentId: "lead" });
     expect(desk([session("lead", aside), child]).ready).toEqual([]);
     const both = desk([session("lead", aside), session("child", { parentId: "lead" }, "waiting")]);
-    expect([both.things.map(({ id }) => id), both.ready.map(({ id }) => id)]).toEqual([["child"], ["lead"]]);
+    expect([both.things.map(({ id }) => id), both.ready.map(({ id }) => id)]).toEqual([["host:h:session:child"], ["host:h:session:lead"]]);
   });
 
   it("stands at the end of the whole list, and in its own place in a filter or a search", () => {

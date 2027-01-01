@@ -2,7 +2,8 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ChatTabs, NewChatSheet, SessionHeader } from "./SessionChrome";
+import { ChatTabs, HeaderLine, NewChatSheet, SessionHeader } from "./SessionChrome";
+import { BAR_TITLE_MAX_SCALE } from "./text-size";
 
 const mocks = vi.hoisted(() => ({ app: {} as any }));
 vi.mock("@mobile/state/AppProvider", () => ({ useApp: () => mocks.app }));
@@ -12,8 +13,11 @@ vi.mock("./primitives", () => ({ Button: ({ label, onPress, disabled }: any) => 
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
 vi.mock("react-native", () => {
   const Box = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
+  const Text = ({ children, maxFontSizeMultiplier, testID }: { children?: ReactNode; maxFontSizeMultiplier?: number; testID?: string }) => (
+    <span data-testid={testID} data-max-font-scale={maxFontSizeMultiplier == null ? "" : String(maxFontSizeMultiplier)}>{children}</span>
+  );
   return {
-    View: Box, Text: Box, ScrollView: Box, KeyboardAvoidingView: Box, Platform: { OS: "ios" },
+    View: Box, Text, ScrollView: Box, KeyboardAvoidingView: Box, Platform: { OS: "ios" },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     Modal: ({ visible, children }: any) => visible ? <div role="dialog">{children}</div> : null,
     Pressable: ({ children, onPress, disabled, accessibilityLabel, accessibilityState }: any) => <button disabled={disabled} aria-label={accessibilityLabel} aria-selected={accessibilityState?.selected} onClick={onPress}>{typeof children === "function" ? children({ pressed: false }) : children}</button>,
@@ -100,6 +104,21 @@ describe("the session's bar", () => {
     // No terminal on this Mac: no switch.
     await render(<SessionHeader title="develop-widget" onBack={vi.fn()} onView={onView} />);
     expect(button("Chat") ?? button("Terminal")).toBeUndefined();
+  });
+
+  it("caps bar title, subtitle, HeaderLine, and connection status at BAR_TITLE_MAX_SCALE", async () => {
+    await render(<SessionHeader title="develop-widget" subtitle="Easy Widget" onBack={vi.fn()} onView={vi.fn()} />);
+    const title = [...container.querySelectorAll<HTMLElement>("span")].find((el) => el.textContent === "develop-widget");
+    const subtitle = [...container.querySelectorAll<HTMLElement>("span")].find((el) => el.textContent === "Easy Widget");
+    expect(Number(title?.dataset.maxFontScale)).toBe(BAR_TITLE_MAX_SCALE);
+    expect(Number(subtitle?.dataset.maxFontScale)).toBe(BAR_TITLE_MAX_SCALE);
+
+    await render(<SessionHeader title="develop-widget" connection="waiting" onBack={vi.fn()} onView={vi.fn()} />);
+    const status = [...container.querySelectorAll<HTMLElement>("span")].find((el) => /Waiting/.test(el.textContent ?? ""));
+    expect(Number(status?.dataset.maxFontScale)).toBe(BAR_TITLE_MAX_SCALE);
+
+    await render(<HeaderLine testID="header-line" text="Subtitle line" />);
+    expect(Number(container.querySelector<HTMLElement>('[data-testid="header-line"]')?.dataset.maxFontScale)).toBe(BAR_TITLE_MAX_SCALE);
   });
 });
 

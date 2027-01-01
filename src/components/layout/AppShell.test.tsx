@@ -251,8 +251,9 @@ vi.mock("@/components/ui/tooltip", () => ({
     isValidElement(children) && label ? cloneElement(children as ReactElement<{ "data-tooltip"?: string }>, { "data-tooltip": label }) : children,
 }));
 vi.mock("@/components/layout/Sidebar", () => ({
-  Sidebar: ({ onOpenSettings, onOpenHome }: { onOpenSettings: () => void; onOpenHome: () => void }) => (
-    <div data-testid="sidebar">
+  Sidebar: ({ onToggle, onOpenSettings, onOpenHome }: { onToggle: () => void; onOpenSettings: () => void; onOpenHome: () => void }) => (
+    <div data-sidebar="" data-testid="sidebar" className="after:bg-hairline">
+      <button type="button" onClick={onToggle}>Hide sidebar</button>
       <button type="button" onClick={onOpenHome}>Home</button>
       <button type="button" onClick={onOpenSettings}>Open settings</button>
     </div>
@@ -1409,4 +1410,95 @@ it("routes view === 'portfolio' to PortfolioView only when experimental.portfoli
   });
   expect(openPortfolio).toHaveBeenCalledWith("sec-schema");
   runShortcut.portfolio = false;
+});
+
+it("marks notice and dock regions inert while compact navigation is open, restores focus without triggering its tooltip on dismissal, and avoids stealing focus on navigation", async () => {
+  const { resetAppZoom, setAppZoom } = await import("@/lib/appZoom");
+  const originalMatchMedia = window.matchMedia;
+  const originalRaf = window.requestAnimationFrame;
+  const originalCancelRaf = window.cancelAnimationFrame;
+  let nextRafId = 1;
+  const rafQueue = new Map<number, FrameRequestCallback>();
+  window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+    const id = nextRafId++;
+    rafQueue.set(id, cb);
+    return id;
+  }) as typeof window.requestAnimationFrame;
+  window.cancelAnimationFrame = ((id: number) => {
+    rafQueue.delete(id);
+  }) as typeof window.cancelAnimationFrame;
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: query === "(max-width: 759px)",
+    media: query,
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }));
+  const flushRaf = () => {
+    for (const [id, cb] of [...rafQueue.entries()]) {
+      rafQueue.delete(id);
+      cb(0);
+    }
+  };
+
+  try {
+    setAppZoom(2, { persist: false });
+    sessionStore.view = "new";
+    sessionStore.selectedSessionId = null;
+    const focusPrevented: boolean[] = [];
+    const renderShell = () => (
+      <div onFocus={(event) => {
+        if ((event.target as HTMLElement | null)?.getAttribute("aria-label") === "Show sidebar") {
+          focusPrevented.push(event.isDefaultPrevented());
+        }
+      }}>
+        <AppShell />
+      </div>
+    );
+    const { container, rerender } = render(renderShell());
+
+    fireEvent.click(screen.getByRole("button", { name: "Show sidebar" }));
+    act(() => flushRaf());
+    expect(screen.getByTestId("compact-navigation-backdrop")).toBeTruthy();
+
+    // Notice and dock regions must be inert while the modal navigation drawer is open.
+    expect(screen.getByTestId("notifications-off-dock").hasAttribute("inert")).toBe(true);
+    expect(container.querySelector("[data-testid='notice-column-inert']")?.hasAttribute("inert")).toBe(true);
+    expect(container.querySelector("[data-testid='star-reminder-slot-inert']")?.hasAttribute("inert")).toBe(true);
+
+    // Dismissing with Escape restores focus to Show sidebar while suppressing the focus-triggered tooltip.
+    fireEvent.keyDown(window, { key: "Escape" });
+    act(() => flushRaf());
+    const restoredButton = screen.getByRole("button", { name: "Show sidebar" });
+    expect(document.activeElement).toBe(restoredButton);
+    expect(focusPrevented).toEqual([true]);
+    expect(restoredButton.dataset.suppressFocusTooltip).toBeUndefined();
+
+    // Normal keyboard focus on Show sidebar still allows the tooltip to open.
+    fireEvent.focus(restoredButton);
+    expect(focusPrevented).toEqual([true, false]);
+
+    // Opening again and navigating via the sidebar must NOT steal focus back to Show sidebar.
+    fireEvent.click(restoredButton);
+    act(() => flushRaf());
+    expect(screen.getByTestId("compact-navigation-backdrop")).toBeTruthy();
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Home" }));
+      rerender(renderShell());
+    });
+    const otherTarget = document.createElement("button");
+    document.body.appendChild(otherTarget);
+    otherTarget.focus();
+    act(() => flushRaf());
+    expect(document.activeElement).toBe(otherTarget);
+    otherTarget.remove();
+  } finally {
+    window.matchMedia = originalMatchMedia;
+    window.requestAnimationFrame = originalRaf;
+    window.cancelAnimationFrame = originalCancelRaf;
+    resetAppZoom();
+  }
 });

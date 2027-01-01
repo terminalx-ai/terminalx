@@ -153,3 +153,56 @@ it("says that it is merged when GitHub merged it though the answer was lost, and
   expect(screen.queryByRole("alert")).toBeNull();
   expect(merges()).toHaveLength(2);
 });
+
+it("recovers a lost merge reply and preserves the workspace hold even if rowStatus flips to MERGED first", async () => {
+  const usual = mocks.invoke.getMockImplementation()!;
+  const events: string[] = [];
+  let releaseRefresh = () => {};
+  let listCount = 0;
+  mocks.invoke.mockImplementation(async (name: string, args: unknown) => {
+    if (name === "merged_cleanup_settings") return { enabled: true, projects: {}, deleteConversations: false, graceMinutes: 10, cleanStaleNoPr: true, staleGraceHours: 24 };
+    if (name === "merged_cleanup_hold") { events.push("hold"); return null; }
+    if (name === "pr_merge") {
+      events.push("merge");
+      pull = pr({ state: "MERGED", url: "https://github.com/Acme/Shop/pull/7/" });
+      throw "The connection was closed";
+    }
+    if (name === "pr_list") {
+      listCount += 1;
+      if (listCount === 2) {
+        await new Promise<void>((resolve) => { releaseRefresh = resolve; });
+      }
+      return [pull];
+    }
+    if (name === "pr_associations") {
+      return listCount >= 2
+        ? [
+          { url: pull.url, number: 7, head: "coupons", scope: { kind: "local", cwd: "/shop/wt" } },
+          { url: "https://github.com/other/repo/pull/99", number: 99, head: "old", scope: { kind: "local", cwd: "/shop/wt" } },
+        ]
+        : [{ url: pull.url, number: 7, head: "coupons", scope: { kind: "local", cwd: "/shop/wt" } }];
+    }
+    if (name === "pr_details") throw "Other repository unavailable";
+    return usual(name, args);
+  });
+  const { bootMergedCleanup } = await import("@/lib/mergedCleanup");
+  await act(async () => { await bootMergedCleanup(); });
+  const onMerged = vi.fn();
+  const entry = thing();
+  const view = render(<TooltipProvider><ul><ReadyRow thing={entry} context={context} onMerged={onMerged} /></ul></TooltipProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Merge Coupon codes" }));
+  const dialog = within(await screen.findByTestId("merge-dialog"));
+  const archiveBox = dialog.getByRole("checkbox", { name: "Archive this session after merge" });
+  fireEvent.click(archiveBox);
+  const yes = dialog.getByRole("button", { name: "Squash and merge" });
+  await waitFor(() => expect(yes.getAttribute("aria-disabled")).toBeNull());
+  await act(async () => { fireEvent.click(yes); });
+  expect(events).toEqual(["hold", "merge"]);
+  expect((await screen.findByRole("alert")).textContent).toContain("Not merged: The connection was closed");
+  // The 10s rowStatus poll observes MERGED while again() is still in flight.
+  const mergedRowStatus = { ...session.rowStatus, branchStatus: { ...session.rowStatus.branchStatus, pr: { ...session.rowStatus.branchStatus.pr, state: "MERGED" } } };
+  view.rerender(<TooltipProvider><ul><ReadyRow thing={thing({ rowStatus: mergedRowStatus })} context={context} onMerged={onMerged} /></ul></TooltipProvider>);
+  await act(async () => { releaseRefresh(); });
+  expect(await screen.findByText("Merged #7")).toBeTruthy();
+  expect(onMerged).toHaveBeenCalledWith(7, true);
+});

@@ -130,14 +130,14 @@ describe("lock-screen levels", () => {
     expect(shown.title).toBe("Review and merge needs your answer");
     expect(shown.body).toBe("Open TerminalX to see the question.");
     expect(shown.subtitle).toBeUndefined();
-    expect(shown.data).toEqual({ hostId: "mac", sessionId: "s-1", tabId: "t-1", kind: "question", detailsHidden: true });
+    expect(shown.data).toEqual({ hostId: "mac", sessionId: "s-1", tabId: "t-1", kind: "question", detailsHidden: true, requestId: "r-1" });
   });
 
   it("nothing: generic text per kind, no machine or session, no answer; a tap still opens the session", () => {
     const settings = on({ lockScreen: { show: "nothing", sound: false } });
     const shown = present(settings, "mac", "Studio MacBook", question);
-    expect(shown).toEqual({ title: "An agent needs your answer", body: "Open TerminalX to see the question.", thread: "mac:s-1", sound: false, data: { hostId: "mac", sessionId: "s-1", tabId: "t-1", kind: "question", detailsHidden: true } });
-    expect(present(settings, "mac", "x", event({ kind: "approval", approval: { requestId: "r-2" } }))).toMatchObject({ title: "An agent needs approval", body: "Open TerminalX to see the request.", data: { detailsHidden: true } });
+    expect(shown).toEqual({ title: "An agent needs your answer", body: "Open TerminalX to see the question.", thread: "mac:s-1", sound: false, data: { hostId: "mac", sessionId: "s-1", tabId: "t-1", kind: "question", detailsHidden: true, requestId: "r-1" } });
+    expect(present(settings, "mac", "x", event({ kind: "approval", approval: { requestId: "r-2" } }))).toMatchObject({ title: "An agent needs approval", body: "Open TerminalX to see the request.", data: { detailsHidden: true, requestId: "r-2" } });
     expect(present(settings, "mac", "x", event({ kind: "finished" }))).toMatchObject({ title: "An agent finished", body: "Open TerminalX to see the result." });
     expect(present(settings, "mac", "x", event())).toMatchObject({ title: "TerminalX", body: "Open TerminalX to see what happened." });
   });
@@ -180,9 +180,9 @@ describe("a bot's question", () => {
     const sessionOnly = present(on({ lockScreen: { show: "sessionName", sound: true } }), "mac", "Studio", asked);
     expect(sessionOnly.title).toBe("Sentry asks");
     expect(sessionOnly.body).toBe("Open TerminalX to see the question.");
-    expect(sessionOnly.data).toEqual({ hostId: "mac", sessionId: "home", tabId: "t", kind: "bot_question", detailsHidden: true, botId: "b1", number: 4 });
+    expect(sessionOnly.data).toEqual({ hostId: "mac", sessionId: "home", tabId: "t", kind: "bot_question", detailsHidden: true, botId: "b1", number: 4, question: "q1" });
     const nothing = present(on({ lockScreen: { show: "nothing", sound: true } }), "mac", "Studio", asked);
     expect(nothing.title).toBe("A bot needs your answer");
-    expect(nothing.data).toEqual({ hostId: "mac", sessionId: "home", tabId: "t", kind: "bot_question", detailsHidden: true, botId: "b1", number: 4 });
+    expect(nothing.data).toEqual({ hostId: "mac", sessionId: "home", tabId: "t", kind: "bot_question", detailsHidden: true, botId: "b1", number: 4, question: "q1" });
   });
 });
