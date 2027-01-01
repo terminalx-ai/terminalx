@@ -57,14 +57,41 @@ pub(super) enum Restart {
     Unconfirmed(Sent),
 }
 
-/// What the app writes into a conversation itself. None of it says a CLI
-/// ever had the conversation; anything else there came from its agent.
+/// What the app writes into a conversation itself, and the window size a CLI
+/// reports as it starts. None of it says a CLI ever had the conversation;
+/// anything else there came from its agent.
 fn the_apps_own(payload: &Value) -> bool {
     match payload["type"].as_str() {
-        Some("status" | "recovery" | "error" | "settings_changed" | "prompt_withdrawn") => true,
+        Some("status" | "recovery" | "error" | "settings_changed" | "context_window_changed" | "prompt_withdrawn") => true,
         // A CLI that exits with a turn open has the turn closed for it.
         Some("turn_completed") => payload["status"].as_str() != Some("ok"),
         _ => false,
+    }
+}
+
+/// Whether a tab's log holds nothing but what its agent's start leaves there:
+/// nobody asked it anything, and it did nothing. `last` is the number of the
+/// tab's last event: a log that cannot be read up to there does not say so.
+/// Reading stops at the first other event, which in a chat that was used is
+/// near its beginning.
+///
+/// `transcript_known`: Codex names its transcript through a hook. Where its
+/// hooks could not be installed nothing does, and what was typed into its
+/// terminal is not known here. The log has a status line about that, so without
+/// a transcript one of those is enough not to say so.
+pub(super) fn only_started(log: &Path, last: u64, transcript_known: bool) -> bool {
+    let mut read = 0;
+    match crate::store::log_lines(log, u64::MAX) {
+        Ok(mut lines) => lines.all(|line| {
+            let Ok(event) = serde_json::from_str::<Value>(&line) else { return false };
+            read = event["seq"].as_u64().unwrap_or(read);
+            match event["payload"]["type"].as_str() {
+                Some("settings_changed" | "context_window_changed") => true,
+                Some("status") => transcript_known,
+                _ => false,
+            }
+        }) && read == last,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound && last == 0,
     }
 }
 
@@ -606,6 +633,52 @@ mod tests {
         // A fork's copied history, answered, with nothing sent since.
         let (_dir, forked) = log(&[prompt(1, "first"), line(2, serde_json::json!({ "type": "assistant_text", "text": "done" }))]);
         assert_eq!(restart(said_in(&forked, None), None, false), None);
+    }
+
+    /// Claude Code names its model and the size of its context window as it
+    /// starts, before anybody has written to it.
+    #[test]
+    fn what_an_agent_reports_as_it_starts_is_not_an_answer() {
+        let window = |seq| line(seq, serde_json::json!({ "type": "context_window_changed", "contextMax": 1_000_000 }));
+        let settings = |seq| line(seq, serde_json::json!({ "type": "settings_changed", "model": "opus", "effort": "medium" }));
+        let (_dir, path) = log(&[window(1), settings(2)]);
+        assert_eq!(said_in(&path, None), Said::default());
+        assert_eq!(restart(said_in(&path, None), None, true), None, "nothing was said, so nothing is lost");
+        // Nor does it answer a prompt that never arrived.
+        let (_dir, path) = log(&[prompt(1, "keep me"), window(2)]);
+        assert_eq!(restart(said_in(&path, None), None, true), Some(Restart::Unsent(sent(1, "keep me"))));
+        // A conversation that was answered is still lost with its file.
+        let (_dir, path) = log(&[window(1), prompt(2, "first"), line(3, serde_json::json!({ "type": "assistant_text", "text": "done" }))]);
+        assert_eq!(restart(said_in(&path, None), None, true), Some(Restart::Lost));
+    }
+
+    #[test]
+    fn a_log_says_an_agent_only_started_when_it_holds_nothing_else() {
+        let started = [
+            line(1, serde_json::json!({ "type": "context_window_changed", "contextMax": 1_000_000 })),
+            line(2, serde_json::json!({ "type": "settings_changed", "model": "opus" })),
+            line(3, serde_json::json!({ "type": "status", "text": "Claude Code exited." })),
+        ];
+        let (_dir, path) = log(&started);
+        assert!(only_started(&path, 3, true));
+        assert!(!only_started(&path, 3, false), "a status line, and no transcript to look into");
+        let (_dir, silent) = log(&started[..2]);
+        assert!(only_started(&silent, 2, false), "a Codex nobody wrote to has no transcript yet");
+        assert!(!only_started(&path, 4, true), "what came after could not be read");
+        let missing = path.with_file_name("missing.jsonl");
+        assert!(only_started(&missing, 0, true), "nothing was ever written");
+        assert!(!only_started(&missing, 3, true), "what was written is gone");
+        let then = |last: String| {
+            let (_dir, path) = log(&[started.concat(), last]);
+            only_started(&path, 4, true)
+        };
+        assert!(!then(prompt(4, "hello")));
+        assert!(!then(line(4, serde_json::json!({ "type": "tool_call_started", "callId": "c", "name": "Bash", "toolType": "shell", "input": {} }))));
+        assert!(!then(line(4, serde_json::json!({ "type": "turn_completed", "status": "aborted" }))));
+        // The line of a closed session also takes back a warning before it.
+        assert!(!then(line(4, serde_json::json!({ "type": "recovery", "kind": "disconnected" }))));
+        // What cannot be read may have been anything.
+        assert!(!then("{\"id\":\"e4\",\"pay\n".into()));
     }
 
     /// A tab holds every conversation it had, one after another, each under
