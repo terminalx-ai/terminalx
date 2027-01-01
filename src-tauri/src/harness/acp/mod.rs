@@ -225,8 +225,12 @@ fn tool_type(kind: &str) -> ToolType {
 /// have nothing to do with that, and in a team such an agent would be held as
 /// signed out.
 fn asks_to_sign_in(error: &str) -> bool {
-    const WORDS: [&str; 6] = ["authentication required", "authentication is required", "auth required", "not authenticated", "please login", "agent login"];
-    let error = error.to_ascii_lowercase();
+    const WORDS: [&str; 9] = [
+        "authentication required", "authentication is required", "auth required", "not authenticated", "please login", "agent login",
+        "login failed", "login has expired", "invalid authentication credentials",
+    ];
+    // A proxy that wants a sign-in of its own (407) is not the agent's account.
+    let error = error.to_ascii_lowercase().replace("proxy authentication required", "");
     WORDS.iter().any(|words| error.contains(words)) || crate::recovery::sign_in_refused(&error)
 }
 
@@ -1574,11 +1578,11 @@ mod tests {
                 other => panic!("unexpected {other:?}"),
             }
         };
-        for message in ["Authentication required", "Not authenticated", "Please login to continue", "Unauthorized (401)", "Your token has expired"] {
+        for message in ["Authentication required", "Not authenticated", "Please login to continue", "Unauthorized (401)", "Your token has expired", "Login failed", "Your login has expired", "Invalid authentication credentials"] {
             assert!(signed_out(json!({"code": -32000, "message": message})), "{message}");
         }
         assert!(signed_out(json!({"code": -32000, "message": "Authentication required", "data": {"message": "Visit the website to go on."}})), "the protocol's words count as well");
-        for message in ["Author identity unknown", "The tool sent no authorization header", "Cannot find src/login.tsx", "request failed"] {
+        for message in ["Author identity unknown", "The tool sent no authorization header", "Cannot find src/login.tsx", "Proxy Authentication Required", "request failed"] {
             assert!(!signed_out(json!({"code": -32603, "message": message})), "{message}");
         }
     }
