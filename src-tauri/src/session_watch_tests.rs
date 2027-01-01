@@ -8887,6 +8887,21 @@ fn a_chat_of_an_agent_without_a_file_goes_on_once_it_has_said_something() {
     }
 }
 
+/// A limit is the provider's answer to the message, so the chat goes on after it. Not where the agent ended at its start
+/// and its file shows that the message never came, or there is none: then there is nothing to go on with.
+#[test]
+fn a_limit_lets_a_chat_go_on_unless_its_message_certainly_never_came() {
+    for (harness, written, goes_on) in [("claude", true, true), ("claude", false, false), ("cursor", false, true)] {
+        let mut chat = Killed::new(harness, if harness == "cursor" { PIPES } else { TERMINAL }, (harness == "claude").then_some("conv-1"));
+        chat.sent("First task.");
+        if written { writes_down("First task.", &index::now()); }
+        chat.logged(json!({ "type": "rate_limited", "status": "rejected", "window": "five_hour" }));
+        chat.logged(json!({ "type": "turn_completed", "status": "error", "finalText": "You've hit your session limit" }));
+        let events = chat.manager.load_events(SESSION, TAB).unwrap();
+        assert_eq!(chat.manager.agent_can_go_on(SESSION, TAB, &events, None, true).unwrap(), goes_on, "{harness}, written down: {written}");
+    }
+}
+
 /// What the app sent to go on is about the message before it: with that one in the file the chat goes on again. Without
 /// it nobody is offered the app's own words to send again.
 #[test]

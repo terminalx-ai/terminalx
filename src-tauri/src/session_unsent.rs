@@ -63,6 +63,8 @@ fn the_apps_own(payload: &Value) -> bool {
     match payload["type"].as_str() {
         // The size of the model's context and its settings are told by the CLI's status line before any prompt.
         Some("status" | "recovery" | "error" | "settings_changed" | "context_window_changed" | "prompt_withdrawn") => true,
+        // The provider's no, which leaves the message unanswered.
+        Some("rate_limited") => true,
         // Of nobody's message: a chat over pipes says it as soon as its agent is up.
         Some("turn_started") => payload["promptSeq"].is_null() && payload["startedBy"].is_null(),
         // A CLI that exits with a turn open has the turn closed for it.
