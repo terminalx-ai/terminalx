@@ -40,7 +40,7 @@ pub const HELP: &str = r#"  terminalx computer self-ui authorize --session ID --
       --direction up|down|left|right [--pages <n>] [--json]
   terminalx computer drag --app <app> (--from-element-index <n> --to-element-index <n>
       | --from-x <x> --from-y <y> --to-x <x> --to-y <y>) [--json]
-  Action commands also accept --window-id|--window-index, --restore-window, --no-screenshot."#;
+  Action commands also accept --window-id|--window-index, --restore-window, --no-screenshot, --no-snapshot."#;
 
 fn invalid(message: impl Into<String>) -> ControlError {
     ControlError::new(
@@ -138,7 +138,7 @@ fn parse_command(
             ("getAppState", params)
         }
         "click" => {
-            let mut params = observe_flags(tokens)?;
+            let mut params = action_observe_flags(tokens)?;
             params.insert("app".into(), Value::String(required_app(tokens)?));
             insert_opt(&mut params, "elementIndex", option_non_negative_integer(tokens, "--element-index")?);
             insert_opt(&mut params, "x", option_number(tokens, "--x")?);
@@ -160,14 +160,14 @@ fn parse_command(
             ("click", params)
         }
         "perform-secondary-action" => {
-            let mut params = observe_flags(tokens)?;
+            let mut params = action_observe_flags(tokens)?;
             params.insert("app".into(), Value::String(required_app(tokens)?));
             params.insert("elementIndex".into(), required_non_negative_integer(tokens, "--element-index")?);
             params.insert("action".into(), Value::String(required_string(tokens, "--action")?));
             ("performSecondaryAction", params)
         }
         "scroll" => {
-            let mut params = observe_flags(tokens)?;
+            let mut params = action_observe_flags(tokens)?;
             params.insert("app".into(), Value::String(required_app(tokens)?));
             insert_opt(&mut params, "elementIndex", option_non_negative_integer(tokens, "--element-index")?);
             insert_opt(&mut params, "x", option_number(tokens, "--x")?);
@@ -182,7 +182,7 @@ fn parse_command(
             ("scroll", params)
         }
         "drag" => {
-            let mut params = observe_flags(tokens)?;
+            let mut params = action_observe_flags(tokens)?;
             params.insert("app".into(), Value::String(required_app(tokens)?));
             insert_opt(&mut params, "fromElementIndex", option_non_negative_integer(tokens, "--from-element-index")?);
             insert_opt(&mut params, "toElementIndex", option_non_negative_integer(tokens, "--to-element-index")?);
@@ -195,13 +195,13 @@ fn parse_command(
             ("drag", params)
         }
         "type-text" | "paste-text" => {
-            let mut params = observe_flags(tokens)?;
+            let mut params = action_observe_flags(tokens)?;
             params.insert("app".into(), Value::String(required_app(tokens)?));
             params.insert("text".into(), Value::String(text_payload(tokens, "text", stdin)?));
             (if command == "type-text" { "typeText" } else { "pasteText" }, params)
         }
         "press-key" => {
-            let mut params = observe_flags(tokens)?;
+            let mut params = action_observe_flags(tokens)?;
             params.insert("app".into(), Value::String(required_app(tokens)?));
             let key = required_string(tokens, "--key")?;
             if let Some(message) = press_key_validation_message(&key) {
@@ -211,7 +211,7 @@ fn parse_command(
             ("pressKey", params)
         }
         "hotkey" => {
-            let mut params = observe_flags(tokens)?;
+            let mut params = action_observe_flags(tokens)?;
             params.insert("app".into(), Value::String(required_app(tokens)?));
             let key = required_string(tokens, "--key")?;
             if let Some(message) = hotkey_validation_message(&key) {
@@ -221,7 +221,7 @@ fn parse_command(
             ("hotkey", params)
         }
         "set-value" => {
-            let mut params = observe_flags(tokens)?;
+            let mut params = action_observe_flags(tokens)?;
             params.insert("app".into(), Value::String(required_app(tokens)?));
             params.insert("elementIndex".into(), required_non_negative_integer(tokens, "--element-index")?);
             params.insert("value".into(), Value::String(text_payload(tokens, "value", stdin)?));
@@ -253,6 +253,14 @@ fn observe_flags(tokens: &mut Tokens) -> Result<Map<String, Value>, ControlError
     }
     if tokens.flag("--no-screenshot")? {
         params.insert("noScreenshot".into(), Value::Bool(true));
+    }
+    Ok(params)
+}
+
+fn action_observe_flags(tokens: &mut Tokens) -> Result<Map<String, Value>, ControlError> {
+    let mut params = observe_flags(tokens)?;
+    if tokens.flag("--no-snapshot")? {
+        params.insert("skipSnapshot".into(), Value::Bool(true));
     }
     Ok(params)
 }
@@ -796,6 +804,7 @@ fn follow_up_command(result: &Value, params: &Value) -> String {
         .as_deref()
         .or_else(|| s(&app, "bundleId"))
         .or_else(|| s(&app, "name"))
+        .or_else(|| s(params, "app"))
         .unwrap_or("<app>");
     let mut args = vec![
         "terminalx".to_string(),
@@ -855,11 +864,18 @@ pub fn format_action(method: ActionMethod, result: &Value, params: &Value) -> St
         .and_then(|a| a.get("verification"))
         .is_some_and(|v| s(v, "state") == Some("verified"));
     let outcome = if verified { "completed" } else { "attempted" };
-    let elements = result
-        .get("snapshot")
-        .and_then(|snapshot| snapshot.get("elementCount"))
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+    let snapshot_skipped =
+        b(params, "skipSnapshot") && result.get("snapshot").is_none_or(Value::is_null);
+    let summary_detail = if snapshot_skipped {
+        "snapshot skipped (--no-snapshot)".to_string()
+    } else {
+        let elements = result
+            .get("snapshot")
+            .and_then(|snapshot| snapshot.get("elementCount"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        format!("{elements} visible elements in current window")
+    };
     let screenshot_failure = match result.get("screenshotStatus") {
         Some(status) if s(status, "state") == Some("failed") => format!(
             " Screenshot failed ({}): {}.",
@@ -879,7 +895,7 @@ pub fn format_action(method: ActionMethod, result: &Value, params: &Value) -> St
         "Inspect with the command above or use the --json result before assuming it worked."
     };
     format!(
-        "{} {outcome}{path}{verification}; {elements} visible elements in current window.{screenshot_failure}{screenshot_path} Use `{}` to inspect. {tail}",
+        "{} {outcome}{path}{verification}; {summary_detail}.{screenshot_failure}{screenshot_path} Use `{}` to inspect. {tail}",
         verb_name(method),
         follow_up_command(result, params)
     )
@@ -1133,5 +1149,43 @@ mod tests {
         assert_eq!(shell_quote("Google Chrome"), "'Google Chrome'");
         assert_eq!(shell_quote("it's"), "'it'\\''s'");
         assert_eq!(base64_byte_count("aGVsbG8="), 5);
+    }
+
+    #[test]
+    fn no_snapshot_flag_sets_skip_snapshot_on_action_commands_only_and_formats_cleanly() {
+        let cases: &[&[&str]] = &[
+            &["click", "--app", "Finder", "--element-index", "1", "--no-snapshot"],
+            &["perform-secondary-action", "--app", "Finder", "--element-index", "1", "--action", "AXShowMenu", "--no-snapshot"],
+            &["scroll", "--app", "Finder", "--element-index", "1", "--direction", "down", "--no-snapshot"],
+            &["drag", "--app", "Finder", "--from-x", "1", "--from-y", "1", "--to-x", "5", "--to-y", "5", "--no-snapshot"],
+            &["type-text", "--app", "Finder", "--text", "hi", "--no-snapshot"],
+            &["paste-text", "--app", "Finder", "--text", "hi", "--no-snapshot"],
+            &["press-key", "--app", "Finder", "--key", "Return", "--no-snapshot"],
+            &["hotkey", "--app", "Finder", "--key", "CmdOrCtrl+A", "--no-snapshot"],
+            &["set-value", "--app", "Finder", "--element-index", "1", "--value", "ok", "--no-snapshot"],
+        ];
+        for args in cases {
+            let (_, params) = rpc(parse_args(args).unwrap());
+            assert_eq!(params["skipSnapshot"], json!(true), "args={args:?}");
+        }
+
+        // Default omits skipSnapshot for 100% backward compatibility.
+        let (_, default_click) = rpc(parse_args(&["click", "--app", "Finder", "--element-index", "1"]).unwrap());
+        assert!(default_click.get("skipSnapshot").is_none());
+
+        // Observation command `get-app-state` rejects `--no-snapshot`.
+        assert!(parse_args(&["get-app-state", "--app", "Finder", "--no-snapshot"]).is_err());
+
+        // Formatting handles skipped snapshot cleanly and preserves `--app` in follow-up.
+        let formatted = format_action(
+            ActionMethod::Click,
+            &json!({ "action": { "path": "accessibility" }, "snapshot": null }),
+            &json!({ "app": "Finder", "windowId": 77, "skipSnapshot": true }),
+        );
+        assert!(formatted.contains("snapshot skipped (--no-snapshot)"), "{formatted}");
+        assert!(
+            formatted.contains("Use `terminalx computer get-app-state --app Finder --window-id 77` to inspect."),
+            "{formatted}"
+        );
     }
 }

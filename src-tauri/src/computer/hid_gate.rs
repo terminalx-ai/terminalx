@@ -206,19 +206,28 @@ impl HidTypingGate {
 
         let started = Instant::now();
         let poll = self.config.poll_interval.max(Duration::from_millis(1));
+        let mut slept = false;
 
         loop {
             let idle = self.probe.idle_duration();
             match idle {
                 None => {
                     return Ok(HidGateReport {
-                        waited_ms: started.elapsed().as_millis() as u64,
+                        waited_ms: if slept {
+                            (started.elapsed().as_millis() as u64).max(1)
+                        } else {
+                            0
+                        },
                         observed_idle_ms: None,
                     });
                 }
                 Some(duration) if duration >= self.config.quiet_threshold => {
                     return Ok(HidGateReport {
-                        waited_ms: started.elapsed().as_millis() as u64,
+                        waited_ms: if slept {
+                            (started.elapsed().as_millis() as u64).max(1)
+                        } else {
+                            0
+                        },
                         observed_idle_ms: Some(duration.as_millis() as u64),
                     });
                 }
@@ -235,6 +244,7 @@ impl HidTypingGate {
                             ),
                         ));
                     }
+                    slept = true;
                     let remaining_grace = self.config.grace_window.saturating_sub(elapsed);
                     let remaining_quiet = self.config.quiet_threshold.saturating_sub(duration);
                     std::thread::sleep(poll.min(remaining_grace).min(remaining_quiet).max(Duration::from_millis(1)));
