@@ -15,6 +15,24 @@ public enum PermissionTrustSettling {
 
     public static let defaultTimeoutMs = 1_500
     public static let defaultIntervalMs = 100
+    public static let defaultStartupGraceWindowSeconds: TimeInterval = 3.0
+
+    /// Gates permission settling retries to the process startup grace window
+    /// (first 3s after launch) so persistent denials after startup fail fast
+    /// instead of burning 1.5-2s on every probe. Passing `noSettle: true`
+    /// disables retries immediately.
+    public static func effectiveTimeoutMs(
+        requestedTimeoutMs: Int,
+        processUptimeSeconds: TimeInterval,
+        graceWindowSeconds: TimeInterval = defaultStartupGraceWindowSeconds,
+        noSettle: Bool = false
+    ) -> Int {
+        guard !noSettle, requestedTimeoutMs > 0, processUptimeSeconds < graceWindowSeconds else {
+            return 0
+        }
+        let remainingMs = Int(((graceWindowSeconds - max(0, processUptimeSeconds)) * 1_000).rounded(.down))
+        return max(0, min(requestedTimeoutMs, remainingMs))
+    }
 
     public static func settle(
         timeoutMs: Int = defaultTimeoutMs,
