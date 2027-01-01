@@ -12,8 +12,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObjectProtocol};
 use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAccessibility, NSAttributedStringNSExtendedStringDrawing, NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSEvent, NSFont, NSFontAttributeName, NSFontWeightMedium, NSFontWeightRegular,
-    NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage, NSImageScaling, NSImageView, NSLineBreakMode, NSPanel, NSScreen, NSStringDrawingOptions, NSTextAlignment, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior, NSWindowOrderingMode, NSWindowStyleMask,
+    NSAccessibility, NSAttributedStringNSExtendedStringDrawing, NSBackingStoreType, NSBezelStyle, NSBorderType, NSButton, NSColor, NSEvent, NSFont, NSFontAttributeName, NSFontWeightMedium, NSFontWeightRegular,
+    NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage, NSImageScaling, NSImageView, NSLineBreakMode, NSPanel, NSScreen, NSScrollElasticity, NSScrollView, NSScrollerKnobStyle, NSScrollerStyle, NSStringDrawingOptions, NSTextAlignment, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior, NSWindowOrderingMode, NSWindowStyleMask,
     NSWorkspace,
 };
 use objc2_core_foundation::{CGAffineTransform, CGPoint, CGRect, CGSize};
@@ -521,7 +521,33 @@ define_class!(
                 for view in panel.subviews().iter() {
                     let frame = view.frame();
                     let hit = inside.x >= frame.origin.x && inside.x < frame.origin.x + frame.size.width && inside.y >= frame.origin.y && inside.y < frame.origin.y + frame.size.height;
-                    if hit && view.downcast_ref::<Press>().is_some_and(|press| !press.ivars().off) {
+                    if !hit {
+                        continue;
+                    }
+                    if view.downcast_ref::<Press>().is_some_and(|press| !press.ivars().off) {
+                        return Retained::as_ptr(&view).cast_mut();
+                    }
+                    if let Some(scroll) = view.downcast_ref::<NSScrollView>() {
+                        // Let the user grab the vertical scrollbar directly when visible.
+                        if let Some(scroller) = scroll.verticalScroller() {
+                            if !scroller.isHidden() {
+                                let in_scroll = scroll.convertPoint_fromView(point, Some(self));
+                                let sf = scroller.frame();
+                                if in_scroll.x >= sf.origin.x && in_scroll.x < sf.origin.x + sf.size.width && in_scroll.y >= sf.origin.y && in_scroll.y < sf.origin.y + sf.size.height {
+                                    return Retained::as_ptr(&scroller).cast_mut().cast();
+                                }
+                            }
+                        }
+                        if let Some(doc) = scroll.documentView() {
+                            let in_doc = doc.convertPoint_fromView(point, Some(self));
+                            for row_view in doc.subviews().iter() {
+                                let rf = row_view.frame();
+                                let row_hit = in_doc.x >= rf.origin.x && in_doc.x < rf.origin.x + rf.size.width && in_doc.y >= rf.origin.y && in_doc.y < rf.origin.y + rf.size.height;
+                                if row_hit && row_view.downcast_ref::<Press>().is_some_and(|press| !press.ivars().off) {
+                                    return Retained::as_ptr(&row_view).cast_mut();
+                                }
+                            }
+                        }
                         return Retained::as_ptr(&view).cast_mut();
                     }
                 }
@@ -809,10 +835,22 @@ impl Surface {
         let ivars = self.ivars();
         // The same card, only busy or answered: it is redrawn where it stands.
         let in_place = match (&*ivars.drawn.borrow(), &content) {
-            (Some(old), Some(new)) => !is_new && old.items.len() == new.items.len() && old.items.iter().zip(&new.items).all(|(old, new)| old.frame == new.frame),
+            (Some(old), Some(new)) => {
+                !is_new
+                    && old.items.len() == new.items.len()
+                    && old.items.iter().zip(&new.items).all(|(old, new)| old.frame == new.frame)
+                    && old.scroll.as_ref().map(|s| s.frame) == new.scroll.as_ref().map(|s| s.frame)
+            }
             _ => false,
         };
+        let mut previous_scroll_y: Option<f64> = None;
         if let Some(old) = ivars.panel.take() {
+            for view in old.subviews().iter() {
+                if let Some(scroll) = view.downcast_ref::<NSScrollView>() {
+                    previous_scroll_y = Some(scroll.contentView().bounds().origin.y);
+                    break;
+                }
+            }
             let after = match old.layer().filter(|_| moves && !in_place) {
                 Some(layer) => {
                     fade(&layer, 0.0, FADE_OUT, 0.0);
@@ -835,26 +873,63 @@ impl Surface {
         let panel = Sheet::new(mtm);
         panel.setFrame(cg(Rect { x: (WINDOW.0 - content.width) / 2.0, y: 0.0, w: content.width, h: content.height }));
         panel.setWantsLayer(true);
+        let mut fade_targets: Vec<(Retained<NSView>, f64)> = Vec::with_capacity(content.items.len() + 1);
         for item in &content.items {
             let view = self.piece(item);
             panel.addSubview(&view);
+            fade_targets.push((view, item.frame.bottom()));
+        }
+        let mut scroll_view_created: Option<Retained<NSScrollView>> = None;
+        if let Some(area) = &content.scroll {
+            let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), cg(area.frame));
+            scroll.setDrawsBackground(false);
+            scroll.setBorderType(NSBorderType::NoBorder);
+            scroll.setHasVerticalScroller(true);
+            scroll.setHasHorizontalScroller(false);
+            scroll.setScrollerStyle(NSScrollerStyle::Overlay);
+            scroll.setScrollerKnobStyle(NSScrollerKnobStyle::Light);
+            scroll.setVerticalScrollElasticity(NSScrollElasticity::Allowed);
+            scroll.setWantsLayer(true);
+            let doc = Sheet::new(mtm);
+            doc.setFrame(cg(Rect { x: 0.0, y: 0.0, w: area.frame.w, h: area.content_height }));
+            for item in &area.items {
+                let view = self.piece(item);
+                doc.addSubview(&view);
+            }
+            scroll.setDocumentView(Some(&doc));
+            if let Some(saved_y) = previous_scroll_y {
+                let max_y = (area.content_height - area.frame.h).max(0.0);
+                let clamped = saved_y.clamp(0.0, max_y);
+                scroll.contentView().scrollToPoint(NSPoint::new(0.0, clamped));
+                scroll.reflectScrolledClipView(&scroll.contentView());
+            }
+            let scroll_as_view: Retained<NSView> = Retained::into_super(scroll.clone());
+            panel.addSubview(&scroll_as_view);
+            fade_targets.push((scroll_as_view, area.frame.bottom()));
+            scroll_view_created = Some(scroll);
         }
         self.addSubview(&panel);
         if moves && !in_place {
             let head = ivars.edge.get().head();
-            for (view, item) in panel.subviews().iter().zip(&content.items) {
+            for (view, lower_edge) in &fade_targets {
                 let Some(layer) = view.layer() else { continue };
-                let wait = if item.frame.bottom() <= head {
+                let wait = if *lower_edge <= head {
                     // Words beside the notch wait for the mark to have passed.
                     if opens { spring.reaches(0.93) } else { 0.05 }
                 } else {
-                    shape::appears_after(from, to, spring, item.frame.bottom()) + if opens { 0.0 } else { 0.05 }
+                    shape::appears_after(from, to, spring, *lower_edge) + if opens { 0.0 } else { 0.05 }
                 };
                 let shown = layer.opacity();
                 at_once(|| {
                     layer.setOpacity(0.0);
                     fade(&layer, shown, FADE_IN, wait);
                 });
+            }
+        }
+        // Briefly flash the overlay scrollbar when opening a scrollable list so remaining items are discoverable.
+        if opens {
+            if let Some(scroll) = scroll_view_created {
+                scroll.flashScrollers();
             }
         }
         if is_new {

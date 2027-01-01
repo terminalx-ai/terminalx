@@ -116,13 +116,19 @@ describe("projecting machine sessions", () => {
     expect(project_(catalogState, [])).toEqual([]);
   });
 
-  it("marks and opens on the most urgent tab", () => {
+  it("marks and opens on the most urgent tab", async () => {
     const [row] = project_({ machines: { [MINI.machineId]: entry([session("s1", "in_progress", { tabs: [
       { id: "a", harness: "codex", model: "", permissionMode: "default", status: "in_progress", created: "x", modified: "x" },
       { id: "b", harness: "claude", model: "", permissionMode: "default", status: "waiting", created: "x", modified: "x" },
     ] })], "live") } });
     expect(dashboard.machineSessionMark(row)).toBe("waiting");
     expect(dashboard.machineAttentionTab(row)?.tabId).toBe("b");
+
+    const { getSessionStore } = await import("./sessions");
+    const { getTerminalState } = await import("./terminal");
+    dashboard.openMachineSession(row.key, "b");
+    expect(getSessionStore().selectedSessionId).toBe(row.key);
+    expect(getTerminalState().selected[row.key]).toEqual({ kind: "agent", id: "b" });
   });
 });
 

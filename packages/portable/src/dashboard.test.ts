@@ -121,13 +121,14 @@ describe("a session's column with an Autopilot pipeline", () => {
   } satisfies Record<string, SessionActivityInput>;
   const TODAY = { waiting: "needs", running: "working", background: "working", finished: "done", read: "done", empty: "not-started" } as const;
   const all = <T,>(column: T) => ({ waiting: "needs" as const, running: column, background: column, finished: column, read: column, empty: column });
+  const needsUnlessWorking = { waiting: "needs" as const, running: "working" as const, background: "needs" as const, finished: "needs" as const, read: "needs" as const, empty: "needs" as const };
   const EXPECTED: [string, PipelineFacts | null, Record<keyof typeof TABS, ColumnId>][] = [
     ["no pipeline", null, TODAY],
     ["working", { state: "working" }, all("working")],
     ["waiting", { state: "waiting" }, all("working")],
-    ["readyToMerge", { state: "readyToMerge", reason: { kind: "autoMergeOff" } }, all("needs")],
-    ["needsYou", { state: "needsYou", reason: { kind: "checksFailed" } }, all("needs")],
-    ["needsYou, no reason", { state: "needsYou" }, all("needs")],
+    ["readyToMerge", { state: "readyToMerge", reason: { kind: "autoMergeOff" } }, needsUnlessWorking],
+    ["needsYou", { state: "needsYou", reason: { kind: "checksFailed" } }, needsUnlessWorking],
+    ["needsYou, no reason", { state: "needsYou" }, needsUnlessWorking],
     ["needsYou, pull request closed", { state: "needsYou", reason: { kind: "pullRequestClosed" } }, TODAY],
     ["merged", { state: "merged" }, TODAY],
     ["stopped", { state: "stopped" }, TODAY],

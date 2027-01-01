@@ -8,6 +8,8 @@ import { appWindow, inAppWindow } from "@/lib/appWindow";
 import { islandSessions, islandView, isWorking, newsCardId, otherRowId, requestCardId, tabKey, waitingTabs, type IslandNews, type IslandOther, type IslandRequest, type IslandView, type IslandWait } from "@/lib/island";
 import type { DeskThing } from "@/lib/desk";
 import { getDeskThings, subscribeDeskThings } from "@/lib/deskState";
+import { isCloudDashboardSession } from "@/lib/cloudDashboard";
+import { isMachineDashboardSession } from "@/lib/machineDashboard";
 import { isMac } from "@/lib/platform";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
 import { sessionProjectName } from "@/lib/quickChats";
@@ -101,6 +103,29 @@ function refresh() {
   }
 }
 
+function otherState(thing: DeskThing): string | undefined {
+  if (thing.kind === "allow") return "Needs approval";
+  if (thing.kind === "plan") return "Plan needs you";
+  if (thing.kind === "stopped") return "Stopped";
+  if (thing.source === "chat" && thing.session.pipeline?.group === "needs" && !thing.session.tabs.some((tab) => tab.status === "waiting")) {
+    return thing.session.pipeline.headline.label;
+  }
+  return "Needs you";
+}
+
+function remotePlaceLabel(session: Extract<DeskThing, { source: "chat" }>["session"]): string {
+  const project = "projectName" in session ? session.projectName : "";
+  const where = isMachineDashboardSession(session)
+    ? (session.connected ? session.machineName : `${session.machineName} (offline)`)
+    : isCloudDashboardSession(session)
+      ? (session.stopped ? "Cloud (asleep)" : "Cloud")
+      : "";
+  const waitingTab = session.tabs.length > 1 ? session.tabs.find((tab) => tab.status === "waiting") : undefined;
+  const tabTitle = waitingTab?.title?.trim();
+  const tab = tabTitle && tabTitle !== session.title.trim() ? tabTitle : "";
+  return [project, where, tab].filter(Boolean).join(" · ");
+}
+
 /**
  * What waits on Home and is not one of the sessions followed here. A tab the reader muted raises nothing outside the
  * window, so a chat that waits only in such tabs stays out: that is the one thing Home counts and the island does not.
@@ -108,19 +133,21 @@ function refresh() {
 export function islandOthers(things: readonly DeskThing[], sessions: readonly SessionEntry[], followed: ReadonlySet<string>, projectName: (session: SessionEntry) => string): IslandOther[] {
   const local = new Map(sessions.map((session) => [session.id, session]));
   return things.flatMap((thing): IslandOther[] => {
-    const about = { id: thing.id, since: thing.since, failed: thing.kind === "stopped" };
+    const about = { id: thing.id, since: thing.since, failed: thing.kind === "stopped", state: otherState(thing) };
     if (thing.source === "chat") {
       const { session } = thing;
       const here = local.get(session.id);
       const agent = (session.tabs.find((tab) => tab.status === "waiting") ?? session.tabs[0])?.harness ?? "";
-      if (!here) return [{ ...about, agent, title: session.title, project: "projectName" in session ? session.projectName : "" }];
+      if (!here) return [{ ...about, agent, title: session.title, project: remotePlaceLabel(session) }];
       const waiting = here.tabs.filter((tab) => tab.status === "waiting");
       // Followed already, muted, or gone on since the queue was put together.
       if (followed.has(here.id) || (waiting.length ? waiting.every((tab) => muted(here, tab.id)) : session.tabs.some((tab) => tab.status === "waiting"))) return [];
-      return [{ ...about, agent, title: conversationTitle(here), project: projectName(here) }];
+      const autopilot = !waiting.length && session.pipeline?.group === "needs" ? "Autopilot" : "";
+      const project = [projectName(here), autopilot].filter(Boolean).join(" · ");
+      return [{ ...about, agent, title: conversationTitle(here), project }];
     }
-    if (thing.source === "run") return [{ ...about, agent: thing.lead.tabs[0]?.harness ?? "", title: conversationTitle(thing.lead), project: projectName(thing.lead) }];
-    if (thing.source === "ticket") return [{ ...about, agent: thing.view.session?.tabs[0]?.harness ?? "", title: ticketTitle(thing.view.ticket), project: "" }];
+    if (thing.source === "run") return [{ ...about, agent: thing.lead.tabs[0]?.harness ?? "", title: conversationTitle(thing.lead), project: [projectName(thing.lead), "Run"].filter(Boolean).join(" · ") }];
+    if (thing.source === "ticket") return [{ ...about, agent: thing.view.session?.tabs[0]?.harness ?? "", title: ticketTitle(thing.view.ticket), project: "Autopilot" }];
     return [{ ...about, agent: "", title: thing.entry.kind === "item" ? thing.entry.item.title : thing.entry.sessionTitle || "A chat", project: thing.bot.name }];
   });
 }

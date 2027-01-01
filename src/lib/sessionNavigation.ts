@@ -8,7 +8,7 @@ import { organizationVisibility } from "./organizationVisibility";
 import { getPrefs } from "./prefs";
 import { getSessionStore, selectSession } from "./sessions";
 import { customSessionOrder, getSidebarOrder, type SidebarOrder } from "./sidebarOrder";
-import { getMachineDashboard, isMachineDashboardSession, openMachineSession } from "./machineDashboard";
+import { getMachineDashboard, isMachineDashboardSession, machineAttentionTab, openMachineSession } from "./machineDashboard";
 import type { SessionEntry } from "@/types/session";
 import { isCloudKey, isLocalKey, isMachineKey } from "@/types/target";
 
@@ -162,7 +162,7 @@ export function stepAttentionSession() {
 /** Opens a session that waits, wherever it runs, on the tab that asks. */
 export function openAttentionSession(next: DashboardSession) {
   if (isCloudDashboardSession(next)) openCloudSession(next.key, attentionTab(next)?.tabId);
-  else if (isMachineDashboardSession(next)) openMachineSession(next.key);
+  else if (isMachineDashboardSession(next)) openMachineSession(next.key, machineAttentionTab(next)?.tabId);
   else {
     selectSession(next.id);
     const session = getSessionStore().sessions.find((entry) => entry.id === next.id);

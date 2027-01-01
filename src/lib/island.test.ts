@@ -142,6 +142,26 @@ describe("what the island says", () => {
     expect(islandView(input({ sessions: [broken], waits: new Map([["s/t", [wait(null)]]]) })).view).toMatchObject({ mark: "failed", card: { tone: "failed", word: "Setup failed" }, list: { rows: [{ state: "Setup failed" }] } });
   });
 
+  it("sends all waiting rows beyond five so the native list can scroll through them", () => {
+    const sessions = Array.from({ length: 8 }, (_, index) => session(`s${index}`, "waiting"));
+    const { view } = islandView(input({ sessions }));
+    expect(view.count).toBe(8);
+    expect(view.list?.word).toBe("8 need you");
+    expect(view.list?.rows).toHaveLength(8);
+    expect(view.list?.rows.map((row) => row.title)).toEqual(sessions.map((item) => item.title));
+  });
+
+  it("names the waiting tab in a multi-tab local session", () => {
+    const multi = session("s", "waiting", {
+      tabs: [
+        { id: "a", harness: "codex", status: "in_progress", title: "Build" },
+        { id: "b", harness: "claude", status: "waiting", title: "Review auth" },
+      ],
+    } as unknown as Partial<SessionEntry>);
+    const { view } = islandView(input({ sessions: [multi] }));
+    expect(view.list?.rows[0]?.project).toBe("storefront · Review auth");
+  });
+
   it("sends the fields the native side reads", () => {
     const sessions = [session("s", "waiting"), session("w", "in_progress")];
     const { view } = islandView(input({ sessions, waits: new Map([["s/t", [wait(command("pnpm vitest run cart-drawer"))]]]) }));

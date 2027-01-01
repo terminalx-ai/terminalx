@@ -645,8 +645,11 @@ describe("a pipeline on its session's sidebar row", () => {
     expect(await at({ state: "merged", stage: "merge" })).toEqual(["merged", "Merged", null]);
   });
 
-  it("leaves the row to its session when an agent waits, works on after the run, or the run was stopped", async () => {
+  it("leaves the row to its session when an agent waits, works on after a stop or end, or the run was stopped", async () => {
     expect(await at({ state: "readyToMerge", stage: "merge" }, "waiting")).toBeNull();
+    expect(await at({ state: "needsYou", stage: "work" }, "in_progress")).toBeNull();
+    expect(await at({ state: "readyToMerge", stage: "merge" }, "in_progress")).toBeNull();
+    expect(await at({ state: "working", stage: "review" }, "in_progress")).toEqual(["working", "In review", null]);
     expect(await at({ state: "merged", stage: "merge" }, "in_progress")).toBeNull();
     expect(await at({ state: "stopped", stage: "review" })).toBeNull();
     const { pipelineRowStatus } = await load();

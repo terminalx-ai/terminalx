@@ -174,15 +174,30 @@ describe("PRO-197: command palette tabs, richer session rows, tab results, chips
     expect(within(workingRow).queryByLabelText("Unread")).toBeNull();
   });
 
-  it("counts a session that waits because of its run under Needs you, as Overview does", async () => {
-    pipelines.map = new Map([["s-working", { group: "needs" }]]);
+  it("counts a session that waits because of its run under Needs you, unless its agent is actively working", async () => {
+    const idleRun: SessionEntry = {
+      id: "s-run-needs",
+      projectPath: "/code/terminalx",
+      cwd: "/code/terminalx",
+      branch: "feat/run-needs",
+      worktreeRemoved: false,
+      title: "Run waiting for merge",
+      created: "2026-11-03T00:00:00Z",
+      modified: "2026-11-10T08:30:00Z",
+      archived: false,
+      pinned: false,
+      tabs: [{ id: "t-run", harness: "claude", title: "Ready", model: "opus", permissionMode: "auto", status: "completed", created: "2026-11-03T00:00:00Z", modified: "2026-11-10T08:30:00Z" }],
+    };
+    act(() => store.upsertSession(idleRun));
+    pipelines.map = new Map([["s-run-needs", { group: "needs" }], ["s-working", { group: "needs" }]]);
     try {
       openPalette();
       fireEvent.click(screen.getByRole("tab", { name: "Sessions" }));
       const chip = within(screen.getByRole("toolbar", { name: "Session filters" })).getByRole("button", { name: /Needs you/ });
       expect(chip.textContent).toContain("· 2");
       fireEvent.click(chip);
-      expect(document.getElementById("session:s-working")).toBeTruthy();
+      expect(document.getElementById("session:s-run-needs")).toBeTruthy();
+      expect(document.getElementById("session:s-working")).toBeNull();
       expect(document.getElementById("session:s-review")).toBeNull();
       fireEvent.click(within(screen.getByRole("toolbar", { name: "Session filters" })).getByRole("button", { name: /^All/ }));
     } finally { pipelines.map = new Map(); }

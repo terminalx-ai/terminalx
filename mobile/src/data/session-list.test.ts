@@ -538,4 +538,18 @@ describe("a session with an Autopilot pipeline", () => {
   it("changes nothing for a computer that sends no pipeline", () => {
     expect(one(finished())).toMatchObject({ needsYou: false, liveStatus: "unread" });
   });
+
+  it("moves a Needs you pipeline back to working once an agent tab is actively running again", () => {
+    const running = session("run-active", {
+      tabs: [{ id: "t", harness: "claude", status: "in_progress" }],
+      pipeline: { state: "needsYou", stage: "work", reason: { kind: "authorNotDone" } },
+    });
+    expect(one(running)).toMatchObject({ needsYou: false, liveStatus: "running", status: { words: "Working", mark: "working" } });
+    // If another tab is waiting, Needs you still wins.
+    const mixed = session("run-mixed", {
+      tabs: [{ id: "t1", harness: "claude", status: "in_progress" }, { id: "t2", harness: "claude", status: "waiting" }],
+      pipeline: { state: "needsYou", stage: "work" },
+    });
+    expect(one(mixed)).toMatchObject({ needsYou: true, liveStatus: "needs_attention" });
+  });
 });
