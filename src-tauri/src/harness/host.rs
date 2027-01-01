@@ -382,6 +382,8 @@ impl Host {
         crate::process_safety::isolate(&mut cmd);
         let child = cmd.spawn().with_context(|| format!("spawn {}", spec.program.display()))?;
         let pid = child.id();
+        #[cfg(unix)]
+        crate::agents_left::started(pid);
         if let Some(port) = opencode_port {
             crate::harness::opencode::attach_spawn_pid(port, pid);
         }

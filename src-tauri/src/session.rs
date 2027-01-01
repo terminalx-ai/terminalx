@@ -13920,6 +13920,9 @@ impl SessionManager {
     }
 
     fn continue_cut_off_turn(&self, session_id: &str, tab_id: &str, seq: u64, owner: TurnOwner, place: usize) -> Result<bool> {
+        // An agent of the last runtime that could not be ended may be this chat's, and still at work in it.
+        #[cfg(unix)]
+        if crate::agents_left::one_stays() { return Ok(false); }
         // Before anything is read: whoever writes or stops meanwhile goes first.
         let expected_rev = self.auto_resume.tab_revision(session_id, tab_id);
         if !self.goes_on_by_itself(session_id, tab_id)? || !self.may_still_ask(session_id, tab_id, &owner)? { return Ok(false); }

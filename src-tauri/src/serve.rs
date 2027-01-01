@@ -854,6 +854,9 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
     #[cfg(not(unix))]
     let going_on: std::collections::HashSet<String> = std::collections::HashSet::new();
     let handed_over = adopted_any(&adopted);
+    // Before anything here reads what the chats were doing: an agent that outlived the last runtime still writes.
+    #[cfg(unix)]
+    crate::agents_left::begin(&crate::store::root()?);
     // Before anything here can begin a turn: what is open from before is not this runtime's.
     let started = crate::checkpoints::runtime_starts(kept_tabs.clone());
     let lifetime = (options.runtime_kind == RuntimeKind::Local && !guest_mode).then(|| {

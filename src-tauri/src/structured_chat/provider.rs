@@ -2285,6 +2285,8 @@ impl StdioChild {
             guard.on_child_spawned();
         }
         let pid = child.id();
+        #[cfg(unix)]
+        crate::agents_left::started(pid);
         let (raw_stdin, raw_stdout, raw_stderr) =
             match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
                 (Some(i), Some(o), Some(e)) => (i, o, e),
