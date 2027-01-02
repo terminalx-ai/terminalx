@@ -9071,11 +9071,11 @@ impl SessionManager {
     /// Keep with the tab when it goes on by itself, or that it does not any more, and tell the windows and phones.
     /// Takes no tab's lock: the timer may be taken away under it.
     fn note_goes_on(&self, session_id: &str, tab_id: &str) {
-        let at = self.auto_resume.goes_on_at(session_id, tab_id);
-        if index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).map(|tab| tab.goes_on_at() == at)).unwrap_or(true) { return; }
-        // Asked again under the index's lock: of two changes at once, the last one to write says what is so by then.
-        let saved = index::update_tab(session_id, tab_id, |tab| { tab.set_goes_on_at(self.auto_resume.goes_on_at(session_id, tab_id)); Ok(()) });
-        if let Ok(session) = saved.and_then(|()| index::get(session_id)) { self.sink.emit("session_updated", &session); }
+        match index::keep_goes_on_at(session_id, tab_id, || self.auto_resume.goes_on_at(session_id, tab_id)) {
+            Ok(true) => if let Ok(session) = index::get(session_id) { self.sink.emit("session_updated", &session); },
+            Ok(false) => {}
+            Err(error) => log::warn!("when a session goes on by itself could not be kept: {error:#}"),
+        }
     }
 
     /// A session that wants the person is no longer set aside. Done here and

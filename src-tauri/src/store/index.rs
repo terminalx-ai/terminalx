@@ -1002,6 +1002,8 @@ thread_local! {
     pub(crate) static TEST_WRITES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Called once, after this thread's next read of the file for the cache.
     static TEST_AFTER_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Called once, when this thread's next change is made and not saved yet.
+    pub(crate) static TEST_BEFORE_SAVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// How often this thread read and parsed `index.json` from disk (cache misses).
     pub(crate) static TEST_DISK_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// How many sessions this thread copied out of the shared index to read them.
@@ -2014,6 +2016,22 @@ pub fn update_tab<R>(session_id: &str, tab_id: &str, f: impl FnOnce(&mut TabEntr
     })
 }
 
+/// Keep with a tab when it goes on by itself, as `at` says it, and say whether that is new. Both are looked at under the
+/// index's lock: what another thread is saving cannot be read before that, and a change made meanwhile would be missed.
+/// Of two changes at once, the last one to write says what is so by then.
+pub fn keep_goes_on_at(session_id: &str, tab_id: &str, at: impl FnOnce() -> Option<i64>) -> Result<bool> {
+    let new = try_session(session_id, |session| {
+        let Some(tab) = session.tab_mut(tab_id) else { return Ok(false) };
+        let at = at();
+        if tab.goes_on_at() == at { return Ok(false); }
+        tab.set_goes_on_at(at);
+        tab.modified = now();
+        session.modified = now();
+        Ok(true)
+    })?;
+    Ok(new.unwrap_or(false))
+}
+
 pub fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
@@ -2278,6 +2296,26 @@ mod tests {
         assert_eq!(sidebar_order().unwrap().projects, ["/b", "/hidden", "/a"]);
         assert_eq!(tab_state().unwrap().workspaces["/a"].order, ["agent:tab"]);
         assert_eq!(load().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn when_a_tab_goes_on_is_saved_only_when_it_is_new() {
+        let _home = crate::store::temp_home();
+        let mut session = entry("s1");
+        session.tabs = vec![tab("t1")];
+        save(&[session]).unwrap();
+        let keeps = |at| {
+            let before = TEST_WRITES.with(|writes| writes.get());
+            let new = keep_goes_on_at("s1", "t1", || at).unwrap();
+            (new, TEST_WRITES.with(|writes| writes.get()) - before, get("s1").unwrap().tab("t1").unwrap().goes_on_at())
+        };
+        assert_eq!(keeps(None), (false, 0, None));
+        assert_eq!(keeps(Some(5)), (true, 1, Some(5)));
+        assert_eq!(keeps(Some(5)), (false, 0, Some(5)));
+        assert_eq!(keeps(None), (true, 1, None));
+        // One that is gone needs no time.
+        assert!(!keep_goes_on_at("s1", "closed", || Some(5)).unwrap());
+        assert!(!keep_goes_on_at("gone", "t1", || Some(5)).unwrap());
     }
 
     #[cfg(unix)]

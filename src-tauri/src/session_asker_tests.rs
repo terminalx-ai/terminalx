@@ -570,6 +570,40 @@ fn a_tab_says_when_it_goes_on_by_itself_and_only_while_it_does() {
     assert_ne!(row(&asked), at_work);
 }
 
+/// A timer that is taken away while the tab is still being told of it: what is saved last is that it does not go on.
+#[test]
+fn a_timer_cancelled_while_its_time_is_saved_does_not_stay_on_the_tab() {
+    let asked = Asked::new();
+    asked.rig.manager.send_from_person(SESSION, TAB, TEXT.into(), Vec::new(), None, Vec::new(), None).unwrap();
+    asked.rig.up();
+    asked.takes(TEXT);
+    loses_its_connection(&asked);
+    let armed = timer(&asked).expect("it goes on by itself");
+    let says = || index::get(SESSION).unwrap().tab(TAB).unwrap().goes_on_at();
+    asked.rig.wait("the tab to say so", || says() == Some(armed.resume_at_ms));
+    asked.rig.manager.auto_resume().cancel(SESSION, TAB, "user_cancelled").unwrap();
+    assert_eq!(says(), None);
+
+    // Set once more, and cancelled by somebody else between the change and its save.
+    let worker = asked.rig.manager.auto_resume().clone();
+    let (cancelled, heard) = std::sync::mpsc::channel();
+    index::TEST_BEFORE_SAVE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+        let (told, returned) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            worker.cancel(SESSION, TAB, "user_cancelled").unwrap();
+            let _ = told.send(());
+            cancelled.send(()).unwrap();
+        });
+        // It may have to wait for this save, so it is not waited for to the end.
+        let _ = returned.recv_timeout(Duration::from_millis(500));
+    })));
+    let request = crate::session_recovery::ArmAutoResumeRequest { session_id: SESSION.into(), tab_id: TAB.into(), resets_at_ms: 0, window: None, is_swarm_worker: false, swarm_id: None, worker_name: None };
+    let worker = asked.rig.manager.auto_resume();
+    worker.continue_cut_off(request, armed.cut_off.clone().unwrap(), 0, worker.tab_revision(SESSION, TAB), crate::session_recovery::AutoResumeWorker::now()).unwrap().expect("it is set again");
+    heard.recv_timeout(Duration::from_secs(10)).expect("it is cancelled");
+    assert_eq!((worker.goes_on_at(SESSION, TAB), says()), (None, None));
+}
+
 /// Showing or leaving the terminal makes it say something by itself. Nobody typed: the turn is still its owner's, and
 /// its timer still runs. A key that was typed takes both away.
 #[test]

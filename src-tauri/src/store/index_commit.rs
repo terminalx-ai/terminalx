@@ -368,6 +368,8 @@ fn run<R>(path: &Path, lock: &Path, timeout: Duration, change: impl FnOnce(&mut 
     }
     let result = change(commit);
     if matches!(result, Ok(Ok(_))) && commit.dirty.any() { commit.changes += 1; }
+    #[cfg(test)]
+    if let Some(hook) = super::TEST_BEFORE_SAVE.with(|hook| hook.borrow_mut().take()) { hook(); }
     // With nothing in it, there is no save to wait for. With something, even
     // "there is no such session" may rest on a change that is not saved yet.
     let outcome = (commit.changes > 0).then(|| Arc::clone(&commit.outcome));
