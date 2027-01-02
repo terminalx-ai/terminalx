@@ -1620,7 +1620,7 @@ impl SessionManager {
         if !starting { self.let_go_codex_stdio_later(rt); }
         // Nothing was asked of it, so nothing was lost.
         if idle {
-            log::info!("[{}] an idle Codex connection ended: {said}", rt.key());
+            log::info!("[tab:{}] an idle Codex connection ended: {said}", rt.tab_id);
             return;
         }
         if let Some((_, receipt)) = rt.stdio_receipt.take() {
@@ -1727,7 +1727,7 @@ impl SessionManager {
         });
         if let Err(error) = spawned {
             rt.stdio_retiring = None;
-            log::warn!("[{}] keep a Codex connection that is over: {error}", rt.key());
+            log::warn!("[tab:{}] keep a Codex connection that is over: {error}", rt.tab_id);
         }
     }
 
@@ -1810,7 +1810,7 @@ impl SessionManager {
             // again, so what waited on the connection (a queued cloud
             // message) looks again.
             Ok(()) => self.sink.emit("tab_status", &TabStatusEvent { session_id: session, tab_id: tab, status }),
-            Err(error) => log::warn!("[{}] let go of a Codex connection that is over: {error:#}", key_of(&session, &tab)),
+            Err(error) => log::warn!("[tab:{tab}] let go of a Codex connection that is over: {error:#}"),
         }
     }
 

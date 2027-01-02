@@ -3287,7 +3287,7 @@ pub fn on_turn_completed(
         // Whether a lost connection is the end of the turn is being found out.
         auto_resume.wait_until_decided(&sid, &tid);
         if let Err(err) = host.on_turn_finished(&sid, &tid, outcome) {
-            log::warn!("swarm on_turn_completed failed for {sid}/{tid}: {err:#}");
+            log::warn!("swarm on_turn_completed failed for tab {tid}: {err:#}");
         }
     });
 }
@@ -4441,7 +4441,7 @@ mod tests {
         .unwrap_err();
         assert!(
             err.contains("could not be resolved") || err.contains("does not exist"),
-            "unexpected error: {err}"
+            "it has to say that the folder is not there"
         );
     }
 

@@ -543,7 +543,7 @@ impl SessionManager {
             self.load_events_tail(session_id, tab_id, None, Some(1), true)
                 .and_then(|page| self.asks_instead(session_id, tab_id, &page.events, None, true))
                 .unwrap_or_else(|error| {
-                    log::warn!("whether {session_id}/{tab_id} goes on after the account switch: {error:#}");
+                    log::warn!("whether tab {tab_id} goes on after the account switch: {error:#}");
                     Some(unsent::Instead::UNKNOWN)
                 })
         } else { None };

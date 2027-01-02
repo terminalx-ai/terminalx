@@ -375,14 +375,14 @@ fn name_or_first_words(
     match name(session_id, generate) {
         Ok(Some(session)) => return Some(session),
         Ok(None) => {}
-        Err(error) => log::info!("session title for {session_id}: {error}"),
+        Err(error) => log::info!("a session got no title from its agent: {error}"),
     }
     let session = index::get(session_id).ok()?;
     if !crate::session_ops::is_placeholder_title(&session) {
         return None;
     }
     crate::session_ops::adopt_agent_title(session_id).unwrap_or_else(|error| {
-        log::warn!("first words as the title of {session_id}: {error}");
+        log::warn!("a session did not get its first words as its title: {error}");
         None
     })
 }
