@@ -4563,7 +4563,7 @@ pub async fn changes_between(cwd: String, base: String, head: Option<String>, hi
         .map_err(err)?
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FilePair {
     pub before_size: Option<u64>,
@@ -4571,6 +4571,16 @@ pub struct FilePair {
     pub before: Option<String>,
     pub after: Option<String>,
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileContentsBatchItem {
+    pub path: String,
+    #[serde(default)]
+    pub old_path: Option<String>,
+}
+
+const FILE_CONTENTS_LIMIT: usize = 4 * 1024 * 1024;
 
 #[tauri::command]
 pub async fn diff_media_content(cwd: String, path: String, tree: Option<String>) -> CmdResult<Option<crate::git_media::MediaContent>> {
@@ -4603,24 +4613,61 @@ fn working_tree_path_contained(root: &Path, rel: &str) -> bool {
     }
 }
 
-#[tauri::command]
-pub async fn file_contents_at(cwd: String, path: String, base: String, head: Option<String>) -> CmdResult<FilePair> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let p = Path::new(&cwd);
-        let (before, before_size) = git::blob_text_at(p, &base, &path, 4 * 1024 * 1024).map_err(err)?;
-        let (after, after_size) = match head {
-            Some(h) => git::blob_text_at(p, &h, &path, 4 * 1024 * 1024).map_err(err)?,
-            None => {
-                if !working_tree_path_contained(p, &path) {
+fn file_contents_at_sync(cwd: &Path, path: &str, base: &str, head: Option<&str>) -> CmdResult<FilePair> {
+    let (before, before_size) = git::blob_text_at(cwd, base, path, FILE_CONTENTS_LIMIT).map_err(err)?;
+    let (after, after_size) = match head {
+        Some(h) => git::blob_text_at(cwd, h, path, FILE_CONTENTS_LIMIT).map_err(err)?,
+        None => {
+            if !working_tree_path_contained(cwd, path) {
+                return Err("Refusing to read working-tree path outside repository root.".into());
+            }
+            git::working_file_with_size(cwd, path)
+        }
+    };
+    Ok(FilePair { before, after, before_size, after_size })
+}
+
+fn file_contents_batch_sync(cwd: &Path, items: &[FileContentsBatchItem], base: &str, head: Option<&str>) -> CmdResult<Vec<FilePair>> {
+    let before_paths: Vec<&str> = items
+        .iter()
+        .map(|item| item.old_path.as_deref().unwrap_or(item.path.as_str()))
+        .collect();
+    let befores = git::blob_text_batch(cwd, base, &before_paths, FILE_CONTENTS_LIMIT).map_err(err)?;
+    let afters = match head {
+        Some(h) => {
+            let after_paths: Vec<&str> = items.iter().map(|item| item.path.as_str()).collect();
+            git::blob_text_batch(cwd, h, &after_paths, FILE_CONTENTS_LIMIT).map_err(err)?
+        }
+        None => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                if !working_tree_path_contained(cwd, &item.path) {
                     return Err("Refusing to read working-tree path outside repository root.".into());
                 }
-                git::working_file_with_size(p, &path)
+                out.push(git::working_file_with_size(cwd, &item.path));
             }
-        };
-        Ok(FilePair { before, after, before_size, after_size })
-    })
-    .await
-    .map_err(err)?
+            out
+        }
+    };
+    Ok(befores
+        .into_iter()
+        .zip(afters)
+        .map(|((before, before_size), (after, after_size))| FilePair { before, after, before_size, after_size })
+        .collect())
+}
+
+#[tauri::command]
+pub async fn file_contents_at(cwd: String, path: String, base: String, head: Option<String>) -> CmdResult<FilePair> {
+    tauri::async_runtime::spawn_blocking(move || file_contents_at_sync(Path::new(&cwd), &path, &base, head.as_deref()))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn file_contents_batch(cwd: String, items: Vec<FileContentsBatchItem>, base: String, head: Option<String>) -> CmdResult<Vec<FilePair>> {
+    tauri::async_runtime::spawn_blocking(move || file_contents_batch_sync(Path::new(&cwd), &items, &base, head.as_deref()))
+        .await
+        .map_err(err)?
 }
 
 #[tauri::command]
@@ -11822,7 +11869,26 @@ fn recent_handoff_context(path: &std::path::Path, max_items: usize) -> String {
 
 #[cfg(test)]
 mod working_tree_containment_tests {
-    use super::{recent_handoff_context, working_tree_path_contained};
+    use super::{
+        file_contents_at_sync, file_contents_batch_sync, recent_handoff_context, working_tree_path_contained,
+        FileContentsBatchItem, FilePair, FILE_CONTENTS_LIMIT,
+    };
+    use std::path::Path;
+    use std::process::Command;
+
+    fn run_git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
 
     fn reference_recent_handoff_context(path: &std::path::Path, max_items: usize) -> String {
         crate::store::read_lines::<crate::events::AgentEvent>(path)
@@ -11974,6 +12040,228 @@ mod working_tree_containment_tests {
             let dir_link = repo.join("sub");
             std::os::unix::fs::symlink(&outside, &dir_link).unwrap();
             assert!(!working_tree_path_contained(&repo, "sub/secret.txt"));
+        }
+    }
+
+    #[test]
+    fn file_contents_batch_matches_file_contents_at_and_enforces_containment() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "top-secret").unwrap();
+
+        run_git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("modified.txt"), "before mod\n").unwrap();
+        std::fs::write(repo.join("deleted.txt"), "will be deleted\n").unwrap();
+        std::fs::write(repo.join("old_name.txt"), "renamed before\n").unwrap();
+        std::fs::write(repo.join("binary.bin"), [0x00, 0x01, 0xff, 0xfe, b'a']).unwrap();
+        let oversized_before = vec![b'a'; FILE_CONTENTS_LIMIT + 16];
+        std::fs::write(repo.join("oversized.txt"), &oversized_before).unwrap();
+        run_git(&repo, &["add", "."]);
+        run_git(&repo, &["commit", "-q", "-m", "base"]);
+        let base_tree = run_git(&repo, &["rev-parse", "HEAD^{tree}"]);
+
+        std::fs::write(repo.join("modified.txt"), "after mod\n").unwrap();
+        std::fs::write(repo.join("added.txt"), "brand new\n").unwrap();
+        std::fs::remove_file(repo.join("deleted.txt")).unwrap();
+        std::fs::remove_file(repo.join("old_name.txt")).unwrap();
+        std::fs::write(repo.join("new_name.txt"), "renamed after\n").unwrap();
+        std::fs::write(repo.join("binary.bin"), [0x00, 0x02, 0xfe, 0xff, b'b']).unwrap();
+        let oversized_after = vec![b'b'; FILE_CONTENTS_LIMIT + 32];
+        std::fs::write(repo.join("oversized.txt"), &oversized_after).unwrap();
+        run_git(&repo, &["add", "-A"]);
+        run_git(&repo, &["commit", "-q", "-m", "head"]);
+        let head_tree = run_git(&repo, &["rev-parse", "HEAD^{tree}"]);
+
+        // Make additional working-tree changes for head = None testing.
+        std::fs::write(repo.join("modified.txt"), "working mod\n").unwrap();
+        std::fs::write(repo.join("new_name.txt"), "working rename\n").unwrap();
+        std::fs::write(repo.join("untracked.txt"), "working untracked\n").unwrap();
+
+        let items = vec![
+            FileContentsBatchItem { path: "modified.txt".into(), old_path: None },
+            FileContentsBatchItem { path: "added.txt".into(), old_path: None },
+            FileContentsBatchItem { path: "deleted.txt".into(), old_path: None },
+            FileContentsBatchItem { path: "new_name.txt".into(), old_path: Some("old_name.txt".into()) },
+            FileContentsBatchItem { path: "binary.bin".into(), old_path: None },
+            FileContentsBatchItem { path: "oversized.txt".into(), old_path: None },
+            FileContentsBatchItem { path: "missing.txt".into(), old_path: None },
+            FileContentsBatchItem { path: "untracked.txt".into(), old_path: None },
+        ];
+
+        // Parity check for tree..tree and tree..worktree.
+        for head in [Some(head_tree.as_str()), None] {
+            let batched = file_contents_batch_sync(&repo, &items, &base_tree, head).unwrap();
+            let expected: Vec<FilePair> = items
+                .iter()
+                .map(|item| {
+                    let after = file_contents_at_sync(&repo, &item.path, &base_tree, head).unwrap();
+                    let before = match item.old_path.as_deref() {
+                        Some(old) => file_contents_at_sync(&repo, old, &base_tree, head).unwrap(),
+                        None => FilePair {
+                            before: after.before.clone(),
+                            after: None,
+                            before_size: after.before_size,
+                            after_size: None,
+                        },
+                    };
+                    FilePair {
+                        before: before.before,
+                        after: after.after,
+                        before_size: before.before_size,
+                        after_size: after.after_size,
+                    }
+                })
+                .collect();
+            assert_eq!(batched, expected, "batch parity failed for head={head:?}");
+        }
+
+        // Empty batch succeeds for valid trees and rejects bad tree ids.
+        assert_eq!(file_contents_batch_sync(&repo, &[], &base_tree, Some(&head_tree)).unwrap(), Vec::<FilePair>::new());
+        assert!(file_contents_batch_sync(&repo, &[], "not-a-tree", None).is_err());
+
+        // Path traversal is rejected identically to file_contents_at.
+        let traversal = vec![FileContentsBatchItem { path: "../outside/secret.txt".into(), old_path: None }];
+        assert_eq!(
+            file_contents_batch_sync(&repo, &traversal, &base_tree, None).unwrap_err(),
+            file_contents_at_sync(&repo, "../outside/secret.txt", &base_tree, None).unwrap_err(),
+        );
+        let rename_traversal = vec![FileContentsBatchItem { path: "../outside/secret.txt".into(), old_path: Some("modified.txt".into()) }];
+        assert_eq!(
+            file_contents_batch_sync(&repo, &rename_traversal, &base_tree, None).unwrap_err(),
+            "Refusing to read working-tree path outside repository root.",
+        );
+        let old_path_traversal = vec![FileContentsBatchItem { path: "modified.txt".into(), old_path: Some("../outside/secret.txt".into()) }];
+        assert!(file_contents_batch_sync(&repo, &old_path_traversal, &base_tree, Some(&head_tree)).is_err());
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.join("secret.txt"), repo.join("leak.txt")).unwrap();
+            let leaf_symlink = vec![FileContentsBatchItem { path: "leak.txt".into(), old_path: None }];
+            assert_eq!(
+                file_contents_batch_sync(&repo, &leaf_symlink, &base_tree, None).unwrap_err(),
+                file_contents_at_sync(&repo, "leak.txt", &base_tree, None).unwrap_err(),
+            );
+
+            std::os::unix::fs::symlink(&outside, repo.join("sub")).unwrap();
+            let dir_symlink = vec![FileContentsBatchItem { path: "sub/secret.txt".into(), old_path: None }];
+            assert_eq!(
+                file_contents_batch_sync(&repo, &dir_symlink, &base_tree, None).unwrap_err(),
+                file_contents_at_sync(&repo, "sub/secret.txt", &base_tree, None).unwrap_err(),
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "benchmark comparing real file_contents_batch_sync vs file_contents_at_sync"]
+    fn bench_file_contents_batch_vs_at() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let head_tree = run_git(repo, &["rev-parse", "HEAD^{tree}"]);
+        let base_tree = run_git(repo, &["rev-parse", "HEAD~5^{tree}"]);
+        let base_ref = base_tree.as_str();
+        let listing = Command::new("git")
+            .current_dir(repo)
+            .args(["ls-tree", "-r", "--name-only", "-z", &head_tree])
+            .output()
+            .unwrap();
+        assert!(listing.status.success());
+        let all_paths: Vec<String> = String::from_utf8_lossy(&listing.stdout)
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+
+        let bench_before = |paths: &[String], head: Option<&str>, renames: usize| -> (f64, usize, usize) {
+            let t0 = Instant::now();
+            let cursor = Arc::new(AtomicUsize::new(0));
+            let total_bytes = Arc::new(AtomicUsize::new(0));
+            std::thread::scope(|s| {
+                for _ in 0..4 {
+                    let cursor = Arc::clone(&cursor);
+                    let total_bytes = Arc::clone(&total_bytes);
+                    s.spawn(move || loop {
+                        let i = cursor.fetch_add(1, Ordering::Relaxed);
+                        if i >= paths.len() {
+                            break;
+                        }
+                        let path = &paths[i];
+                        let after = file_contents_at_sync(repo, path, base_ref, head).unwrap();
+                        let before = if i < renames {
+                            file_contents_at_sync(repo, path, base_ref, head).unwrap().before
+                        } else {
+                            after.before
+                        };
+                        let n = before.as_ref().map_or(0, String::len) + after.after.as_ref().map_or(0, String::len);
+                        total_bytes.fetch_add(n, Ordering::Relaxed);
+                    });
+                }
+            });
+            let spawns = (paths.len() + renames) * if head.is_some() { 4 } else { 2 };
+            (t0.elapsed().as_secs_f64() * 1000.0, spawns, total_bytes.load(Ordering::Relaxed))
+        };
+
+        let bench_after = |paths: &[String], head: Option<&str>, renames: usize, chunked: bool| -> (f64, usize, usize) {
+            let items: Vec<FileContentsBatchItem> = paths
+                .iter()
+                .enumerate()
+                .map(|(i, p)| FileContentsBatchItem {
+                    path: p.clone(),
+                    old_path: (i < renames).then(|| p.clone()),
+                })
+                .collect();
+            let t0 = Instant::now();
+            let mut chunks: Vec<&[FileContentsBatchItem]> = Vec::new();
+            if chunked {
+                let first = items.len().min(32);
+                chunks.push(&items[..first]);
+                let mut off = first;
+                while off < items.len() {
+                    let end = (off + 96).min(items.len());
+                    chunks.push(&items[off..end]);
+                    off = end;
+                }
+            } else {
+                chunks.push(&items[..]);
+            }
+            let mut total_bytes = 0usize;
+            for chunk in &chunks {
+                for pair in file_contents_batch_sync(repo, chunk, base_ref, head).unwrap() {
+                    total_bytes += pair.before.as_ref().map_or(0, String::len) + pair.after.as_ref().map_or(0, String::len);
+                }
+            }
+            let spawns = chunks.len() * if head.is_some() { 4 } else { 2 };
+            (t0.elapsed().as_secs_f64() * 1000.0, spawns, total_bytes)
+        };
+
+        println!("Repo: {} (base={}, head={})\n", repo.display(), &base_tree[..12], &head_tree[..12]);
+        let scenarios = [
+            ("Normal PR/branch diff (25 files, tree..tree)", 25usize, Some(head_tree.as_str()), 0usize),
+            ("Normal working-tree diff (25 files, tree..worktree)", 25, None, 0),
+            ("Bad working-tree diff (150 files, tree..worktree)", 150, None, 0),
+            ("Bad PR/branch diff (150 files, 15 renames, tree..tree)", 150, Some(head_tree.as_str()), 15),
+            ("Bad monorepo PR diff (300 files, 30 renames, tree..tree)", 300, Some(head_tree.as_str()), 30),
+        ];
+        for (label, n, head, renames) in scenarios {
+            let paths = &all_paths[..n.min(all_paths.len())];
+            // Warm pass
+            let _ = bench_after(paths, head, renames, false);
+            let _ = bench_before(paths, head, renames);
+            // Measured steady-state pass
+            let (before_ms, before_spawns, before_bytes) = bench_before(paths, head, renames);
+            let (batch_ms, batch_spawns, batch_bytes) = bench_after(paths, head, renames, false);
+            let (chunk_ms, chunk_spawns, chunk_bytes) = bench_after(paths, head, renames, true);
+            assert_eq!(before_bytes, batch_bytes);
+            assert_eq!(before_bytes, chunk_bytes);
+            println!("=== {label} ===");
+            println!("  BEFORE (file_contents_at, c=4):        {:8.1} ms  ({:4} git spawns, {} KB)", before_ms, before_spawns, before_bytes / 1024);
+            println!("  AFTER  (file_contents_batch, 1 batch): {:8.1} ms  ({:4} git spawns, {} KB)  -> {:5.1}x", batch_ms, batch_spawns, batch_bytes / 1024, before_ms / batch_ms);
+            println!("  AFTER  (UI progressive 32+96 chunks):  {:8.1} ms  ({:4} git spawns, {} KB)  -> {:5.1}x\n", chunk_ms, chunk_spawns, chunk_bytes / 1024, before_ms / chunk_ms);
         }
     }
 }

@@ -1211,6 +1211,8 @@ export const api = {
     invoke<{ data: string; mime: string } | null>("diff_media_content", { cwd, path, tree }),
   fileContentsAt: (cwd: string, path: string, base: string, head: string | null) =>
     invoke<{ before: string | null; after: string | null; beforeSize?: number | null; afterSize?: number | null }>("file_contents_at", { cwd, path, base, head }),
+  fileContentsBatch: (cwd: string, items: readonly { path: string; oldPath?: string | null }[], base: string, head: string | null) =>
+    invoke<{ before: string | null; after: string | null; beforeSize?: number | null; afterSize?: number | null }[]>("file_contents_batch", { cwd, items, base, head }),
   logCommits: (cwd: string, range?: string | null, limit?: number) =>
     invoke<CommitInfo[]>("log_commits", { cwd, range: range ?? null, limit: limit ?? 100 }),
   transferPackLocal: (path: string) => invoke<TransferPackResult>("transfer_pack_local", { path }),
