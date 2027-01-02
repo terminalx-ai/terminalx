@@ -248,6 +248,9 @@ impl AlacrittyEmulator {
     }
 
     /// Export current emulator state into an encryptable [`TerminalSnapshotPayload`].
+    ///
+    /// Extracts ANSI snapshot output and plain-text scrollback/screen lines in a
+    /// single grid pass to avoid scanning scrollback rows twice under the pane lock.
     pub fn to_snapshot_payload(
         &self,
         session_id: impl Into<String>,
@@ -257,7 +260,43 @@ impl AlacrittyEmulator {
         saved_at_ms: u64,
     ) -> TerminalSnapshotPayload {
         let cursor = self.cursor();
-        let snap = self.snapshot(generation, scrollback_limit);
+        let modes = self.modes();
+        let term_mode = *self.term.mode();
+        let grid = self.term.grid();
+        let history_size = grid.history_size();
+        let screen_lines = grid.screen_lines();
+        let cols = grid.columns();
+        let show_cursor = term_mode.contains(TermMode::SHOW_CURSOR);
+
+        let take_history = scrollback_limit.map_or(history_size, |cap| history_size.min(cap));
+        let start_line = if modes.alternate_screen {
+            0
+        } else {
+            -(take_history as i32)
+        };
+
+        let mut plain = PlainLinesCapture {
+            scrollback_lines: Vec::with_capacity(if modes.alternate_screen { 0 } else { take_history }),
+            screen_lines: Vec::with_capacity(screen_lines),
+        };
+        let (snapshot_ansi, _) = serialize_grid_range_with_options(
+            grid,
+            start_line,
+            screen_lines as i32,
+            cols,
+            show_cursor,
+            true,
+            false,
+            Some(&mut plain),
+        );
+        while plain.screen_lines.last().is_some_and(String::is_empty) {
+            plain.screen_lines.pop();
+        }
+        if modes.alternate_screen && take_history > 0 {
+            plain.scrollback_lines = self.scrollback_lines(scrollback_limit);
+        }
+        let rehydrate_sequences = build_rehydrate_sequences(&modes, term_mode);
+
         TerminalSnapshotPayload {
             schema_version: 1,
             session_id: session_id.into(),
@@ -270,13 +309,13 @@ impl AlacrittyEmulator {
             cursor_visible: cursor.visible,
             cwd: self.cwd.clone(),
             title: self.title(),
-            screen_lines: self.visible_lines(),
-            scrollback_lines: self.scrollback_lines(scrollback_limit),
-            snapshot_ansi: Some(snap.snapshot_ansi),
-            rehydrate_sequences: if snap.rehydrate_sequences.is_empty() {
+            screen_lines: plain.screen_lines,
+            scrollback_lines: plain.scrollback_lines,
+            snapshot_ansi: Some(snapshot_ansi),
+            rehydrate_sequences: if rehydrate_sequences.is_empty() {
                 None
             } else {
-                Some(snap.rehydrate_sequences)
+                Some(rehydrate_sequences)
             },
             saved_at_ms,
         }
@@ -857,6 +896,11 @@ const STYLE_FLAGS_MASK: CellFlags = CellFlags::BOLD
     .union(CellFlags::HIDDEN)
     .union(CellFlags::STRIKEOUT);
 
+struct PlainLinesCapture {
+    scrollback_lines: Vec<String>,
+    screen_lines: Vec<String>,
+}
+
 fn serialize_grid_range(
     grid: &Grid<Cell>,
     start_line: i32,
@@ -864,6 +908,29 @@ fn serialize_grid_range(
     cols: usize,
     show_cursor: bool,
     restore_live_pen: bool,
+) -> (String, Vec<TerminalOscLinkRange>) {
+    serialize_grid_range_with_options(
+        grid,
+        start_line,
+        end_line,
+        cols,
+        show_cursor,
+        restore_live_pen,
+        true,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serialize_grid_range_with_options(
+    grid: &Grid<Cell>,
+    start_line: i32,
+    end_line: i32,
+    cols: usize,
+    show_cursor: bool,
+    restore_live_pen: bool,
+    collect_links: bool,
+    mut plain_out: Option<&mut PlainLinesCapture>,
 ) -> (String, Vec<TerminalOscLinkRange>) {
     let mut out = String::new();
     let mut links = Vec::new();
@@ -876,19 +943,32 @@ fn serialize_grid_range(
     } else {
         (cursor.line.0 + 1).clamp(start_line, end_line)
     };
+    let mut plain_tail_end = effective_end;
     if start_line >= 0 {
         for line_idx in (effective_end..end_line).rev() {
             let row = &grid[Line(line_idx)];
-            let has_content = (0..cols).any(|c| {
+            let mut has_content = false;
+            let mut has_zw = false;
+            for c in 0..cols {
                 let cell = &row[Column(c)];
-                cell.c != ' '
+                if cell.c != ' '
                     || cell.bg != Color::Named(NamedColor::Background)
                     || cell.flags.intersects(STYLE_FLAGS_MASK)
                     || cell.hyperlink().is_some()
-            });
+                {
+                    has_content = true;
+                    break;
+                }
+                if plain_out.is_some() && !has_zw && cell.zerowidth().is_some() {
+                    has_zw = true;
+                }
+            }
             if has_content {
                 effective_end = line_idx + 1;
                 break;
+            }
+            if has_zw && plain_tail_end < line_idx + 1 {
+                plain_tail_end = line_idx + 1;
             }
         }
     }
@@ -898,6 +978,7 @@ fn serialize_grid_range(
         let is_wrapped = cols > 0 && row[Column(cols - 1)].flags.contains(CellFlags::WRAPLINE);
 
         let mut last_col = 0usize;
+        let mut plain_zw_end = 0usize;
         if is_wrapped {
             last_col = cols;
         } else {
@@ -911,8 +992,18 @@ fn serialize_grid_range(
                     last_col = c + 1;
                     break;
                 }
+                if plain_out.is_some() && plain_zw_end == 0 && cell.zerowidth().is_some() {
+                    plain_zw_end = c + 1;
+                }
             }
         }
+
+        let mut plain_row = if plain_out.is_some() {
+            String::with_capacity(last_col.max(plain_zw_end))
+        } else {
+            String::new()
+        };
+        let capture_plain = plain_out.is_some();
 
         let mut active_link_start: Option<(usize, String)> = None;
         for c in 0..last_col {
@@ -925,22 +1016,26 @@ fn serialize_grid_range(
             }
             let cell_uri = cell.hyperlink().map(|h| h.uri().to_string());
             if cell_uri != cur_uri {
-                if let Some((start_c, uri)) = active_link_start.take() {
-                    links.push(TerminalOscLinkRange {
-                        row: row_idx,
-                        start_col: start_c,
-                        end_col: c,
-                        uri,
-                    });
+                if collect_links {
+                    if let Some((start_c, uri)) = active_link_start.take() {
+                        links.push(TerminalOscLinkRange {
+                            row: row_idx,
+                            start_col: start_c,
+                            end_col: c,
+                            uri,
+                        });
+                    }
                 }
                 if let Some(ref uri) = cell_uri {
                     let _ = write!(out, "\x1b]8;;{uri}\x1b\\");
-                    active_link_start = Some((c, uri.clone()));
+                    if collect_links {
+                        active_link_start = Some((c, uri.clone()));
+                    }
                 } else {
                     out.push_str("\x1b]8;;\x1b\\");
                 }
                 cur_uri = cell_uri;
-            } else if active_link_start.is_none() {
+            } else if collect_links && active_link_start.is_none() {
                 if let Some(ref uri) = cell_uri {
                     active_link_start = Some((c, uri.clone()));
                 }
@@ -952,19 +1047,53 @@ fn serialize_grid_range(
                 cur_style = style;
             }
             out.push(cell.c);
+            if capture_plain {
+                plain_row.push(cell.c);
+            }
             if let Some(zw) = cell.zerowidth() {
                 for &ch in zw {
                     out.push(ch);
+                    if capture_plain {
+                        plain_row.push(ch);
+                    }
                 }
             }
         }
-        if let Some((start_c, uri)) = active_link_start.take() {
-            links.push(TerminalOscLinkRange {
-                row: row_idx,
-                start_col: start_c,
-                end_col: last_col,
-                uri,
-            });
+        if collect_links {
+            if let Some((start_c, uri)) = active_link_start.take() {
+                links.push(TerminalOscLinkRange {
+                    row: row_idx,
+                    start_col: start_c,
+                    end_col: last_col,
+                    uri,
+                });
+            }
+        }
+        if let Some(capture) = plain_out.as_deref_mut() {
+            if plain_zw_end > last_col {
+                for c in last_col..plain_zw_end {
+                    let cell = &row[Column(c)];
+                    if cell
+                        .flags
+                        .intersects(CellFlags::WIDE_CHAR_SPACER | CellFlags::LEADING_WIDE_CHAR_SPACER)
+                    {
+                        continue;
+                    }
+                    plain_row.push(cell.c);
+                    if let Some(zw) = cell.zerowidth() {
+                        for &ch in zw {
+                            plain_row.push(ch);
+                        }
+                    }
+                }
+            }
+            let trimmed_len = plain_row.trim_end_matches(' ').len();
+            plain_row.truncate(trimmed_len);
+            if line_idx < 0 {
+                capture.scrollback_lines.push(plain_row);
+            } else {
+                capture.screen_lines.push(plain_row);
+            }
         }
 
         let next_row_has_chars = line_idx + 1 < effective_end && {
@@ -992,6 +1121,13 @@ fn serialize_grid_range(
                 }
                 out.push_str("\r\n");
             }
+        }
+    }
+
+    if let Some(capture) = plain_out {
+        for line_idx in effective_end..plain_tail_end {
+            let (trimmed, _, _) = extract_plain_row(grid, line_idx, cols);
+            capture.screen_lines.push(trimmed);
         }
     }
 
@@ -1233,5 +1369,80 @@ mod tests {
         assert!(snap.modes.alternate_screen);
         assert!(snap.snapshot_ansi.contains("ALT-3-CHUNK"));
         assert!(snap.scrollback_ansi.contains("normal-line-1"));
+    }
+
+    #[test]
+    fn single_pass_snapshot_payload_matches_two_pass_extraction_byte_for_byte() {
+        fn reference_two_pass(
+            emu: &AlacrittyEmulator,
+            session_id: &str,
+            pane_id: &str,
+            generation: u64,
+            scrollback_limit: Option<usize>,
+            saved_at_ms: u64,
+        ) -> TerminalSnapshotPayload {
+            let cursor = emu.cursor();
+            let snap = emu.snapshot(generation, scrollback_limit);
+            TerminalSnapshotPayload {
+                schema_version: 1,
+                session_id: session_id.to_string(),
+                pane_id: pane_id.to_string(),
+                generation,
+                cols: emu.cols(),
+                rows: emu.rows(),
+                cursor_row: cursor.row,
+                cursor_col: cursor.col,
+                cursor_visible: cursor.visible,
+                cwd: emu.cwd(),
+                title: emu.title(),
+                screen_lines: emu.visible_lines(),
+                scrollback_lines: emu.scrollback_lines(scrollback_limit),
+                snapshot_ansi: Some(snap.snapshot_ansi),
+                rehydrate_sequences: if snap.rehydrate_sequences.is_empty() {
+                    None
+                } else {
+                    Some(snap.rehydrate_sequences)
+                },
+                saved_at_ms,
+            }
+        }
+
+        // Case 1: 0 scrollback lines, cursor mid-screen with blank rows below and styled trailing spaces.
+        let mut short_emu = AlacrittyEmulator::new(40, 10, Some("/work".into()));
+        short_emu.feed(b"\x1b]2;Short\x07\x1b[32mhello\x1b[41m   \x1b[0m\r\nsecond line\r\n");
+        assert_eq!(
+            short_emu.to_snapshot_payload("sess", "sess:1", 1, Some(500), 1234),
+            reference_two_pass(&short_emu, "sess", "sess:1", 1, Some(500), 1234),
+        );
+
+        // Case 2: Heavy scrollback (>500 lines), SGR styles, OSC 8 links, wide chars, wrapped lines, combining marks.
+        let mut rich_emu = AlacrittyEmulator::with_scrollback(32, 8, None, 1000);
+        rich_emu.feed(b"\x1b]7;file://localhost/tmp/proj\x07\x1b]2;Rich Shell\x07");
+        for i in 0..560 {
+            rich_emu.feed(
+                format!(
+                    "\x1b[1;33mrow-{i:04}\x1b[0m \x1b]8;;https://example.com/{i}\x1b\\link\x1b]8;;\x1b\\ 🐳 e\u{0301} \x1b[44m  \x1b[0m\r\n"
+                )
+                .as_bytes(),
+            );
+        }
+        // Soft-wrapped line spanning more than 32 columns plus trailing styled spaces.
+        rich_emu.feed(b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\r\n");
+        rich_emu.feed(b"prompt$ \x1b[?2004h");
+        assert_eq!(
+            rich_emu.to_snapshot_payload("sess", "sess:2", 5, Some(500), 5678),
+            reference_two_pass(&rich_emu, "sess", "sess:2", 5, Some(500), 5678),
+        );
+        assert_eq!(
+            rich_emu.to_snapshot_payload("sess", "sess:2", 5, None, 5678),
+            reference_two_pass(&rich_emu, "sess", "sess:2", 5, None, 5678),
+        );
+
+        // Case 3: Alternate screen with mouse & paste modes enabled.
+        rich_emu.feed(b"\x1b[?1049h\x1b[?1000h\x1b[?1006hALT-CONTENT-LINE-1\r\n\x1b[36mALT-LINE-2\x1b[0m");
+        assert_eq!(
+            rich_emu.to_snapshot_payload("sess", "sess:2", 6, Some(500), 9012),
+            reference_two_pass(&rich_emu, "sess", "sess:2", 6, Some(500), 9012),
+        );
     }
 }
