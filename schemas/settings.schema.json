@@ -1205,6 +1205,10 @@
     "pairing": {
       "additionalProperties": false,
       "properties": {
+        "autoApproveAccountDevices": {
+          "description": "Phones signed in to your TerminalX account connect to this Mac automatically without an approval prompt. Turning this off disconnects and removes auto-connected phones; phones paired by QR code or manual approval stay paired.",
+          "type": "boolean"
+        },
         "guestsMayApprovePermissions": {
           "description": "Off by default.",
           "type": "boolean"
