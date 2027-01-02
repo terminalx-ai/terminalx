@@ -39,11 +39,12 @@ vi.mock("@/components/layout/SessionRowExtras", async (importOriginal) => {
 
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ProjectRail } from "./ProjectRail";
-import { hasRowDiffStats, resetSavedSidebarScrollTop } from "./SessionSidebar";
+import { PROJECT_VISIBLE_LIMIT, groupConversations, hasRowDiffStats, resetSavedSidebarScrollTop } from "./SessionSidebar";
+import { selectVisibleSessionAt } from "@/lib/sessionNavigation";
 import * as store from "@/lib/sessions";
 import * as prefs from "@/lib/prefs";
 
-function makeSidebarFixture(projectCount: number, sessionCount: number) {
+function makeSidebarFixture(projectCount: number, sessionCount: number, withWorktreeName = false) {
   const at = (minute: number) => new Date(Date.UTC(2026, 10, 20) + minute * 60_000).toISOString();
   const projects: Project[] = Array.from({ length: projectCount }, (_, i) => ({
     path: `/repos/project-${i}`,
@@ -78,6 +79,7 @@ function makeSidebarFixture(projectCount: number, sessionCount: number) {
       projectPath: project.path,
       cwd: wtPath,
       branch: `feat/task-${i}`,
+      ...(withWorktreeName ? { worktreeName: `wt-${i}` } : {}),
       title: `Session ${i}`,
       created: at(i),
       modified: at(i),
@@ -107,8 +109,9 @@ async function mountSidebar(
   sessionCount: number,
   sidebarLayout: "simple" | "list",
   showRowExtras: boolean,
+  withWorktreeName = false,
 ) {
-  const fixture = makeSidebarFixture(projectCount, sessionCount);
+  const fixture = makeSidebarFixture(projectCount, sessionCount, withWorktreeName);
   counters.invoke.mockReset().mockImplementation(async (command: string, args?: { projectPath?: string }) => {
     if (command === "data_privacy_status") return { enabled: false, managed: false };
     if (command === "list_projects") return { projects: fixture.projects, lastSelected: fixture.projects[0]?.path ?? null };
@@ -280,4 +283,71 @@ describe("sidebar selection and diff-stat render isolation", () => {
     },
     30_000,
   );
+
+  it("keeps groupConversations, selectSession, upsertSession, and quick-jump slots fast on a 3,000-worktree monorepo without linear workspace scans", async () => {
+    const fixture = await mountSidebar(1, 3000, "simple", false, true);
+    const projectPath = fixture.projects[0].path;
+    const liveWorkspaces = store.getSessionStore().workspaces[projectPath];
+    const workspacesFindSpy = vi.spyOn(liveWorkspaces, "find");
+
+    // Pure grouping on 3,000 worktree sessions in a single project must stay O(S) without scanning workspaces.
+    const tGroup = performance.now();
+    const grouped = groupConversations(
+      fixture.sessions,
+      fixture.projects,
+      "/store/Chats",
+      { [projectPath]: liveWorkspaces },
+      null,
+      true,
+      false,
+      "updated",
+    );
+    const groupMs = performance.now() - tGroup;
+    expect(grouped.groups).toHaveLength(1);
+    expect(grouped.groups[0].sessions).toHaveLength(3000);
+    expect(grouped.groups[0].branches["sess-0"]).toBe("feat/task-0");
+    expect(grouped.groups[0].branches["sess-2999"]).toBe("feat/task-2999");
+    expect(workspacesFindSpy).not.toHaveBeenCalled();
+    expect(groupMs).toBeLessThan(150);
+
+    // Selecting between visible sessions re-renders only the previous and next rows with zero workspace `.find()` scans.
+    const newest = fixture.sessions[2999];
+    const secondNewest = fixture.sessions[2998];
+    const overflowSession = fixture.sessions[0];
+    act(() => store.selectSession(newest.id));
+    await act(async () => {});
+
+    resetCounters();
+    workspacesFindSpy.mockClear();
+    const tSelect = performance.now();
+    act(() => store.selectSession(secondNewest.id));
+    const selectMs = performance.now() - tSelect;
+    expect(counters.conversationRowRenders).toBeLessThanOrEqual(2);
+    expect(new Set(counters.renderedIds)).toEqual(new Set([newest.id, secondNewest.id]));
+    expect(workspacesFindSpy).not.toHaveBeenCalled();
+    expect(selectMs).toBeLessThan(250);
+
+    // Selecting a session beyond PROJECT_VISIBLE_LIMIT exposes it as the 7th quick-jump slot without rebuilding all rows.
+    act(() => store.selectSession(overflowSession.id));
+    await act(async () => {});
+    let jumped: string | null = null;
+    act(() => {
+      jumped = selectVisibleSessionAt(PROJECT_VISIBLE_LIMIT);
+    });
+    expect(jumped).toBe(overflowSession.id);
+    expect(workspacesFindSpy).not.toHaveBeenCalled();
+
+    // Background upsertSession on one of 3,000 worktree sessions re-renders only that row without linear scans.
+    act(() => store.selectSession(newest.id));
+    await act(async () => {});
+    resetCounters();
+    workspacesFindSpy.mockClear();
+    const tUpsert = performance.now();
+    act(() => store.upsertSession({ ...newest, title: "Updated monorepo session" }));
+    const upsertMs = performance.now() - tUpsert;
+    expect(counters.conversationRowRenders).toBe(1);
+    expect(counters.renderedIds).toEqual([newest.id]);
+    expect(workspacesFindSpy).not.toHaveBeenCalled();
+    expect(upsertMs).toBeLessThan(250);
+  }, 30_000);
 });
