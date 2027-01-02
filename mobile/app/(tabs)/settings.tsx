@@ -10,6 +10,7 @@ import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider
 import { settingsSummary } from "@mobile/notifications/model";
 import { useNotificationSettings } from "@mobile/notifications/store";
 import type { MacSettings } from "@mobile/data/host-api";
+import { useGlanceSetting } from "@mobile/data/glance-setting";
 import { usePrefetchSetting } from "@mobile/data/prefetch-setting";
 import { appVersion } from "@mobile/state/app-version";
 import { useApp } from "@mobile/state/AppProvider";
@@ -35,6 +36,7 @@ const LazyNotificationsScreen = lazy(() => import("../notifications"));
 const LazyPrivacyScreen = lazy(() => import("../privacy"));
 const LazyStatsScreen = lazy(() => import("../stats"));
 const LazySupportReportScreen = lazy(() => import("../support-report"));
+const LazyTopOfSessionsScreen = lazy(() => import("../top-of-sessions"));
 
 type SettingsDetailPane =
   | "account"
@@ -45,7 +47,8 @@ type SettingsDetailPane =
   | "stats"
   | "privacy"
   | "connection-log"
-  | "support-report";
+  | "support-report"
+  | "top-of-sessions";
 
 /**
  * Settings (#987), in plain words. Machines are managed on the Machines tab
@@ -62,6 +65,8 @@ function SettingsScreen() {
   const machine = useMachines().paired.find((item) => item.active);
   const notificationSettings = useNotificationSettings();
   const [prefetch, setPrefetch] = usePrefetchSetting();
+  const [glance] = useGlanceSetting();
+  const glanceSummary = glance.machines && glance.usage ? "Machines and usage" : glance.machines ? "Machines" : glance.usage ? "Usage" : "Only what needs you";
   // The machine's own settings: undefined while asking, null from a machine that does not offer them.
   const [mac, setMac] = useState<MacSettings | null | undefined>(undefined);
   const [macError, setMacError] = useState<string | null>(null);
@@ -253,7 +258,9 @@ function SettingsScreen() {
 
     <SectionTitle>On this phone</SectionTitle>
     {/* #1283: this phone's own choice, since it spends this phone's data and battery. */}
-    <Card><View style={styles.settingRow}><View style={styles.flex}><Text style={[styles.rowTitle, { color: palette.ink }]}>Send recent sessions ahead of time</Text><Text style={[styles.detail, { color: palette.muted }]}>When the phone connects, your machine sends the latest of your most recent sessions, so they open at once. Uses more data while the app is open.</Text></View><Switch accessibilityLabel="Send recent sessions ahead of time" value={prefetch} onValueChange={setPrefetch} {...switchColors(palette, prefetch)} /></View></Card>
+    <Card>
+      <Pressable testID="settings-top-of-sessions-row" accessibilityRole="button" accessibilityLabel={`Top of Sessions, ${glanceSummary}`} onPress={() => openDetail("top-of-sessions", "/top-of-sessions" as Href)} style={({ pressed }) => [styles.settingRow, layout.isSplit && activePane === "top-of-sessions" && { backgroundColor: palette.selected }, pressed && { backgroundColor: palette.raised }]}><View style={styles.flex}><Text style={[styles.rowTitle, { color: palette.ink }]}>Top of Sessions</Text><Text style={[styles.detail, { color: palette.muted }]}>{glanceSummary}</Text></View><ChevronRight size={18} color={palette.faint} /></Pressable>
+      <View style={[styles.settingRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border }]}><View style={styles.flex}><Text style={[styles.rowTitle, { color: palette.ink }]}>Send recent sessions ahead of time</Text><Text style={[styles.detail, { color: palette.muted }]}>When the phone connects, your machine sends the latest of your most recent sessions, so they open at once. Uses more data while the app is open.</Text></View><Switch accessibilityLabel="Send recent sessions ahead of time" value={prefetch} onValueChange={setPrefetch} {...switchColors(palette, prefetch)} /></View></Card>
 
     <SectionTitle>Privacy and help</SectionTitle>
     <Card>
@@ -280,6 +287,8 @@ function SettingsScreen() {
         return <Suspense fallback={fallback}><LazyCustomizationsScreen /></Suspense>;
       case "stats":
         return <Suspense fallback={fallback}><LazyStatsScreen /></Suspense>;
+      case "top-of-sessions":
+        return <Suspense fallback={fallback}><LazyTopOfSessionsScreen /></Suspense>;
       case "privacy":
         return <View style={{ flex: 1, backgroundColor: palette.page }}><ScreenHeader title="Privacy" /><Suspense fallback={fallback}><LazyPrivacyScreen /></Suspense></View>;
       case "connection-log":

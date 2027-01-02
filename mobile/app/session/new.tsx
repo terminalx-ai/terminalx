@@ -34,14 +34,18 @@ import {
   type NewSessionChoices,
   type StartTarget,
 } from "@mobile/data/new-session";
+import { moveChoices } from "@mobile/data/machine-suggestion";
 import { draftContent, draftIdFor, type DraftId } from "@mobile/data/draft-id";
 import { useApp } from "@mobile/state/AppProvider";
-import { useHostWords } from "@mobile/state/host-words";
+import { agentsLine, type FleetMachine } from "@mobile/state/fleet";
+import { hostWords } from "@mobile/state/host-words";
+import { useSessionPlace } from "@mobile/state/session-place";
 import { AccountChoices } from "@mobile/ui/AccountChoices";
 import { clipboardImage } from "@mobile/ui/clipboard-image";
 import { resolveImageAttachmentMeta } from "@mobile/ui/image-mime";
 import { BranchPrPickerSheet, type StartTargetTab } from "@mobile/ui/lifecycle/BranchPrPickerSheet";
 import { paletteTint } from "@mobile/ui/lifecycle/tint";
+import { MachineGlyph } from "@mobile/ui/DeviceMenu";
 import { ProjectGlyph } from "@mobile/ui/ProjectGlyph";
 import { AgentMark } from "@mobile/ui/AgentMark";
 import { MenuSheet, type MenuItem } from "@mobile/ui/page";
@@ -57,7 +61,7 @@ const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
 export interface StartedSession { sessionId: string; tabId: string; hostId: string; title: string }
 
 /** The rows of the form that open a sheet of choices. */
-type NewSessionPick = "project" | "workspace" | "start" | "agent" | "model" | "effort" | "permissions";
+type NewSessionPick = "machine" | "project" | "workspace" | "start" | "agent" | "model" | "effort" | "permissions";
 
 interface InitialAttachmentItem extends AttachmentInput {
   id: string;
@@ -98,6 +102,18 @@ function projectHasGitTargets(project: NewSessionProject | null): boolean {
 /** A mode by the name every screen gives it; an older computer sends its own words for one. */
 const modeWords = (mode: { id: string; label: string } | undefined) => PERMISSION_MODES.find((known) => known.id === mode?.id)?.label ?? mode?.label ?? "";
 
+/** What a machine says of itself where one is chosen: how busy it is, or why it cannot be. */
+function machineDetail(entry: FleetMachine, suggested: boolean): string {
+  const { machine, connected, vitals } = entry;
+  if (!connected) return machine.connectBlocked || machine.tone === "offline" ? machine.state : "Not connected";
+  return [
+    suggested ? "Suggested" : null,
+    agentsLine(entry),
+    vitals?.cpu != null ? `CPU ${Math.round(vitals.cpu)}%` : null,
+    vitals?.memory != null ? `memory ${Math.round(vitals.memory)}%` : null,
+  ].filter(Boolean).join(" · ");
+}
+
 /**
  * Start a session on the Mac, opened over the page that asked for it. What it should do comes first; where it runs
  * and with what are rows under it, already set to what was used last, each opening its choices.
@@ -113,10 +129,18 @@ export default function NewSessionScreen() {
  */
 export function NewSessionForm({ title, onStarted }: { title?: string; onStarted(session: StartedSession): void }) {
   const app = useApp();
-  const words = useHostWords();
+  const place = useSessionPlace();
+  const { api, choose, connected, hostId, settle } = place;
+  const several = place.machines.length > 0;
+  const machineOf = place.machines.find(({ machine }) => machine.id === hostId);
+  const name = machineOf?.machine.name;
+  const words = hostWords(place.host?.platform);
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
   const [options, setOptions] = useState<NewSessionOptions | null | undefined>(undefined);
+  // The machine the options are of. While another's are read, the form stays as it is: the person may be writing in it.
+  const [optionsOf, setOptionsOf] = useState<string | null>(null);
+  const last = useRef<{ hostId: string | null; options: NewSessionOptions } | null>(null);
   const [choices, setChoices] = useState<NewSessionChoices | null>(null);
   const [lifecycleSupported, setLifecycleSupported] = useState(false);
   const [loadingProjectTargets, setLoadingProjectTargets] = useState(false);
@@ -125,6 +149,7 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
   const [attachedItems, setAttachedItems] = useState<InitialAttachmentItem[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [moveError, setMoveError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
   // The id this draft is started under (#675): a retry after a lost reply finds the first session.
@@ -144,18 +169,19 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
 
   useEffect(() => {
     let current = true;
-    if (app.connectionStage !== "connected") return;
+    if (!connected) return;
     loadedProjectTargets.current.clear();
-    setOptions(undefined);
+    // With other machines to go to, what is on the form stays while this one is read, or read again.
+    if (!last.current || !several) setOptions(undefined);
     setError(null);
 
     const checkLifecycle = async (): Promise<boolean> => {
       try {
-        if (typeof app.api.hasSessionLifecycle === "function") {
-          return await app.api.hasSessionLifecycle();
+        if (typeof api.hasSessionLifecycle === "function") {
+          return await api.hasSessionLifecycle();
         }
-        if (typeof app.api.features === "function") {
-          return (await app.api.features()).sessionLifecycle === 1;
+        if (typeof api.features === "function") {
+          return (await api.features()).sessionLifecycle === 1;
         }
       } catch {
         // Older host or partial test mock
@@ -163,22 +189,36 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
       return false;
     };
 
-    void Promise.all([app.api.newSessionOptions(), checkLifecycle()])
+    // A machine that cannot take the session does not take the form: it goes back to the one it was on.
+    const goBack = (why: string): boolean => {
+      const before = last.current;
+      if (!before?.hostId || before.hostId === hostId) return false;
+      setMoveError(`${name ?? "That machine"} ${why}`);
+      choose(before.hostId);
+      return true;
+    };
+
+    void Promise.all([api.newSessionOptions(), checkLifecycle()])
       .then(([value, hasLifecycle]) => {
         if (!current) return;
+        if (!value && goBack("does not start sessions for this phone yet. Update TerminalX there.")) return;
         setLifecycleSupported(hasLifecycle);
         setOptions(value);
-        if (value) setChoices((previous) => previous ?? initialChoices(value));
+        setOptionsOf(hostId);
+        if (!value) return;
+        const before = last.current;
+        last.current = { hostId, options: value };
+        setChoices((previous) => !previous ? initialChoices(value) : before && before.hostId !== hostId ? moveChoices(previous, before.options, value) : previous);
       })
       .catch((cause: unknown) => {
-        if (current) {
+        if (current && !goBack("did not say what it has. Try again.")) {
           setOptions(null);
           setError(cause instanceof Error ? cause.message : String(cause));
         }
       });
 
     return () => { current = false; };
-  }, [app.api, app.connectionStage, loadAttempt]);
+  }, [api, choose, connected, hostId, loadAttempt, name, several]);
 
   const selectedProjectId = choices?.where && "projectId" in choices.where ? choices.where.projectId : null;
   // Auto PR for the session about to start: how its project has it, with what was switched here on top.
@@ -186,14 +226,14 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
   const [autoPrChoice, setAutoPrChoice] = useState<AutoPrChoice>({});
   const [autoPrOpen, setAutoPrOpen] = useState(false);
   const inWorktree = !!choices?.where && "projectId" in choices.where && choices.where.useWorktree;
-  const autoPrOf = `${selectedProjectId}:${inWorktree}`;
+  const autoPrOf = `${hostId}:${selectedProjectId}:${inWorktree}`;
   useEffect(() => {
     let current = true;
-    if (selectedProjectId && app.connectionStage === "connected" && typeof app.api?.autoPrForNew === "function") {
-      void app.api.autoPrForNew(selectedProjectId, inWorktree).then((view) => { if (current) setAutoPrRead({ of: autoPrOf, view }); }, () => undefined);
+    if (selectedProjectId && connected && optionsOf === hostId && typeof api?.autoPrForNew === "function") {
+      void api.autoPrForNew(selectedProjectId, inWorktree).then((view) => { if (current) setAutoPrRead({ of: autoPrOf, view }); }, () => undefined);
     }
     return () => { current = false; };
-  }, [app.api, app.connectionStage, autoPrOf, inWorktree, selectedProjectId]);
+  }, [api, autoPrOf, connected, hostId, inWorktree, optionsOf, selectedProjectId]);
   // What was read for another place says nothing of this one.
   const autoPrStands = autoPrRead?.of === autoPrOf ? autoPrRead.view : null;
   const autoPrView = autoPrStands && { ...autoPrStands, ...autoPrChoice, ...(autoPrStands.mergeLocked ? { autoMerge: autoPrStands.autoMerge } : {}) };
@@ -204,7 +244,7 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
 
   // Fetch project-scoped branches & open PRs when a git project is selected on a `sessionLifecycle` host.
   useEffect(() => {
-    if (!lifecycleSupported || !selectedProject?.git || !selectedProjectId || app.connectionStage !== "connected") return;
+    if (!lifecycleSupported || !selectedProject?.git || !selectedProjectId || !connected || optionsOf !== hostId) return;
     if (loadedProjectTargets.current.has(selectedProjectId)) return;
     if (selectedProject.branches !== undefined || selectedProject.openPrs !== undefined) {
       loadedProjectTargets.current.add(selectedProjectId);
@@ -213,7 +253,7 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
     let current = true;
     loadedProjectTargets.current.add(selectedProjectId);
     setLoadingProjectTargets(true);
-    void app.api
+    void api
       .newSessionOptions(selectedProjectId)
       .then((detailed) => {
         if (!current || !detailed) return;
@@ -244,7 +284,7 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
         if (current) setLoadingProjectTargets(false);
       });
     return () => { current = false; };
-  }, [app.api, app.connectionStage, lifecycleSupported, selectedProject?.branches, selectedProject?.git, selectedProject?.openPrs, selectedProjectId]);
+  }, [api, connected, hostId, lifecycleSupported, optionsOf, selectedProject?.branches, selectedProject?.git, selectedProject?.openPrs, selectedProjectId]);
 
   const applyAttachments = (nextItems: InitialAttachmentItem[], preserveError: string | null = null): boolean => {
     const { images, attachments } = splitAttachments(nextItems);
@@ -327,7 +367,7 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
     return addPasteImageListener(onPasted);
   }, []);
 
-  if (app.connectionStage !== "connected") return <Screen title={title}><EmptyState title={`Connect to ${words.your}`} detail={`New sessions start on ${words.the}, over the encrypted connection.`} /></Screen>;
+  if (!connected && !(several && options && choices)) return <Screen title={title}><EmptyState title={`Connect to ${words.your}`} detail={`New sessions start on ${words.the}, over the encrypted connection.`} /></Screen>;
   if (options === undefined) return <Screen title={title}><EmptyState title="Loading" detail={`Reading projects and agents from ${words.your}.`} busy /></Screen>;
   if (options === null || !choices) {
     return (
@@ -353,10 +393,12 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
       where.useWorktree &&
       (lifecycleSupported || projectHasGitTargets(project)),
   );
+  const moving = optionsOf !== hostId;
   const reason = blocked(choices, options);
   const change = (patch: Partial<NewSessionChoices>) => setChoices((prev) => (prev ? { ...prev, ...patch } : prev));
 
   const selectWhere = (nextWhere: NewSessionChoices["where"]) => {
+    settle();
     setChoices((prev) => {
       if (!prev) return prev;
       return chooseStartTarget({ ...prev, where: nextWhere }, { kind: "default" });
@@ -364,6 +406,7 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
   };
 
   const selectStartTarget = (target: StartTarget) => {
+    settle();
     setChoices((prev) => (prev ? chooseStartTarget(prev, target) : prev));
   };
 
@@ -491,13 +534,15 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
   };
 
   const start = async () => {
-    if (reason || busy) return;
+    if (reason || busy || moving || !connected) return;
+    settle();
     if (dictation.listening) dictation.stop();
     setBusy(true);
     setError(null);
     const content = draftContent(
       "agent",
       JSON.stringify([
+        hostId,
         choices.where,
         choices.agent,
         choices.model,
@@ -515,12 +560,20 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
     );
     draftId.current = draftIdFor(draftId.current, content);
     try {
-      const result = await app.api.createSession({ ...request(choices, options), ...(autoPrView && !autoPrView.unavailable ? { autoPr: autoPrChoice } : {}) }, draftId.current.id);
+      const result = await api.createSession({ ...request(choices, options), ...(autoPrView && !autoPrView.unavailable ? { autoPr: autoPrChoice } : {}) }, draftId.current.id);
       if (!result.created) { setError(result.message); return; }
       draftId.current = null;
+      // A session's page talks to the machine in use: the phone goes to this one before it opens it.
+      if (place.host && hostId !== app.activeHost?.id && !(await app.connectHost(place.host))) {
+        // It has what was written: left on the form, a second press would start it again.
+        applyAttachments([]);
+        setChoices((previous) => previous && { ...previous, title: "", text: "" });
+        setError(`The session started on ${name}, but the phone could not switch to it. Open it from Sessions.`);
+        return;
+      }
       void app.refreshSessions();
       if (result.sendError) Alert.alert("First message not sent", result.sendError);
-      onStarted({ sessionId: result.sessionId, tabId: result.tabId, hostId: app.activeHost?.id ?? "", title: result.title });
+      onStarted({ sessionId: result.sessionId, tabId: result.tabId, hostId: hostId ?? "", title: result.title });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -552,6 +605,18 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
   const modeName = modeWords(options.modes.find((mode) => mode.id === choices.mode));
   // One sheet at a time, each the choices of the row that opened it.
   const sheets: Record<NewSessionPick, { title: string; items: MenuItem[] }> = {
+    machine: {
+      title: "Machine",
+      items: place.machines.map((entry): MenuItem => ({
+        id: entry.machine.id,
+        label: entry.machine.name,
+        detail: machineDetail(entry, entry.machine.id === place.suggestedId),
+        disabled: !entry.connected,
+        selected: entry.machine.id === hostId,
+        icon: (color) => <MachineGlyph icon={entry.machine.icon} color={color} size={18} />,
+        onPress: () => { setMoveError(null); choose(entry.machine.id); },
+      })),
+    },
     project: {
       title: "Project",
       items: [
@@ -591,20 +656,20 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
         disabled: !candidate.available,
         selected: candidate.id === choices.agent,
         icon: (color) => <AgentMark id={candidate.id} size={18} color={color} />,
-        onPress: () => change(agentDefaults(candidate)),
+        onPress: () => { settle(); change(agentDefaults(candidate)); },
       })),
     },
     model: {
       title: "Model",
-      items: (agent?.models ?? []).map((candidate) => ({ id: candidate.id, label: candidate.label, selected: candidate.id === choices.model, onPress: () => { if (agent) setChoices(chooseModel(choices, agent, candidate.id)); } })),
+      items: (agent?.models ?? []).map((candidate) => ({ id: candidate.id, label: candidate.label, selected: candidate.id === choices.model, onPress: () => { settle(); if (agent) setChoices(chooseModel(choices, agent, candidate.id)); } })),
     },
     effort: {
       title: "Effort",
-      items: (model?.efforts ?? []).map((effort) => ({ id: effort, label: EFFORT_LABEL[effort] ?? effort, selected: effort === choices.effort, onPress: () => change({ effort }) })),
+      items: (model?.efforts ?? []).map((effort) => ({ id: effort, label: EFFORT_LABEL[effort] ?? effort, selected: effort === choices.effort, onPress: () => { settle(); change({ effort }); } })),
     },
     permissions: {
       title: "Permissions",
-      items: options.modes.map((mode) => ({ id: mode.id, label: modeWords(mode), detail: PERMISSION_MODES.find((known) => known.id === mode.id)?.hint, selected: mode.id === choices.mode, onPress: () => change({ mode: mode.id }) })),
+      items: options.modes.map((mode) => ({ id: mode.id, label: modeWords(mode), detail: PERMISSION_MODES.find((known) => known.id === mode.id)?.hint, selected: mode.id === choices.mode, onPress: () => { settle(); change({ mode: mode.id }); } })),
     },
   };
 
@@ -803,12 +868,14 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
         </Card>
 
         <Card>
-          <PickRow first testID="new-session-project" label="Project" value={project?.name ?? "Quick chat"} onPress={() => setPick("project")} />
+          {machineOf ? <PickRow first testID="new-session-machine" label="Machine" value={!connected ? `${name} · not connected` : hostId === place.suggestedId ? `${name} · suggested` : name ?? ""} bad={!connected} onPress={() => setPick("machine")} /> : null}
+          <PickRow first={!machineOf} testID="new-session-project" label="Project" value={project?.name ?? "Quick chat"} onPress={() => setPick("project")} />
           {project?.git && where1 ? <PickRow testID="new-session-workspace" label="Works in" value={where1.useWorktree ? "New worktree" : "On the checkout"} onPress={() => setPick("workspace")} /> : null}
           {showStartTarget && project && starting ? <PickRow testID="start-target-toggle" label="Starts from" value={startTargetLabel} onPress={() => setPick("start")} /> : null}
           {autoPrView && project?.git ? <PickRow testID="new-session-auto-pr" label="Auto PR" value={autoPrActive(autoPrView) ? "On" : "Off"} onPress={() => setAutoPrOpen(true)} /> : null}
         </Card>
-        <AutoPrSheet visible={autoPrOpen} view={autoPrView} canChange from="firstCommit" onChange={(set) => setAutoPrChoice((was) => ({ ...was, ...set }))} onClose={() => setAutoPrOpen(false)} />
+        {moveError ? <Text accessibilityRole="alert" style={[styles.detail, styles.note, { color: palette.danger }]}>{moveError}</Text> : null}
+        <AutoPrSheet visible={autoPrOpen} view={autoPrView} canChange from="firstCommit" onChange={(set) => { settle(); setAutoPrChoice((was) => ({ ...was, ...set })); }} onClose={() => setAutoPrOpen(false)} />
 
         <Card>
           <PickRow first testID="new-session-agent" label="Agent" value={agent?.name ?? "Choose"} onPress={() => setPick("agent")} />
@@ -816,7 +883,7 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
           {agent?.effort && model?.efforts.length ? <PickRow testID="new-session-effort" label="Effort" value={choices.effort ? EFFORT_LABEL[choices.effort] ?? choices.effort : "Default"} onPress={() => setPick("effort")} /> : null}
           {agent?.permissionModes !== false ? <PickRow testID="new-session-permissions" label="Permission mode" value={modeName} onPress={() => setPick("permissions")} /> : null}
         </Card>
-        <AccountChoices agent={agent} choices={choices} onChange={change} />
+        <AccountChoices agent={agent} choices={choices} onChange={(patch) => { settle(); change(patch); }} />
         {agent?.id === "codex" && options.nativeCodex ? (
           <Text style={[styles.detail, styles.note, { color: palette.muted }]}>
             Native Codex is on for {words.this}: unless you choose Ask every time, the session connects to Codex directly.
@@ -825,7 +892,7 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
         <MenuSheet testID="new-session-pick" visible={pick !== null} title={pick ? sheets[pick].title : ""} groups={pick ? [{ id: pick, items: sheets[pick].items }] : []} onClose={() => setPick(null)} />
 
         {error ? <Text accessibilityRole="alert" style={[styles.detail, styles.note, { color: palette.danger }]}>{error}</Text> : null}
-        <Button label={startButtonLabel} busy={busy} disabled={!!reason} onPress={() => void start()} />
+        <Button label={startButtonLabel} busy={busy} disabled={!!reason || moving || !connected} onPress={() => void start()} />
         {reason && choices.text.trim() ? <Text style={[styles.detail, styles.note, { color: palette.muted }]}>{reason}</Text> : null}
       </Screen>
 

@@ -73,6 +73,10 @@ vi.mock("../transport/connection", () => ({
     note() {}
     reportError = fake.reportError;
     retryNow = fake.retryNow;
+    transport() { return null; }
+    subscribe() { return () => undefined; }
+    foreground() { return false; }
+    background() {}
   },
 }));
 vi.mock("../data/host-api", () => ({
@@ -140,7 +144,83 @@ it("restores the most recently connected Mac when more than one is paired", asyn
   await act(async () => root.render(<AppProvider><Probe /></AppProvider>));
   await settle();
   expect(app.activeHost?.id).toBe(recent.id);
-  expect(fake.start).toHaveBeenCalledExactlyOnceWith(recent, { v: 1, deviceToken: "other-token" });
+  // It is the one in use; the other is connected to after it, because with several machines all of them are shown.
+  expect(fake.start.mock.calls[0]).toEqual([recent, { v: 1, deviceToken: "other-token" }]);
+});
+
+describe("which machines the phone is connected to", () => {
+  const OTHER = { ...HOST, id: "host-bbbb2222", publicKeyB64: "key-b", lastConnectedAt: 20 };
+  const launch = async () => {
+    await act(async () => root.unmount());
+    fake.start.mockClear();
+    root = createRoot(document.createElement("div"));
+    await act(async () => root.render(<AppProvider><Probe /></AppProvider>));
+    await settle();
+  };
+  const reached = () => [...new Set(fake.start.mock.calls.map(([host]) => host.id))].sort();
+  const pooled = () => Object.keys(app.hostPool.getSnapshot().hosts).sort();
+
+  it("shows one machine where there is one, and all of them where there are several", async () => {
+    expect(app.dashboardMode).toBe("host");
+    await savePairedHost(OTHER, { v: 1, deviceToken: "other-token" });
+    await launch();
+    expect(app.dashboardMode).toBe("all");
+    expect(reached()).toEqual([HOST.id, OTHER.id]);
+  });
+
+  it("still shows all machines after a second one is paired, whatever was pressed while there was one", async () => {
+    await act(async () => app.setDashboardMode("host"));
+    await savePairedHost(OTHER, { v: 1, deviceToken: "other-token" });
+    await launch();
+    expect(app.dashboardMode).toBe("all");
+  });
+
+  it("keeps what the person chose to look at after a restart", async () => {
+    await savePairedHost(OTHER, { v: 1, deviceToken: "other-token" });
+    await launch();
+    await act(async () => app.setDashboardMode("host"));
+    await launch();
+    expect(app.dashboardMode).toBe("host");
+    expect(reached()).toEqual([OTHER.id]);
+  });
+
+  it("connects to the others while a screen about every machine is open, and lets them go after the last one closes", async () => {
+    await savePairedHost(OTHER, { v: 1, deviceToken: "other-token" });
+    await launch();
+    await act(async () => app.setDashboardMode("host"));
+    expect(pooled()).toEqual([OTHER.id]);
+    let first!: () => void; let second!: () => void;
+    await act(async () => { first = app.watchMachines(); second = app.watchMachines(); });
+    expect(pooled()).toEqual([HOST.id, OTHER.id]);
+    await act(async () => { first(); first(); });
+    expect(pooled()).toEqual([HOST.id, OTHER.id]);
+    await act(async () => second());
+    expect(pooled()).toEqual([OTHER.id]);
+    expect(app.dashboardMode).toBe("host");
+  });
+
+  it("connects to a machine that was forgotten and paired again", async () => {
+    await savePairedHost(OTHER, { v: 1, deviceToken: "other-token" });
+    await launch();
+    await act(async () => app.forgetHost(OTHER.id));
+    expect(app.hosts.map(({ id }) => id)).toEqual([HOST.id]);
+    fake.paired = OTHER;
+    await act(async () => app.pairCode("code"));
+    await settle();
+    expect(pooled()).toEqual([HOST.id, OTHER.id]);
+  });
+
+  it("does not bring back machines the person disconnected until each is chosen again", async () => {
+    await savePairedHost(OTHER, { v: 1, deviceToken: "other-token" });
+    await launch();
+    await act(async () => app.disconnectHost());
+    expect(pooled()).toEqual([HOST.id]);
+    await act(async () => { await app.connectHost(HOST); });
+    await act(async () => app.disconnectHost());
+    expect(pooled()).toEqual([]);
+    await act(async () => { await app.connectHost(OTHER); });
+    expect(pooled()).toEqual([OTHER.id]);
+  });
 });
 
 // PRO-314: Disconnect on the Mac keeps the pairing; the phone connects again only when the person asks.

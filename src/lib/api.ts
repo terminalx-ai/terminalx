@@ -244,6 +244,8 @@ export interface UsageDay {
   totalTokens: number;
   claudeTokens: number;
   codexTokens: number;
+  /** What the day cost at list prices; absent from an older runtime. */
+  estimatedCostUsd?: number | null;
 }
 
 export interface ProviderUsage {

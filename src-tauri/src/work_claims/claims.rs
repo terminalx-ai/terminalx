@@ -6,6 +6,7 @@
 //! contract (terminalx-saas `apps/api/docs/work-claims.md`), and the server
 //! refuses any other. No prompt, transcript, path, diff or code is in it.
 
+pub use crate::git::normalize_remote;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -128,42 +129,6 @@ impl CloudSession {
     pub fn claim_id(&self) -> String {
         format!("cloud:{}:{}", self.workspace_id, self.session_id)
     }
-}
-
-/// The repository a remote URL names, as every machine spells it:
-/// `github.com/acme/widgets` for `git@github.com:Acme/Widgets.git` and
-/// `https://user@github.com/acme/widgets` alike. `None` for a local path or
-/// anything that is not a hosted repository.
-pub fn normalize_remote(url: &str) -> Option<String> {
-    let url = url.trim();
-    let (host, path) = if let Some((scheme, rest)) = url.split_once("://") {
-        if !matches!(scheme.to_ascii_lowercase().as_str(), "https" | "http" | "ssh" | "git" | "git+ssh" | "ssh+git") {
-            return None;
-        }
-        let (authority, path) = rest.split_once('/')?;
-        (authority.rsplit('@').next()?.split(':').next()?, path)
-    } else {
-        // `[user@]host:path`, as scp writes it. A local path has no colon
-        // before its first slash.
-        let (left, path) = url.split_once(':')?;
-        if left.contains('/') || left.contains('\\') {
-            return None;
-        }
-        (left.rsplit('@').next()?, path)
-    };
-    let host = host.to_ascii_lowercase();
-    if host.is_empty() || host.len() > 253 || !host.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '-') || !host.contains('.') {
-        return None;
-    }
-    let path = path.trim_matches('/');
-    let path = path.strip_suffix(".git").unwrap_or(path);
-    let segments: Vec<String> = path.split('/').filter(|part| !part.is_empty()).map(str::to_ascii_lowercase).collect();
-    let valid = |part: &String| part.len() <= 100 && part != "." && part != ".." && part.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '~' | '-'));
-    if segments.is_empty() || segments.len() > 8 || !segments.iter().all(valid) {
-        return None;
-    }
-    let normalized = format!("{host}/{}", segments.join("/"));
-    (normalized.len() <= 300).then_some(normalized)
 }
 
 fn name_part(part: &str, max: usize, extra: &[char]) -> bool {

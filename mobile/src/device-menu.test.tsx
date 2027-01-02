@@ -257,7 +257,7 @@ describe("one list of machines (#987)", () => {
     ], [online, offline, unpaired]);
     await show(<MachinesScreen />);
     const text = container.textContent!;
-    expect(text).toContain("Studio MacBookConnected");
+    expect(text).toContain("Studio MacBookIdleIn use");
     expect(text).toContain("Mac miniOnline · tap to switch");
     expect(text).toContain("Office iMacOffline · last seen 2 days ago");
     expect(text).toContain("Available to pairBuild serverSigned in to your account");
@@ -265,7 +265,7 @@ describe("one list of machines (#987)", () => {
     expect(text.match(/Mac mini/g)).toHaveLength(1);
     expect(text.indexOf("Studio MacBook")).toBeLessThan(text.indexOf("Mac mini"));
     expect(text.indexOf("Mac mini")).toBeLessThan(text.indexOf("Office iMac"));
-    expect(text).toContain("The phone talks to one machine at a time. Tap another one to switch.");
+    expect(text).toContain("Tap a machine to see only its sessions.");
     expect(text).not.toContain("Paired machines");
     expect(text).not.toContain("Your machines");
     // Every row has a menu; none is greyed out without one.

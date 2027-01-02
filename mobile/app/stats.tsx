@@ -1,11 +1,10 @@
 import { typography } from "@mobile/ui/typography";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { Stack } from "expo-router";
 import {
   Activity,
   BarChart3,
-  Clock,
   Cpu,
   DollarSign,
   Flame,
@@ -13,11 +12,10 @@ import {
   Layers,
   RefreshCw,
 } from "lucide-react-native";
-import type {
-  AccountQuotaSummary,
-  QuotaWindowInfo,
-  StatsProviderBreakdown,
-} from "@mobile/data/host-api";
+import { AgentLimitTile, LimitHeadline, WeekChart } from "@mobile/components/usage/AgentLimits";
+import type { StatsProviderBreakdown } from "@mobile/data/host-api";
+import { agentLimits, lastSevenDays, tightestLimit } from "@mobile/data/usage-limits";
+import { formatTokenCount, formatUsd } from "@mobile/data/usage-words";
 import {
   useStatsResources,
   type HeatmapIntensity,
@@ -37,43 +35,8 @@ import { Spinner } from "@mobile/ui/Spinner";
 import { paletteTint } from "@mobile/ui/lifecycle/tint";
 import { useTheme, type Palette } from "@mobile/ui/theme";
 
-type TimeframeKey = "7d" | "30d" | "all";
-
-const TIMEFRAME_DAYS: Record<TimeframeKey, number> = {
-  "7d": 7,
-  "30d": 30,
-  all: 105,
-};
-
+/** What the heatmap spans. The totals are of the last 30 days, whatever number of days is asked for. */
 const HEATMAP_WEEKS = 15;
-
-export function formatTokenCount(tokens: number): string {
-  if (!Number.isFinite(tokens) || tokens <= 0) return "0";
-  if (tokens >= 1_000_000_000) return `${(tokens / 1_000_000_000).toFixed(2)}B`;
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
-  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}K`;
-  return String(Math.round(tokens));
-}
-
-export function formatUsd(amount: number | null | undefined): string {
-  if (typeof amount !== "number" || !Number.isFinite(amount)) return "—";
-  if (amount === 0) return "$0.00";
-  if (amount < 0.01) return "<$0.01";
-  return `$${amount.toFixed(2)}`;
-}
-
-export function formatResetCountdown(resetsAtMs: number | null, nowMs = Date.now()): string {
-  if (typeof resetsAtMs !== "number" || !Number.isFinite(resetsAtMs)) return "Reset window unknown";
-  const diffMs = resetsAtMs - nowMs;
-  if (diffMs <= 0) return "Resets soon";
-  const totalMinutes = Math.ceil(diffMs / 60_000);
-  const days = Math.floor(totalMinutes / (60 * 24));
-  const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
-  const minutes = totalMinutes % 60;
-  if (days > 0) return `Resets in ${days}d ${hours}h`;
-  if (hours > 0) return `Resets in ${hours}h ${minutes}m`;
-  return `Resets in ${minutes}m`;
-}
 
 function heatmapCellColor(intensity: HeatmapIntensity, palette: Palette): string {
   switch (intensity) {
@@ -90,36 +53,36 @@ function heatmapCellColor(intensity: HeatmapIntensity, palette: Palette): string
   }
 }
 
-function quotaColor(usedPercent: number, palette: Palette): string {
-  if (usedPercent >= 98) return palette.danger;
-  if (usedPercent >= 80) return palette.warning;
-  return palette.success;
-}
-
 /**
  * PRO-643 Stats, Usage & Quota Windows screen (Superdesign 43.01).
  *
- * Displays activity totals, a 15-week contribution heatmap, provider/model
- * token & dollar cost breakdown, per-account Claude/Codex rate-limit quota
- * reset windows, and a direct trigger for the Host Resources monitor sheet.
+ * It opens with the limit that ends first, then what is left of every agent's limits and what the last seven days
+ * used. The activity totals, the 15-week heatmap, the cost by provider and the machine's processes are one press away.
  */
+/** One machine's usage: on a tablet the page stays open while another machine is chosen, and then starts over with that one's. */
 export default function StatsScreen() {
+  const app = useApp();
+  return <MachineUsage key={app.activeHost?.id ?? ""} />;
+}
+
+function MachineUsage() {
   const app = useApp();
   const { palette } = useTheme();
   const split = useSplitPane();
-  const [timeframe, setTimeframe] = useState<TimeframeKey>("30d");
+  const [showsAll, setShowsAll] = useState(false);
   const [selectedCell, setSelectedCell] = useState<UsageHeatmapCell | null>(null);
   const [resourcesOpen, setResourcesOpen] = useState(false);
 
   const hostName = app.activeHost ? hostDisplayName(app.activeHost) : "This computer";
+  const connected = (app.connectionStage ?? "connected") === "connected";
   const statsApi =
-    app.activeHost && app.api && typeof app.api.hasStatsResources === "function"
+    connected && app.activeHost && app.api && typeof app.api.hasStatsResources === "function"
       ? app.api
       : null;
 
   const stats = useStatsResources({
     api: statsApi,
-    days: TIMEFRAME_DAYS[timeframe],
+    days: HEATMAP_WEEKS * 7,
     heatmapWeeks: HEATMAP_WEEKS,
     autoLoad: Boolean(statsApi),
   });
@@ -138,25 +101,14 @@ export default function StatsScreen() {
     return Math.min(100, Math.round((used / host.totalMemoryMb) * 100));
   }, [stats.resources]);
 
-  const accountGroups = useMemo<AccountQuotaSummary[]>(() => {
-    if (!stats.quotas) return [];
-    if (stats.quotas.accounts.length > 0) return stats.quotas.accounts;
-    if (stats.quotas.windows.length === 0) return [];
-    const byAgent = new Map<string, QuotaWindowInfo[]>();
-    for (const w of stats.quotas.windows) {
-      const list = byAgent.get(w.agent) ?? [];
-      list.push(w);
-      byAgent.set(w.agent, list);
-    }
-    return [...byAgent.entries()].map(([agent, windows]) => ({
-      agent,
-      accountId: agent,
-      label: agent === "claude" ? "Claude" : agent === "codex" ? "Codex" : agent,
-      windows,
-      error: null,
-      unavailable: false,
-    }));
-  }, [stats.quotas]);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+  const limits = useMemo(() => agentLimits(stats.quotas, now), [now, stats.quotas]);
+  const headline = tightestLimit(limits);
+  const week = useMemo(() => (stats.usage ? lastSevenDays(stats.usage.daily, stats.usage.rangeEnd) : null), [stats.usage]);
 
   const sortedProviders = useMemo<StatsProviderBreakdown[]>(() => {
     const list = stats.usage?.providers ?? [];
@@ -171,8 +123,6 @@ export default function StatsScreen() {
   );
 
   const warningSoft = "transparent";
-  const dangerSoft = paletteTint(palette.danger, "24") ?? palette.raised;
-  const successSoft = "transparent";
 
   const resourcePillText = useMemo(() => {
     const parts: string[] = [];
@@ -188,6 +138,7 @@ export default function StatsScreen() {
     return parts.length ? parts.join(" · ") : "Host resources";
   }, [ramPercent, stats.resources, stats.orphanedProcesses.length]);
 
+  const resetCredits = stats.quotas?.codex?.resetCredits?.availableCount ?? 0;
   const activeDaySummary = selectedCell
     ? `${selectedCell.day} · ${formatTokenCount(selectedCell.totalTokens)} tokens`
     : stats.heatmap
@@ -268,85 +219,6 @@ export default function StatsScreen() {
           />
         ) : (
           <>
-            {/* Top controls: Timeframe + Host resources pill */}
-            <View style={styles.controlsRow}>
-              <View style={[styles.timeframeBar, { backgroundColor: palette.raised }]}>
-                {(
-                  [
-                    { id: "7d", label: "7d" },
-                    { id: "30d", label: "30d" },
-                    { id: "all", label: "All" },
-                  ] as const
-                ).map((item) => {
-                  const selected = timeframe === item.id;
-                  return (
-                    <Pressable hitSlop={5}
-                      key={item.id}
-                      testID={`stats-range-${item.id}`}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected }}
-                      onPress={() => {
-                        setSelectedCell(null);
-                        setTimeframe(item.id);
-                      }}
-                      style={[
-                        styles.timeframeItem,
-                        selected && { backgroundColor: palette.thumb },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.timeframeText,
-                          { color: selected ? palette.ink : palette.muted },
-                        ]}
-                      >
-                        {item.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-
-              <Pressable hitSlop={4}
-                testID="stats-open-resources"
-                accessibilityRole="button"
-                accessibilityLabel="Open machine resources"
-                onPress={() => setResourcesOpen(true)}
-                style={({ pressed }) => [
-                  styles.resourcePill,
-                  {
-                    backgroundColor:
-                      stats.orphanedProcesses.length > 0 ? warningSoft : palette.card,
-                    borderColor:
-                      stats.orphanedProcesses.length > 0
-                        ? (paletteTint(palette.warning, "55") ?? palette.border)
-                        : palette.border,
-                    transform: [{ scale: pressed ? 0.97 : 1 }],
-                  },
-                ]}
-              >
-                <Cpu
-                  size={14}
-                  color={
-                    stats.orphanedProcesses.length > 0 ? palette.warning : palette.accent
-                  }
-                />
-                <Text
-                  numberOfLines={1}
-                  style={[
-                    styles.resourcePillText,
-                    styles.tabular,
-                    {
-                      color:
-                        stats.orphanedProcesses.length > 0 ? palette.warning : palette.ink,
-                    },
-                  ]}
-                >
-                  {resourcePillText}
-                </Text>
-              </Pressable>
-            </View>
-
             {/* Error Banner */}
             {stats.error ? (
               <Card
@@ -372,25 +244,42 @@ export default function StatsScreen() {
             ) : null}
 
             {/* Loading skeleton */}
-            {stats.loading && !stats.usage ? (
+            {(stats.loading || !connected) && !stats.usage ? (
               <Card style={styles.loadingCard}>
                 <Spinner size={18} color={palette.accent} />
                 <Text style={[styles.subcopy, { color: palette.muted }]}>
-                  {`Reading usage and quotas from ${hostName}…`}
+                  {connected ? `Reading usage and limits from ${hostName}…` : `Waiting for ${hostName}…`}
                 </Text>
               </Card>
             ) : null}
 
+            {headline ? <LimitHeadline limit={headline} now={now} /> : null}
+            {limits.map((entry) => (
+              <AgentLimitTile
+                key={entry.id}
+                limits={entry}
+                now={now}
+                note={entry.agent === "codex" && resetCredits ? `${resetCredits} ${resetCredits === 1 ? "reset credit" : "reset credits"} left` : null}
+              />
+            ))}
+            {stats.quotas && !limits.length ? <Text style={[styles.subcopy, styles.note, { color: palette.muted }]}>No agent on this machine has told its limits yet.</Text> : null}
+            {week && week.tokens > 0 ? <WeekChart week={week} on={(app.hosts?.length ?? 0) > 1 ? hostName : undefined} /> : null}
+
+            {stats.usage ? (
+              <Button
+                testID="stats-more"
+                label={showsAll ? "Show less" : "Show all activity"}
+                kind="plain"
+                accessibilityState={{ expanded: showsAll }}
+                onPress={() => setShowsAll((shown) => !shown)}
+                style={styles.more}
+              />
+            ) : null}
+            {showsAll ? <>
             {/* Activity Totals 2x2 Grid */}
             {stats.usage ? (
               <>
-                <SectionTitle>
-                  {timeframe === "7d"
-                    ? "Activity · Last 7 days"
-                    : timeframe === "30d"
-                      ? "Activity · Last 30 days"
-                      : "Activity · 15 weeks"}
-                </SectionTitle>
+                <SectionTitle>Last 30 days</SectionTitle>
                 <View testID="stats-totals-grid" style={styles.grid}>
                   <Card style={styles.metricCard}>
                     <View style={styles.metricTop}>
@@ -540,119 +429,6 @@ export default function StatsScreen() {
               </Card>
             ) : null}
 
-            {/* Per-Account Rate-Limit Quota Reset Windows */}
-            {accountGroups.length > 0 ? (
-              <>
-                <SectionTitle>Usage limits by account</SectionTitle>
-                <View testID="stats-quotas-section" style={styles.stackGap}>
-                  {accountGroups.map((account) => {
-                    const peak = account.windows.reduce(
-                      (max, w) => Math.max(max, w.usedPercent),
-                      0,
-                    );
-                    const statusBadge = account.unavailable
-                      ? { label: "Unavailable", bg: palette.raised, fg: palette.muted }
-                      : peak >= 98
-                        ? { label: "Limited", bg: dangerSoft, fg: palette.danger }
-                        : peak >= 80
-                          ? { label: "Near limit", bg: warningSoft, fg: palette.warning }
-                          : { label: "Live", bg: successSoft, fg: palette.success };
-
-                    return (
-                      <Card
-                        key={`${account.agent}:${account.accountId}`}
-                        testID={`quota-account-${account.accountId}`}
-                        style={styles.quotaCard}
-                      >
-                        <View style={styles.quotaHeader}>
-                          <View style={styles.flex}>
-                            <Text style={[styles.cardTitle, { color: palette.ink }]}>
-                              {account.label}
-                            </Text>
-                            <Text style={[styles.subcopy, { color: palette.muted }]}>
-                              {account.agent === "claude"
-                                ? "Claude"
-                                : account.agent === "codex"
-                                  ? "Codex"
-                                  : account.agent}
-                            </Text>
-                          </View>
-                          <View style={[styles.pill]}>
-                            <Text style={[styles.pillText, { color: statusBadge.fg }]}>
-                              {statusBadge.label}
-                            </Text>
-                          </View>
-                        </View>
-
-                        {account.error ? (
-                          <Text style={[styles.subcopy, { color: palette.danger }]}>
-                            {account.error}
-                          </Text>
-                        ) : null}
-
-                        {account.windows.map((win) => {
-                          const clamped = Math.max(0, Math.min(100, Math.round(win.usedPercent)));
-                          const barColor = quotaColor(clamped, palette);
-                          return (
-                            <View
-                              key={`${account.accountId}:${win.key}`}
-                              testID={`quota-window-${win.key}`}
-                              style={styles.quotaWindow}
-                            >
-                              <View style={styles.quotaWindowTop}>
-                                <Text style={[styles.windowLabel, { color: palette.ink }]}>
-                                  {win.label}
-                                </Text>
-                                <Text
-                                  style={[
-                                    styles.windowPct,
-                                    styles.tabular,
-                                    { color: barColor },
-                                  ]}
-                                >
-                                  {`${clamped}%`}
-                                </Text>
-                              </View>
-                              <View
-                                style={[
-                                  styles.progressTrack,
-                                  { backgroundColor: palette.raised },
-                                ]}
-                              >
-                                <View
-                                  style={[
-                                    styles.progressFill,
-                                    { width: `${clamped}%`, backgroundColor: barColor },
-                                  ]}
-                                />
-                              </View>
-                              <View style={styles.quotaWindowFoot}>
-                                <View style={styles.resetRow}>
-                                  <Clock size={11} color={palette.faint} />
-                                  <Text style={[styles.footText, { color: palette.muted }]}>
-                                    {formatResetCountdown(win.resetsAt)}
-                                  </Text>
-                                </View>
-                                <Text style={[styles.footText, styles.tabular, { color: palette.muted }]}>
-                                  {`${Math.max(0, 100 - clamped)}% remaining`}
-                                </Text>
-                              </View>
-                            </View>
-                          );
-                        })}
-
-                        {account.agent === "codex" && stats.quotas?.codex?.resetCredits ? (
-                          <Text style={[styles.footText, { color: palette.muted }]}>
-                            {`Reset credits: ${stats.quotas.codex.resetCredits.availableCount} left`}
-                          </Text>
-                        ) : null}
-                      </Card>
-                    );
-                  })}
-                </View>
-              </>
-            ) : null}
-
             {/* Provider / Model Token & Dollar Breakdown */}
             {sortedProviders.length > 0 ? (
               <>
@@ -710,6 +486,47 @@ export default function StatsScreen() {
                 </Card>
               </>
             ) : null}
+            <View style={styles.controlsRow}>
+              <Pressable hitSlop={4}
+                testID="stats-open-resources"
+                accessibilityRole="button"
+                accessibilityLabel="Open machine resources"
+                onPress={() => setResourcesOpen(true)}
+                style={({ pressed }) => [
+                  styles.resourcePill,
+                  {
+                    backgroundColor:
+                      stats.orphanedProcesses.length > 0 ? warningSoft : palette.card,
+                    borderColor:
+                      stats.orphanedProcesses.length > 0
+                        ? (paletteTint(palette.warning, "55") ?? palette.border)
+                        : palette.border,
+                    transform: [{ scale: pressed ? 0.97 : 1 }],
+                  },
+                ]}
+              >
+                <Cpu
+                  size={14}
+                  color={
+                    stats.orphanedProcesses.length > 0 ? palette.warning : palette.accent
+                  }
+                />
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    styles.resourcePillText,
+                    styles.tabular,
+                    {
+                      color:
+                        stats.orphanedProcesses.length > 0 ? palette.warning : palette.ink,
+                    },
+                  ]}
+                >
+                  {resourcePillText}
+                </Text>
+              </Pressable>
+            </View>
+            </> : null}
           </>
         )}
       </Screen>
@@ -740,20 +557,6 @@ const styles = StyleSheet.create({
     gap: 10,
     flexWrap: "wrap",
   },
-  timeframeBar: {
-    flexDirection: "row",
-    padding: 3,
-    borderRadius: 10,
-  },
-  timeframeItem: {
-    minWidth: 44,
-    minHeight: 34,
-    paddingHorizontal: 10,
-    borderRadius: 8,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  timeframeText: { ...typography.support, fontWeight: "600" },
   resourcePill: {
     minHeight: 36,
     paddingHorizontal: 11,
@@ -831,35 +634,10 @@ const styles = StyleSheet.create({
   legendScale: { flexDirection: "row", alignItems: "center", gap: 4 },
   legendSwatch: { width: 10, height: 10, borderRadius: 2 },
   legendLabel: { ...typography.support },
-  stackGap: { gap: 10 },
-  quotaCard: { padding: 14, gap: 12 },
-  quotaHeader: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    justifyContent: "space-between",
-    gap: 10,
-  },
-  pill: {  },
-  pillText: { ...typography.support, fontWeight: "600" },
-  quotaWindow: { gap: 5 },
-  quotaWindowTop: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    gap: 8,
-  },
-  windowLabel: { ...typography.body, fontWeight: "600", flex: 1 },
-  windowPct: { ...typography.body, fontWeight: "600" },
   progressTrack: { height: 7, borderRadius: 999, overflow: "hidden" },
   progressFill: { height: "100%", borderRadius: 999 },
-  quotaWindowFoot: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    justifyContent: "space-between",
-    alignItems: "center",
-    gap: 4,
-  },
-  resetRow: { flexDirection: "row", alignItems: "center", gap: 4 },
+  more: { alignSelf: "flex-start", marginTop: 6, paddingHorizontal: 4 },
+  note: { paddingHorizontal: 4 },
   footText: { ...typography.support },
   providerRow: { padding: 14, gap: 8 },
   providerTop: {
