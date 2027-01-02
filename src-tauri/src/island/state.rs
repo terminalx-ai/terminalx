@@ -322,7 +322,9 @@ pub fn decode_key(key_code: u16, chars: Option<&str>, shift: bool, has_command_m
 }
 
 /// What a key press does on the open island panel. Pure so every platform tests it.
-pub fn handle_key(shown: Shown, view: &View, selected: Option<usize>, key: KeyInput) -> KeyOutcome {
+/// `card_ready` reflects `Guard::takes_press`: while false, card actions are ignored so a newly
+/// shown or swapped permission card cannot catch an input meant for what was there moments earlier.
+pub fn handle_key(shown: Shown, view: &View, selected: Option<usize>, key: KeyInput, card_ready: bool) -> KeyOutcome {
     if key == KeyInput::Escape && matches!(shown, Shown::List | Shown::Card) {
         return KeyOutcome::Fold;
     }
@@ -345,6 +347,9 @@ pub fn handle_key(shown: Shown, view: &View, selected: Option<usize>, key: KeyIn
             }
         }
         Shown::Card => {
+            if !card_ready {
+                return KeyOutcome::Ignored;
+            }
             let Some(card) = &view.card else { return KeyOutcome::Ignored };
             if matches!(key, KeyInput::Char('o' | 'O')) {
                 return KeyOutcome::Trigger(Action { card: Some(card.id.clone()), action: "open".into() });
@@ -565,9 +570,9 @@ mod tests {
         };
         assert_eq!(clamp_selected(Some(4), 2), Some(1));
         assert_eq!(clamp_selected(Some(0), 0), None);
-        assert_eq!(handle_key(Shown::List, &shrunk, Some(4), KeyInput::Enter), KeyOutcome::Trigger(Action { card: None, action: "s2".into() }));
-        assert_eq!(handle_key(Shown::List, &shrunk, Some(4), KeyInput::Down), KeyOutcome::SelectRow(0));
-        assert_eq!(handle_key(Shown::List, &shrunk, Some(4), KeyInput::Up), KeyOutcome::SelectRow(0));
+        assert_eq!(handle_key(Shown::List, &shrunk, Some(4), KeyInput::Enter, true), KeyOutcome::Trigger(Action { card: None, action: "s2".into() }));
+        assert_eq!(handle_key(Shown::List, &shrunk, Some(4), KeyInput::Down, true), KeyOutcome::SelectRow(0));
+        assert_eq!(handle_key(Shown::List, &shrunk, Some(4), KeyInput::Up, true), KeyOutcome::SelectRow(0));
 
         // Command, Control, and Option chords are rejected before reaching handle_key.
         assert_eq!(decode_key(0, Some("a"), false, true), None);
@@ -580,6 +585,32 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_card_actions_respect_the_anti_accidental_approval_guard() {
+        use super::super::model::Button;
+        let start = Instant::now();
+        let mut guard = Guard::default();
+        guard.shows(Some("c1"), start);
+
+        let mut approval = card("c1", None);
+        approval.buttons = vec![Button { id: "deny".into(), label: "Deny".into(), solid: false }, Button { id: "allow".into(), label: "Allow".into(), solid: true }];
+        let card_view = View { mark: Some(Tone::Waiting), count: 1, card: Some(approval), list: None };
+
+        // Inside the 400ms guard window: Allow, Deny, and Open are ignored, while Escape still folds.
+        let too_soon = guard.takes_press(start + Duration::from_millis(100));
+        assert!(!too_soon);
+        assert_eq!(handle_key(Shown::Card, &card_view, None, KeyInput::Enter, too_soon), KeyOutcome::Ignored);
+        assert_eq!(handle_key(Shown::Card, &card_view, None, KeyInput::Char('a'), too_soon), KeyOutcome::Ignored);
+        assert_eq!(handle_key(Shown::Card, &card_view, None, KeyInput::Char('d'), too_soon), KeyOutcome::Ignored);
+        assert_eq!(handle_key(Shown::Card, &card_view, None, KeyInput::Char('o'), too_soon), KeyOutcome::Ignored);
+        assert_eq!(handle_key(Shown::Card, &card_view, None, KeyInput::Escape, too_soon), KeyOutcome::Fold);
+
+        // Once the guard window elapses, keyboard card actions proceed normally.
+        let ready = guard.takes_press(start + GUARD);
+        assert!(ready);
+        assert_eq!(handle_key(Shown::Card, &card_view, None, KeyInput::Enter, ready), KeyOutcome::Trigger(Action { card: Some("c1".into()), action: "allow".into() }));
+    }
+
+    #[test]
     fn keyboard_shortcuts_open_rows_navigate_and_answer_cards() {
         use super::super::model::{Button, Row};
         let row = |id: &str| Row { id: id.into(), agent: "codex".into(), title: id.into(), project: "app".into(), state: "Working".into(), tone: Tone::Working, since: None };
@@ -589,27 +620,27 @@ mod tests {
             card: None,
             list: Some(List { word: "2 working".into(), tone: Tone::Working, note: None, rows: vec![row("s1"), row("s2")] }),
         };
-        assert_eq!(handle_key(Shown::List, &list_view, None, KeyInput::Digit(1)), KeyOutcome::Trigger(Action { card: None, action: "s1".into() }));
-        assert_eq!(handle_key(Shown::List, &list_view, None, KeyInput::Digit(2)), KeyOutcome::Trigger(Action { card: None, action: "s2".into() }));
-        assert_eq!(handle_key(Shown::List, &list_view, None, KeyInput::Digit(3)), KeyOutcome::Ignored);
-        assert_eq!(handle_key(Shown::List, &list_view, None, KeyInput::Down), KeyOutcome::SelectRow(0));
-        assert_eq!(handle_key(Shown::List, &list_view, Some(0), KeyInput::Down), KeyOutcome::SelectRow(1));
-        assert_eq!(handle_key(Shown::List, &list_view, Some(1), KeyInput::Enter), KeyOutcome::Trigger(Action { card: None, action: "s2".into() }));
-        assert_eq!(handle_key(Shown::List, &list_view, None, KeyInput::Char('o')), KeyOutcome::Trigger(Action { card: None, action: "overview".into() }));
-        assert_eq!(handle_key(Shown::List, &list_view, None, KeyInput::Char('n')), KeyOutcome::Trigger(Action { card: None, action: "newSession".into() }));
-        assert_eq!(handle_key(Shown::List, &list_view, None, KeyInput::Escape), KeyOutcome::Fold);
+        assert_eq!(handle_key(Shown::List, &list_view, None, KeyInput::Digit(1), true), KeyOutcome::Trigger(Action { card: None, action: "s1".into() }));
+        assert_eq!(handle_key(Shown::List, &list_view, None, KeyInput::Digit(2), true), KeyOutcome::Trigger(Action { card: None, action: "s2".into() }));
+        assert_eq!(handle_key(Shown::List, &list_view, None, KeyInput::Digit(3), true), KeyOutcome::Ignored);
+        assert_eq!(handle_key(Shown::List, &list_view, None, KeyInput::Down, true), KeyOutcome::SelectRow(0));
+        assert_eq!(handle_key(Shown::List, &list_view, Some(0), KeyInput::Down, true), KeyOutcome::SelectRow(1));
+        assert_eq!(handle_key(Shown::List, &list_view, Some(1), KeyInput::Enter, true), KeyOutcome::Trigger(Action { card: None, action: "s2".into() }));
+        assert_eq!(handle_key(Shown::List, &list_view, None, KeyInput::Char('o'), true), KeyOutcome::Trigger(Action { card: None, action: "overview".into() }));
+        assert_eq!(handle_key(Shown::List, &list_view, None, KeyInput::Char('n'), true), KeyOutcome::Trigger(Action { card: None, action: "newSession".into() }));
+        assert_eq!(handle_key(Shown::List, &list_view, None, KeyInput::Escape, true), KeyOutcome::Fold);
 
         let mut approval = card("c1", None);
         approval.buttons = vec![Button { id: "deny".into(), label: "Deny".into(), solid: false }, Button { id: "allow".into(), label: "Allow".into(), solid: true }];
         let card_view = View { mark: Some(Tone::Waiting), count: 1, card: Some(approval), list: None };
-        assert_eq!(handle_key(Shown::Card, &card_view, None, KeyInput::Enter), KeyOutcome::Trigger(Action { card: Some("c1".into()), action: "allow".into() }));
-        assert_eq!(handle_key(Shown::Card, &card_view, None, KeyInput::Char('d')), KeyOutcome::Trigger(Action { card: Some("c1".into()), action: "deny".into() }));
-        assert_eq!(handle_key(Shown::Card, &card_view, None, KeyInput::Char('o')), KeyOutcome::Trigger(Action { card: Some("c1".into()), action: "open".into() }));
+        assert_eq!(handle_key(Shown::Card, &card_view, None, KeyInput::Enter, true), KeyOutcome::Trigger(Action { card: Some("c1".into()), action: "allow".into() }));
+        assert_eq!(handle_key(Shown::Card, &card_view, None, KeyInput::Char('d'), true), KeyOutcome::Trigger(Action { card: Some("c1".into()), action: "deny".into() }));
+        assert_eq!(handle_key(Shown::Card, &card_view, None, KeyInput::Char('o'), true), KeyOutcome::Trigger(Action { card: Some("c1".into()), action: "open".into() }));
 
         let mut stacked = card("c2", None);
         stacked.stacked = true;
         stacked.buttons = vec![Button { id: "0".into(), label: "First".into(), solid: false }, Button { id: "1".into(), label: "Second".into(), solid: false }];
         let stacked_view = View { mark: Some(Tone::Waiting), count: 1, card: Some(stacked), list: None };
-        assert_eq!(handle_key(Shown::Card, &stacked_view, None, KeyInput::Digit(2)), KeyOutcome::Trigger(Action { card: Some("c2".into()), action: "1".into() }));
+        assert_eq!(handle_key(Shown::Card, &stacked_view, None, KeyInput::Digit(2), true), KeyOutcome::Trigger(Action { card: Some("c2".into()), action: "1".into() }));
     }
 }

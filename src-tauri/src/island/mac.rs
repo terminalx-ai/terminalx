@@ -1214,9 +1214,10 @@ impl Surface {
         let Some(key) = decode_key(event.keyCode(), chars.as_deref(), flags.contains(NSEventModifierFlags::Shift), has_command_modifier) else {
             return false;
         };
+        let card_ready = self.ivars().guard.borrow().takes_press(Instant::now());
         let outcome = {
             let machine = self.ivars().machine.borrow();
-            handle_key(machine.shown, &machine.view, self.ivars().selected.get(), key)
+            handle_key(machine.shown, &machine.view, self.ivars().selected.get(), key, card_ready)
         };
         match outcome {
             KeyOutcome::Ignored => false,
@@ -1233,6 +1234,9 @@ impl Surface {
                 true
             }
             KeyOutcome::Trigger(action) => {
+                if self.ivars().machine.borrow().card_shown() != action.card.as_deref() {
+                    return false;
+                }
                 self.ivars().selected.set(None);
                 if action.card.is_none() {
                     self.run(|machine| machine.fold());
