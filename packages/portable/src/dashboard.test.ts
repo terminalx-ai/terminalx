@@ -26,6 +26,56 @@ describe("table sorting", () => {
     expect(sortDashboardRows([row("b"), row("a")], { column: "name", direction: "desc" }).map((r) => r.id)).toEqual(["a", "b"]);
     expect(nextDashboardSort({ column: "updated", direction: "asc" }, "name")).toEqual({ column: "name", direction: "asc" });
   });
+  it("matches comparator semantics identically across all columns, directions, ties, statuses, and missing or invalid dates", () => {
+    const STATUS_ORDER = ["Needs approval", "Needs you", "Working", "Opening pull request", "Addressing findings", "Resolving conflicts", "Checking", "Merging", "Waiting for checks", "Waiting for GitHub", "Checks failing", "Draft PR", "In review", "Ready to merge", "Uncommitted", "Not started", "No changes", "Stopped", "Pull request closed", "Merged"];
+    const NEEDS_YOU_RANK = STATUS_ORDER.indexOf("Needs you");
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+    const referenceSort = (rows: readonly DashboardTableRow[], sort: { column: typeof TABLE_COLUMNS[number]["id"]; direction: "asc" | "desc" }) => {
+      const val = (item: DashboardTableRow): string | number | null => {
+        const raw = item[sort.column];
+        if (raw === null || raw === undefined || raw === "") return null;
+        if (sort.column === "updated" || sort.column === "created") {
+          const parsed = Date.parse(String(raw));
+          return Number.isFinite(parsed) ? parsed : null;
+        }
+        if (sort.column === "status") {
+          const label = String(raw).split(" · ")[0];
+          const rank = STATUS_ORDER.indexOf(label);
+          if (item.needsPerson && rank !== 0) return NEEDS_YOU_RANK;
+          return rank < 0 ? STATUS_ORDER.length : rank;
+        }
+        return raw;
+      };
+      return [...rows].sort((left, right) => {
+        const a = val(left), b = val(right);
+        if (a === null || b === null) return a === b ? left.id.localeCompare(right.id) : a === null ? 1 : -1;
+        const compared = typeof a === "number" && typeof b === "number" ? a - b : collator.compare(String(a), String(b));
+        return compared ? compared * (sort.direction === "asc" ? 1 : -1) : left.id.localeCompare(right.id);
+      });
+    };
+
+    const fixtures: DashboardTableRow[] = [
+      row("z-tie", { status: "Ready to merge · PR #12", needsPerson: true, name: "Task 2", project: "Api", where: "Cloud", branch: "feat/a", agent: "Claude", pr: 12, changes: 0, owner: "Amy", updated: "2026-11-01T12:00:00Z", created: "2026-10-01T08:00:00-04:00" }),
+      row("A-tie", { status: "Needs approval", needsPerson: true, name: "Task 2", project: "Api", where: "Cloud", branch: "feat/a", agent: "Claude", pr: 12, changes: 0, owner: "Amy", updated: "2026-11-01T08:00:00-04:00", created: "2026-10-01T12:00:00Z" }),
+      row("a-tie", { status: "Future status · PR #99", needsPerson: false, name: "Task 10", project: "api", where: "This Mac", branch: null, agent: "Codex", pr: null, changes: null, owner: null, updated: "not-a-date", created: "" }),
+      row("empty", { status: "", needsPerson: true, name: "", project: null, where: undefined, branch: "", agent: null, pr: 1, changes: 42, owner: "Zoe", updated: null, created: "invalid" }),
+      row("unknown-person", { status: "Future status", needsPerson: true, name: "Task 1", project: "Web", where: "Mac mini", branch: "main", agent: "Claude", pr: 100, changes: 42, owner: "Bob", updated: "2026-11-02T00:00:00.000Z", created: "2026-09-15T00:00:00Z" }),
+      row("merged", { status: "Merged · PR #5", needsPerson: false, name: "Task 10", project: "Web", where: null, branch: "fix/1", agent: "Gemini", pr: 5, changes: 7, owner: "Bob", updated: "2026-10-31T23:59:59Z", created: null }),
+    ];
+
+    for (const { id: column } of TABLE_COLUMNS) {
+      for (const direction of ["asc", "desc"] as const) {
+        const expected = referenceSort(fixtures, { column, direction }).map((item) => item.id);
+        const actual = sortDashboardRows(fixtures, { column, direction }).map((item) => item.id);
+        expect(actual, `${column} ${direction}`).toEqual(expected);
+      }
+    }
+    expect(sortDashboardRows([], { column: "updated", direction: "desc" })).toEqual([]);
+    const single = [fixtures[0]!];
+    const singleSorted = sortDashboardRows(single, { column: "updated", direction: "desc" });
+    expect(singleSorted).toEqual(single);
+    expect(singleSorted).not.toBe(single);
+  });
 });
 
 describe("column preferences", () => {
