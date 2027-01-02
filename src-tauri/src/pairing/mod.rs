@@ -2030,11 +2030,25 @@ impl PairingManager {
 
     /// Close a revoked phone's connections, as refused (#1315).
     fn cancel_connections(&self, device_id: &str) {
-        let removed = self.connections.lock().unwrap().remove(device_id);
-        if let Some(connections) = removed {
-            for connection in connections {
-                let _ = connection.signal.send(ConnectionSignal::Revoke);
+        self.cancel_connections_batch(&[device_id.to_string()]);
+    }
+
+    fn cancel_connections_batch(&self, device_ids: &[String]) {
+        if device_ids.is_empty() {
+            return;
+        }
+        let mut any_removed = false;
+        let mut connections = self.connections.lock().unwrap();
+        for device_id in device_ids {
+            if let Some(removed) = connections.remove(device_id) {
+                any_removed = true;
+                for connection in removed {
+                    let _ = connection.signal.send(ConnectionSignal::Revoke);
+                }
             }
+        }
+        drop(connections);
+        if any_removed {
             self.refresh_keep_awake();
         }
     }
@@ -2047,16 +2061,21 @@ impl PairingManager {
         let live = self.live_connections();
         let host_public = *self.host_public.lock().unwrap();
         let keep_awake = self.keep_awake_enabled();
-        let remote_control = self.remote_control_enabled();
-        let guests_may_approve_permissions = self.guests_may_approve_permissions();
+        let privacy = crate::data_privacy::enabled();
+        let settings = crate::store::settings::load_arc();
+        let devices_list = self.registry.list().unwrap_or_default();
+        let remote_control = if privacy {
+            false
+        } else {
+            settings.pairing.remote_control.unwrap_or(!devices_list.is_empty())
+        };
+        let guests_may_approve_permissions = settings.pairing.guests_may_approve_permissions;
+        let auto_approve_account_devices = !privacy && settings.pairing.auto_approve_account_devices;
         let inner = self.inner.lock().unwrap();
         PairingStatus {
             relay: inner.relay_status.clone(),
             host: inner.host.clone(),
-            devices: self
-                .registry
-                .list()
-                .unwrap_or_default()
+            devices: devices_list
                 .into_iter()
                 .filter(|device| device.last_seen_at.is_some())
                 .map(|mut device| {
@@ -2077,13 +2096,20 @@ impl PairingManager {
             remote_control,
             keep_awake,
             guests_may_approve_permissions,
+            auto_approve_account_devices,
             last_error: inner.last_error.clone().or_else(|| inner.phones_error.clone()),
             account_listing: account_listing(
                 inner.host.is_some(),
-                crate::data_privacy::enabled(),
+                privacy,
                 inner.account_listing.as_ref(),
                 &inner.relay_status,
             ),
+        }
+    }
+
+    fn emit_status(&self, status: &PairingStatus) {
+        if let Some(sink) = self.sink.get() {
+            sink.emit(STATUS_EVENT, status);
         }
     }
 
@@ -2170,6 +2196,20 @@ impl PairingManager {
             return Ok(None);
         }
         let from_account = device.provenance == DeviceProvenance::Automatic;
+        // Pre-verify account identity & binding generation outside `self.inner`
+        // (avoiding disk I/O under the mutex), then re-check the live toggle
+        // inside `self.inner` to prevent TOCTOU races with toggle-OFF.
+        let eligible_account_auto = from_account
+            && device.scope == DeviceScope::Driver
+            && device.binding_generation > 0
+            && device.bound_user_id.as_deref().is_some_and(|bound| {
+                let live_context_ok = self.account_context().is_some_and(|c| c.user_id == bound);
+                live_context_ok
+                    && crate::phone::registry::load_account_mirror()
+                        .ok()
+                        .flatten()
+                        .is_some_and(|m| m.user_id == bound && m.binding_generation == device.binding_generation)
+            });
         let (mut outcome, started) = {
             let mut inner = self.inner.lock().unwrap();
             // Read again under the lock `approve_pairing` saves under: the
@@ -2182,6 +2222,37 @@ impl PairingManager {
             }
             if from_account {
                 if self.registry.admit_known(&device.id, phone_key, fingerprint, device.bound_user_id.as_deref())? {
+                    return Ok(None);
+                }
+                let auto_approve_allowed = eligible_account_auto
+                    && self.remote_control_enabled()
+                    && self.auto_approve_account_devices();
+                if auto_approve_allowed {
+                    let now = Utc::now().timestamp_millis();
+                    inner.account_refusals.retain(|refusal| now - refusal.at < ACCOUNT_REFUSALS_WITHIN_MS);
+                    if inner.account_refusals.iter().any(|refusal| refusal.declined.as_deref() == Some(phone_key)) {
+                        return Ok(Some(REFUSED_NOT_APPROVED));
+                    }
+                    if let Some(pending) = inner.pending_approval.as_ref() {
+                        if pending.request.device_id == device.id && pending.phone_key != phone_key {
+                            return Ok(Some(REFUSED_ANOTHER_PHONE));
+                        }
+                    }
+                    let cleared_pending = if inner
+                        .pending_approval
+                        .as_ref()
+                        .is_some_and(|pending| pending.request.device_id == device.id)
+                    {
+                        inner.pending_approval.take()
+                    } else {
+                        None
+                    };
+                    self.registry.approve_auto(&device.id, fingerprint, phone_key)?;
+                    drop(inner);
+                    if let Some(pending) = cleared_pending {
+                        let _ = pending.outcome.send(Approval::Approved);
+                    }
+                    self.emit();
                     return Ok(None);
                 }
             } else if inner.pending_pairing_device.as_deref() != Some(device.id.as_str()) {
@@ -2428,7 +2499,7 @@ impl PairingManager {
         if crate::data_privacy::enabled() {
             return false;
         }
-        match crate::store::settings::load().pairing.remote_control {
+        match crate::store::settings::load_arc().pairing.remote_control {
             Some(explicit) => explicit,
             None => !self.registry.list().unwrap_or_default().is_empty(),
         }
@@ -2436,15 +2507,72 @@ impl PairingManager {
 
     /// Default for "Guests may approve permissions" when sharing a session (PRO-303).
     pub fn guests_may_approve_permissions(&self) -> bool {
-        crate::store::settings::load().pairing.guests_may_approve_permissions
+        crate::store::settings::load_arc().pairing.guests_may_approve_permissions
     }
 
     pub fn set_guests_may_approve_permissions(&self, enabled: bool) -> Result<PairingStatus> {
         let mut settings = crate::store::settings::load();
         settings.pairing.guests_may_approve_permissions = enabled;
         crate::store::settings::save(&settings)?;
-        self.emit();
-        Ok(self.snapshot())
+        let status = self.snapshot();
+        self.emit_status(&status);
+        Ok(status)
+    }
+
+    /// Whether same-account mobile devices are admitted automatically without a desktop prompt.
+    pub fn auto_approve_account_devices(&self) -> bool {
+        if crate::data_privacy::enabled() {
+            return false;
+        }
+        crate::store::settings::load_arc().pairing.auto_approve_account_devices
+    }
+
+    fn revoke_auto_approved_devices(&self, removed: Vec<DeviceEntry>) {
+        if removed.is_empty() {
+            return;
+        }
+        let ids: Vec<String> = removed.iter().map(|device| device.id.clone()).collect();
+        let relay = self.current_relay();
+        for device in removed {
+            if let Err(error) = self.fence_runtime_mobile("revoke", serde_json::json!({ "deviceId": device.id })) {
+                log::warn!("fence runtime mobile revoke for {}: {error:#}", device.id);
+            }
+            if let Err(error) = self.secrets.delete_device_token(&device.id) {
+                log::warn!("delete device token for {}: {error:#}", device.id);
+            }
+            if let Some(relay) = relay.as_ref() {
+                relay.revoke(device.id);
+            }
+        }
+        self.cancel_connections_batch(&ids);
+        self.account.sync_runtime_copy();
+    }
+
+    pub fn set_auto_approve_account_devices(&self, enabled: bool) -> Result<PairingStatus> {
+        if enabled {
+            crate::data_privacy::require_network()?;
+        }
+        let removed = {
+            // Serialize with `await_approval`'s lock order (`self.inner` -> `DeviceRegistry`)
+            // so an in-flight auto-approval cannot commit after the toggle is turned off.
+            let mut inner = self.inner.lock().unwrap();
+            let mut settings = crate::store::settings::load();
+            settings.pairing.auto_approve_account_devices = enabled;
+            crate::store::settings::save(&settings)?;
+            if enabled {
+                Vec::new()
+            } else {
+                let removed = self.registry.remove_auto_approved()?;
+                for device in &removed {
+                    inner.forget_pending(&device.id);
+                }
+                removed
+            }
+        };
+        self.revoke_auto_approved_devices(removed);
+        let status = self.snapshot();
+        self.emit_status(&status);
+        Ok(status)
     }
 
     /// Turn phone remote control on or off (PRO-303).
@@ -2571,6 +2699,24 @@ impl PairingManager {
     /// The settings file changed, perhaps by hand or via data privacy mode.
     fn reload_settings(&self) {
         self.reload_keep_awake();
+        if !crate::store::settings::load_arc().pairing.auto_approve_account_devices {
+            let removed = {
+                let mut inner = self.inner.lock().unwrap();
+                match self.registry.remove_auto_approved() {
+                    Ok(removed) => {
+                        for device in &removed {
+                            inner.forget_pending(&device.id);
+                        }
+                        removed
+                    }
+                    Err(error) => {
+                        log::warn!("remove auto-approved devices on settings reload: {error:#}");
+                        Vec::new()
+                    }
+                }
+            };
+            self.revoke_auto_approved_devices(removed);
+        }
         if !self.remote_control_enabled() {
             self.disconnect_all_phones();
             self.close_direct_listener();

@@ -32,7 +32,7 @@ import { isSameInstalledCredential } from "./install-reconciliation";
  * Mac shows too, and whether a connection has reached the Mac and waits for
  * the person to approve it there (docs/PAIRING-APPROVAL.md).
  */
-export type PairingProgress = { fingerprint: string; waitingForApproval: boolean };
+export type PairingProgress = { fingerprint: string; waitingForApproval: boolean; hostName?: string };
 /** Called once a connection waits for the Mac's approval. */
 type Progress = (() => void) | undefined;
 

@@ -79,7 +79,7 @@ export function MachineSwitcher({
   const stoppedCloudCount = poolSummary?.stoppedCloudCount ?? 0;
 
   const allSubtitleParts: string[] = [
-    `${onlinePaired} paired online`,
+    ...(poolTotal > 0 || cloudCount === 0 ? [`${onlinePaired} paired online`] : []),
     ...(cloudCount > 0
       ? [`${cloudCount} cloud${stoppedCloudCount > 0 ? " (0 auto-woken)" : ""}`]
       : []),
@@ -131,7 +131,7 @@ export function MachineSwitcher({
                 {allSelected ? <Check size={18} color={palette.accent} strokeWidth={2} /> : null}
               </Pressable>
 
-              {allSelected && poolSummary ? (
+              {allSelected && poolSummary && poolTotal > 0 ? (
                 <View testID="machine-switcher-telemetry" style={[styles.telemetry, { backgroundColor: palette.raised, borderTopColor: palette.border }]}>
                   <Activity size={13} color={palette.success} strokeWidth={2} />
                   <Text numberOfLines={1} style={[styles.telemetryText, { color: palette.muted }]}>

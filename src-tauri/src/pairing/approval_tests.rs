@@ -786,6 +786,7 @@ fn status_and_devices_serialise_to_the_typescript_shapes() {
         [
             "accountListing",
             "activePairing",
+            "autoApproveAccountDevices",
             "devices",
             "guestsMayApprovePermissions",
             "host",
@@ -954,6 +955,149 @@ fn remote_control_defaults_by_paired_devices_and_guests_setting_persists() {
     let updated = manager.set_guests_may_approve_permissions(false).unwrap();
     assert!(!updated.guests_may_approve_permissions);
     assert!(!crate::store::settings::load().pairing.guests_may_approve_permissions);
+
+    assert!(!status.auto_approve_account_devices);
+    let updated = manager.set_auto_approve_account_devices(true).unwrap();
+    assert!(updated.auto_approve_account_devices);
+    assert!(crate::store::settings::load().pairing.auto_approve_account_devices);
+    let updated = manager.set_auto_approve_account_devices(false).unwrap();
+    assert!(!updated.auto_approve_account_devices);
+    assert!(!crate::store::settings::load().pairing.auto_approve_account_devices);
+}
+
+fn test_account_context(user_id: &str) -> crate::account::AccountContext {
+    crate::account::AccountContext {
+        access_token: "test-access-token".into(),
+        user_id: user_id.into(),
+        email: "dev@example.com".into(),
+        display_name: "Dev".into(),
+        profile_id: "local-default".into(),
+        organization_id: "org-1".into(),
+        relay_entitled: true,
+        generation: 1,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_approve_account_devices_admits_matching_account_phone_without_prompt() {
+    let (manager, _store, _home) = manager(APPROVAL_TTL_MS);
+    let host = manager.host_key(true).unwrap();
+    manager.set_remote_control(true).await.unwrap();
+    manager.set_auto_approve_account_devices(true).unwrap();
+    manager.account.set_context_for_test(Some(test_account_context("user-1")));
+    crate::phone::registry::save_account_mirror(&crate::pairing::model::AccountMirror {
+        user_id: "user-1".into(),
+        email: "dev@example.com".into(),
+        display_name: "Dev".into(),
+        host_display_name: Some("Work PC".into()),
+        binding_generation: 1,
+    })
+    .unwrap();
+
+    // A new phone signed in to the same account connects with zero approval prompt.
+    let mut matching = account_entry("auto-same-account", "auto-same-account");
+    matching.bound_user_id = Some("user-1".into());
+    matching.binding_generation = 1;
+    manager.registry.add(matching).unwrap();
+
+    let mut phone = connect(&manager, &host, OTHER_PHONE, true, "auto-same-account", Some("auto-same-account")).await;
+    assert!(authenticated(&mut phone).await, "same-account phone should be auto-approved");
+    assert!(manager.status().pending_approval.is_none());
+    let auto_saved = saved(&manager, "auto-same-account").expect("auto-approved device persisted");
+    assert!(auto_saved.approved_at.is_some());
+    assert!(auto_saved.let_in_by.as_ref().is_some_and(|by| by.automatic));
+
+    // A phone claiming a different account is NOT auto-approved.
+    let mut other_user = account_entry("auto-other-user", "auto-other-user");
+    other_user.bound_user_id = Some("user-2".into());
+    other_user.binding_generation = 1;
+    manager.registry.add(other_user).unwrap();
+    let _waiting = connect(&manager, &host, PHONE, true, "auto-other-user", Some("auto-other-user")).await;
+    let pending = pending_request(&manager).await;
+    assert_eq!(pending.device_id, "auto-other-user");
+    manager.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_approve_requires_live_signed_in_context() {
+    let (manager, _store, _home) = manager(APPROVAL_TTL_MS);
+    let host = manager.host_key(true).unwrap();
+    manager.set_remote_control(true).await.unwrap();
+    manager.set_auto_approve_account_devices(true).unwrap();
+    // Residual account mirror with NO live signed-in account context must NOT auto-approve.
+    crate::phone::registry::save_account_mirror(&crate::pairing::model::AccountMirror {
+        user_id: "user-1".into(),
+        email: "dev@example.com".into(),
+        display_name: "Dev".into(),
+        host_display_name: Some("Work PC".into()),
+        binding_generation: 1,
+    })
+    .unwrap();
+
+    let mut matching = account_entry("residual-mirror-phone", "residual-mirror-phone");
+    matching.bound_user_id = Some("user-1".into());
+    matching.binding_generation = 1;
+    manager.registry.add(matching).unwrap();
+
+    let _waiting = connect(&manager, &host, OTHER_PHONE, true, "residual-mirror-phone", Some("residual-mirror-phone")).await;
+    let pending = pending_request(&manager).await;
+    assert_eq!(pending.device_id, "residual-mirror-phone");
+    manager.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turning_off_auto_approve_revokes_auto_devices_only_and_requires_manual_approval() {
+    let (manager, _store, _home) = manager(APPROVAL_TTL_MS);
+    let host = manager.host_key(true).unwrap();
+    manager.set_remote_control(true).await.unwrap();
+    manager.set_auto_approve_account_devices(true).unwrap();
+    manager.account.set_context_for_test(Some(test_account_context("user-1")));
+    crate::phone::registry::save_account_mirror(&crate::pairing::model::AccountMirror {
+        user_id: "user-1".into(),
+        email: "dev@example.com".into(),
+        display_name: "Dev".into(),
+        host_display_name: Some("Work PC".into()),
+        binding_generation: 1,
+    })
+    .unwrap();
+
+    // 1. An explicit QR-paired device (must survive turning auto-approve OFF).
+    claimed(&manager, "qr-phone");
+
+    // 2. A manually-approved same-account device (automatic: false, must survive turning auto-approve OFF).
+    let mut manual_account = account_entry("manual-account-phone", "manual-account-phone");
+    manual_account.bound_user_id = Some("user-1".into());
+    manual_account.binding_generation = 1;
+    manager.registry.add(manual_account).unwrap();
+    manager.registry.approve("manual-account-phone", "1111·2222·3333·4444", "manual-key").unwrap();
+
+    // 3. An auto-approved same-account phone with a live connection.
+    let mut auto_account = account_entry("auto-phone", "auto-phone");
+    auto_account.bound_user_id = Some("user-1".into());
+    auto_account.binding_generation = 1;
+    manager.registry.add(auto_account).unwrap();
+    let mut live_auto = connect(&manager, &host, OTHER_PHONE, true, "auto-phone", Some("auto-phone")).await;
+    assert!(authenticated(&mut live_auto).await, "auto phone authenticates while toggle is ON");
+    eventually("auto phone is connected", || manager.connections.lock().unwrap().contains_key("auto-phone")).await;
+
+    // Turning auto-approve OFF immediately revokes/disconnects the auto-approved phone only.
+    let status = manager.set_auto_approve_account_devices(false).unwrap();
+    assert!(!status.auto_approve_account_devices);
+    assert!(saved(&manager, "auto-phone").is_none(), "auto-approved device is removed");
+    assert!(saved(&manager, "qr-phone").is_some(), "explicit QR device stays paired");
+    assert!(saved(&manager, "manual-account-phone").is_some(), "manually approved account device stays paired");
+    assert!(closed_within(&mut live_auto.socket, Duration::from_secs(5)).await, "live auto-approved socket closes immediately");
+    eventually("auto phone connection removed", || !manager.connections.lock().unwrap().contains_key("auto-phone")).await;
+
+    // A fresh grant for that same phone while auto-approve is OFF must wait for manual approval (not admit_known or auto-approve).
+    let mut retry_account = account_entry("auto-phone-retry", "auto-phone-retry");
+    retry_account.bound_user_id = Some("user-1".into());
+    retry_account.binding_generation = 1;
+    manager.registry.add(retry_account).unwrap();
+    let _waiting = connect(&manager, &host, OTHER_PHONE, true, "auto-phone-retry", Some("auto-phone-retry")).await;
+    let pending = pending_request(&manager).await;
+    assert_eq!(pending.device_id, "auto-phone-retry");
+    manager.stop();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

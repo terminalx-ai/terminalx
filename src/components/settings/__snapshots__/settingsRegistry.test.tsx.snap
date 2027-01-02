@@ -89,6 +89,7 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "stats.accountLimits",
   "stats.analytics",
   "devices.remoteControl",
+  "devices.autoApproveAccount",
   "devices.keepAwake",
   "devices.guestsMayApprove",
   "devices.pairing",

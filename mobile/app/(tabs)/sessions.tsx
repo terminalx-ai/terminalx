@@ -52,11 +52,12 @@ import { UnifiedDashboardView } from "@mobile/components/fleet/UnifiedDashboardV
 import { useHostWords } from "@mobile/state/host-words";
 import { useMacPins } from "@mobile/state/mac-pins";
 import { connectionUsable, connectionWords, useConnectionState } from "@mobile/state/connection-view";
-import { Button, CenteredReadingColumn, EmptyState } from "@mobile/ui/primitives";
+import { Button, Card, CenteredReadingColumn, EmptyState } from "@mobile/ui/primitives";
 import { AdaptiveSplitLayout } from "@mobile/components/stats-previews/AdaptiveSplitLayout";
 import { FOLDABLE_SPLIT_MIN_WIDTH, MIN_SPLIT_HEIGHT } from "@mobile/ui/layout-breakpoints";
 import { SplitDetailPlaceholder, useAppViewportLayout } from "@mobile/ui/split-pane-context";
 import { ConnectionLine } from "@mobile/ui/ConnectionLine";
+import { PairingApprovalCard, PairingConnectingCard } from "@mobile/ui/PairingApprovalCard";
 import { usePullRefresh } from "@mobile/ui/pull-refresh";
 import { MachineGlyph, useDeviceMenu } from "@mobile/ui/DeviceMenu";
 import { MachineSwitcher, type MachineSwitcherPoolSummary, type PooledMachineInfo } from "@mobile/ui/MachineSwitcher";
@@ -170,7 +171,6 @@ function SessionsScreen() {
     },
     [app.setDashboardMode],
   );
-  const isUnified = dashboardMode === "all";
   const [unifiedGroupBy, setUnifiedGroupBy] = useState<UnifiedGroupBy>("status");
   const [hasIssuesPipeline, setHasIssuesPipeline] = useState(false);
   const [hasLocalAutomations, setHasLocalAutomations] = useState(false);
@@ -334,17 +334,41 @@ function SessionsScreen() {
     () => (catalog ? (readCloudCatalogSnapshotSafely(catalog) ?? reactiveSnapshot) : reactiveSnapshot),
     [catalog, reactiveSnapshot],
   );
+  // --- PRO-637 Unified All Machines & Cloud Dashboard Model ---
+  const cloudStats = useMemo(() => {
+    let total = 0;
+    let stopped = 0;
+    for (const org of snapshot.organizations) {
+      for (const entry of org.workspaces) {
+        const ws = entry.workspace;
+        if (ws.deletedAt || ws.archivedAt || ws.you?.role === "none") continue;
+        total += 1;
+        if (isCloudWorkspaceStopped(ws.state)) stopped += 1;
+      }
+    }
+    return { total, stopped };
+  }, [snapshot]);
+  const isUnified = dashboardMode === "all" || (Boolean(app.session) && !app.activeHost && cloudStats.total > 0);
   const anyCloudPinned = Object.keys(pins.cloud).length > 0;
-  // The cloud list is read when the Sessions list shows pinned cloud projects or Unified mode; list reads never start compute.
-  useFocusEffect(useCallback(() => { if (anyCloudPinned || isUnified) void catalog?.refresh(); }, [anyCloudPinned, catalog, isUnified]));
+  // Keep focus-refresh flags in a ref so catalog hydration flipping `isUnified`
+  // from false -> true does not immediately double-fire `useFocusEffect`.
+  const focusFlagsRef = useRef({ anyCloudPinned, isUnified });
+  focusFlagsRef.current = { anyCloudPinned, isUnified };
+  // The cloud list is read when the Sessions list shows pinned cloud projects, Unified mode, or a signed-in account with no active computer yet; list reads never start compute.
+  useFocusEffect(useCallback(() => {
+    const { anyCloudPinned: pinned, isUnified: unified } = focusFlagsRef.current;
+    if (pinned || unified || (Boolean(app.session) && !app.activeHost)) void catalog?.refresh();
+    if (app.session && !app.activeHost && typeof app.refreshMachines === "function") void app.refreshMachines({ force: false });
+  }, [app.activeHost, app.refreshMachines, app.session, catalog]));
 
   const refreshUnified = useCallback(async () => {
     await Promise.all([
       app.refreshSessions(),
       app.hostPool?.refreshAllSecondaries?.() ?? Promise.resolve(),
       catalog?.refresh?.() ?? Promise.resolve(),
+      app.session && typeof app.refreshMachines === "function" ? app.refreshMachines({ force: true }) : Promise.resolve(),
     ]);
-  }, [app.hostPool, app.refreshSessions, catalog]);
+  }, [app.hostPool, app.refreshMachines, app.refreshSessions, app.session, catalog]);
   const unifiedPull = usePullRefresh(refreshUnified);
 
   // Combine active sessions from AppProvider with archived sessions for the current host.
@@ -472,21 +496,6 @@ function SessionsScreen() {
   useEffect(() => {
     setBannerDismissed(false);
   }, [activeHostId]);
-
-  // --- PRO-637 Unified All Machines & Cloud Dashboard Model ---
-  const cloudStats = useMemo(() => {
-    let total = 0;
-    let stopped = 0;
-    for (const org of snapshot.organizations) {
-      for (const entry of org.workspaces) {
-        const ws = entry.workspace;
-        if (ws.deletedAt || ws.archivedAt || ws.you?.role === "none") continue;
-        total += 1;
-        if (isCloudWorkspaceStopped(ws.state)) stopped += 1;
-      }
-    }
-    return { total, stopped };
-  }, [snapshot]);
 
   const pooledByHostId = useMemo<Readonly<Record<string, PooledMachineInfo>>>(() => {
     const map: Record<string, PooledMachineInfo> = {};
@@ -680,6 +689,77 @@ function SessionsScreen() {
     }
   }, [app.activeHost, app.sessions, firstVisibleRow, isUnified, layout.isSplit, selectedSession]);
 
+  const availableDesktops = app.session
+    ? (menu.machines.available ?? []).filter((machine) => !machine.terminalPairing)
+    : [];
+  const visibleAvailableDesktops = availableDesktops.slice(0, 5);
+  const pairingBusy = Boolean(app.pairingProgress || app.pairingHostName);
+  const showAvailableDesktopsCard = !app.activeHost && !querying && visibleAvailableDesktops.length > 0;
+  const firstConnectableDesktop = availableDesktops.find((machine) => !machine.pairBlocked) ?? null;
+  const accountPairingSection = app.pairingProgress ? (
+    <PairingApprovalCard progress={app.pairingProgress} fallbackHostName={app.pairingHostName} />
+  ) : app.pairingHostName ? (
+    <PairingConnectingCard hostName={app.pairingHostName} />
+  ) : showAvailableDesktopsCard ? (
+    <Card style={{ padding: 14, gap: 10 }}>
+      <Text accessibilityRole="header" style={{ fontSize: 15, fontWeight: "600", color: palette.ink }}>
+        {availableDesktops.length === 1 ? "Local computer on your account" : "Local computers on your account"}
+      </Text>
+      {visibleAvailableDesktops.map((machine, index) => (
+        <View
+          key={machine.id}
+          style={[
+            { flexDirection: large ? "column" : "row", alignItems: large ? "stretch" : "center", justifyContent: "space-between", gap: 10 },
+            index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border, paddingTop: 10 } : null,
+          ]}
+        >
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text numberOfLines={1} style={{ fontSize: 15, fontWeight: "600", color: palette.ink }}>{machine.name}</Text>
+            <Text numberOfLines={2} style={{ ...typography.support, color: palette.muted }}>{machine.state}</Text>
+          </View>
+          {!machine.pairBlocked ? (
+            <Button
+              testID={`sessions-connect-${machine.id}`}
+              label="Connect"
+              accessibilityLabel={`Connect to ${machine.name}`}
+              disabled={pairingBusy}
+              size="small"
+              onPress={() => { void app.pairAvailable?.(machine.host); }}
+            />
+          ) : null}
+        </View>
+      ))}
+      {availableDesktops.length > visibleAvailableDesktops.length ? (
+        <Button
+          label={`View all ${availableDesktops.length} in Machines`}
+          kind="secondary"
+          size="small"
+          onPress={() => router.navigate("/(tabs)")}
+        />
+      ) : null}
+    </Card>
+  ) : null;
+  const accountPairingError = app.error && !app.activeHost && !pairingBusy ? (
+    <Card
+      accessibilityRole="alert"
+      accessibilityLiveRegion="polite"
+      style={{ padding: 14, gap: 8, borderColor: `${palette.danger}66` }}
+    >
+      <Text accessibilityRole="header" style={{ fontSize: 15, fontWeight: "600", color: palette.ink }}>Couldn’t connect local computer</Text>
+      <Text style={{ ...typography.support, color: palette.muted }}>{app.error}</Text>
+      <Button
+        label={firstConnectableDesktop ? "Try again" : "Refresh"}
+        kind="secondary"
+        size="small"
+        disabled={app.loadingMachines}
+        onPress={() => {
+          if (firstConnectableDesktop) void app.pairAvailable?.(firstConnectableDesktop.host);
+          else void app.refreshMachines?.({ force: true });
+        }}
+      />
+    </Card>
+  ) : null;
+
   if (!isUnified && !app.activeHost) {
     return (
       <ScrollView
@@ -687,8 +767,15 @@ function SessionsScreen() {
         contentContainerStyle={[styles.page, { flexGrow: 1, paddingTop: insets.top + 16, paddingBottom: bar + 24 }]}
       >
         <CenteredReadingColumn maxWidth={440} style={{ gap: 12 }}>
-          <EmptyState title="Choose a computer" detail="Connect to a paired computer before opening its sessions." />
-          <Button label="Open Machines" onPress={() => router.navigate("/(tabs)")} />
+          {accountPairingSection ? (
+            accountPairingSection
+          ) : app.session && app.loadingMachines ? (
+            <EmptyState title="Finding your machines" detail="Looking for computers signed in to your TerminalX account." />
+          ) : (
+            <EmptyState title="Choose a computer" detail="Connect to a paired computer before opening its sessions." />
+          )}
+          {accountPairingError}
+          <Button label="Open Machines" kind={accountPairingSection ? "secondary" : "primary"} onPress={() => router.navigate("/(tabs)")} />
         </CenteredReadingColumn>
       </ScrollView>
     );
@@ -979,7 +1066,10 @@ function SessionsScreen() {
   ).length ?? 0;
 
   const reconnect = () => app.connection.restart("reconnect was chosen", true);
-  const newButton = <GlassIconButton testID="new-session" label="New session" size={40} prominent icon={<Plus size={19} color={palette.accentInk} strokeWidth={2.1} />} onPress={() => router.push("/session/new")} />;
+  const canStartLocalSession = Boolean(app.activeHost || menu.machines.paired.length > 0);
+  const newButton = canStartLocalSession
+    ? <GlassIconButton testID="new-session" label="New session" size={40} prominent icon={<Plus size={19} color={palette.accentInk} strokeWidth={2.1} />} onPress={() => router.push("/session/new")} />
+    : null;
 
   // The Mac (or All machines & Cloud), search and the filters stay at the top as the list scrolls under them, fading away there.
   const header = (
@@ -1010,10 +1100,18 @@ function SessionsScreen() {
                 <View style={styles.unifiedSubtitle}>
                   <View style={[styles.unifiedDot, { backgroundColor: poolSummary.onlineCount > 0 ? palette.success : palette.muted }]} />
                   <Text numberOfLines={1} maxFontSizeMultiplier={BAR_TITLE_MAX_SCALE} style={[styles.unifiedSubtitleText, { color: palette.muted }]}>
-                    <Text style={{ color: palette.muted }}>
-                      {`${poolSummary.onlineCount} online`}
-                    </Text>
-                    {cloudStats.total > 0 ? ` · ${cloudStats.total} cloud` : ""}
+                    {menu.machines.paired.length > 0 ? (
+                      <>
+                        <Text style={{ color: palette.muted }}>
+                          {`${poolSummary.onlineCount} online`}
+                        </Text>
+                        {cloudStats.total > 0 ? ` · ${cloudStats.total} cloud` : ""}
+                      </>
+                    ) : cloudStats.total > 0 ? (
+                      `${cloudStats.total} cloud`
+                    ) : (
+                      "0 online"
+                    )}
                     {offlineBannerCount > 0 ? (
                       <Text style={{ color: palette.warning }}>{` · ${offlineBannerCount} offline`}</Text>
                     ) : null}
@@ -1179,7 +1277,14 @@ function SessionsScreen() {
       onDismiss={() => setBannerDismissed(true)}
     />
   ) : null;
-  const listHeader = frontDesk || mergedBanner ? <>{frontDesk}{mergedBanner}</> : undefined;
+  const pairingApprovalBanner = accountPairingSection || accountPairingError ? (
+    <View style={{ paddingHorizontal: 16, paddingBottom: 12, gap: 10 }}>
+      {accountPairingSection}
+      {accountPairingError}
+    </View>
+  ) : null;
+  const unifiedIntro = pairingApprovalBanner || frontDesk ? <>{pairingApprovalBanner}{frontDesk}</> : null;
+  const listHeader = pairingApprovalBanner || frontDesk || mergedBanner ? <>{pairingApprovalBanner}{frontDesk}{mergedBanner}</> : undefined;
 
   const masterPane = (
     <View {...touches} style={[styles.screen, { backgroundColor: palette.page }]}>
@@ -1200,7 +1305,7 @@ function SessionsScreen() {
           }
           canTransfer={canTransfer}
           query={query}
-          intro={frontDesk}
+          intro={unifiedIntro}
           contentPaddingTop={headerHeight + 4}
           contentPaddingBottom={bar + 84}
           scrollIndicatorTop={headerHeight}
@@ -1352,7 +1457,7 @@ function SessionsScreen() {
         />
       )}
 
-      {!newInHeader && !layout.isSplit && !selection.selecting && !offersNew ? (
+      {canStartLocalSession && !newInHeader && !layout.isSplit && !selection.selecting && !offersNew ? (
         <View pointerEvents="box-none" style={[styles.newWrap, { bottom: bar + (undoToast ? 76 : 14) }]}>
           <GlassIconButton testID="new-session" label="New session" size={56} prominent icon={<Plus size={26} color={palette.accentInk} strokeWidth={2} />} onPress={() => router.push("/session/new")} />
         </View>
@@ -1504,7 +1609,7 @@ function SessionsScreen() {
 }
 
 const styles = StyleSheet.create({
-  page: { flex: 1, paddingHorizontal: 24, justifyContent: "center", gap: 12 },
+  page: { paddingHorizontal: 24, justifyContent: "center", gap: 12 },
   flex: { flex: 1 },
   screen: { flex: 1 },
   sticky: { position: "absolute", top: 0, left: 0, right: 0, zIndex: 10, elevation: 10 },

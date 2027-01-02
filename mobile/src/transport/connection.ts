@@ -121,6 +121,7 @@ export class HostConnection {
   private eventListeners = new Set<(event: RelayEvent) => void>();
   private stageListeners = new Set<(stage: ConnectionStage, attempt: number) => void>();
   private logListeners = new Set<(entry: ConnectionLogEntry) => void>();
+  private refusedListeners = new Set<(hostId: string, transport: "direct" | "relay") => void>();
   private refusedMethods = new Set<string>();
   private streamCounter = 0;
   private streams = new Map<number, { method: string; params: unknown; deliver: (result: unknown) => void; detach?: () => void }>();
@@ -391,6 +392,12 @@ export class HostConnection {
     return () => this.logListeners.delete(listener);
   }
 
+  /** Fires when the relay or pinned computer authoritatively refuses this pairing's credential (4401). */
+  onRefused(listener: (hostId: string, transport: "direct" | "relay") => void): () => void {
+    this.refusedListeners.add(listener);
+    return () => this.refusedListeners.delete(listener);
+  }
+
   private async connectLoop(generation: number, firstDelay = 0): Promise<void> {
     let attempt = 0;
     while (this.active && generation === this.generation) {
@@ -470,7 +477,7 @@ export class HostConnection {
         return connecting;
       });
       try { await Promise.race([connecting, abandoned]); } catch (error) {
-        this.refusedBy(contributing, error);
+        this.refusedBy(contributing, error, "direct");
         client.close();
         const reason = `${redactEndpoint(endpoint)}: ${safeError(error)}`;
         if (racing()) this.log("info", "Direct path failed", reason);
@@ -496,7 +503,7 @@ export class HostConnection {
           this.log("info", "Opening encrypted relay", redactEndpoint(host.relay.cellUrl));
           try { await connect(client); } catch (error) {
             // A grace credential refused after a rotation says nothing about the pairing.
-            if (resume === credential.current) this.refusedBy(contributing, error);
+            if (resume === credential.current) this.refusedBy(contributing, error, "relay");
             client.close();
             throw new ConnectionAttemptError(`${redactEndpoint(host.relay.cellUrl)}: ${relayError(error)}`, pathProblem(error, resume === credential.current));
           }
@@ -544,7 +551,7 @@ export class HostConnection {
         this.emitStage("connected", 0);
         this.log("success", "Connected", `${hostDisplayName(host)} · ${winner.path} · ${redactEndpoint(winner.path === "direct" ? host.endpoint : host.relay!.cellUrl)}${timing}`, { kind: "connected", classification: winner.path });
       } else if (state === "disconnected" && wasConnected) {
-        this.refusedBy(contributing, cause);
+        this.refusedBy(contributing, cause, winner.path);
         clearInterval(this.refreshTimer);
         this.client = null;
         if (this.heldByMac) {
@@ -613,8 +620,14 @@ export class HostConnection {
    * network failure, a dropped socket and a disconnect chosen on the Mac
    * (`pairing.disconnected`) keep the pairing and are not this.
    */
-  private refusedBy(pairing: SupportPairing, cause: unknown): void {
-    if (cause instanceof CredentialRefusedError) revokePairingInstance(pairing);
+  private refusedBy(pairing: SupportPairing, cause: unknown, transport: "direct" | "relay"): void {
+    if (cause instanceof CredentialRefusedError) {
+      const current = isCurrentPairingInstance(pairing);
+      revokePairingInstance(pairing);
+      if (current) {
+        for (const listener of [...this.refusedListeners]) listener(pairing.hostId, transport);
+      }
+    }
   }
 
   /** The person reconnects: the stored hold goes, so the next launch connects by itself again. */

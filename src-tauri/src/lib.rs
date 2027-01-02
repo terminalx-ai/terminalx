@@ -1256,6 +1256,7 @@ pub fn run() {
             commands::pairing_set_keep_awake,
             commands::pairing_set_remote_control,
             commands::pairing_set_guests_may_approve,
+            commands::pairing_set_auto_approve_account_devices,
             commands::machine_name,
             commands::set_machine_name,
             commands::add_project,
@@ -2259,6 +2260,7 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "open_full_disk_access_settings"
             | "pairing_set_remote_control"
             | "pairing_set_guests_may_approve"
+            | "pairing_set_auto_approve_account_devices"
             | "environment_save"
             | "environment_delete"
             | "agent_login_save_key"

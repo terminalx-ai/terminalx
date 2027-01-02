@@ -20,7 +20,7 @@ import {
 } from "../notifications/local";
 import { syncPushLockScreenShow } from "../../modules/tx-push-crypto";
 import { setLiveNotificationHosts } from "../notifications/live-hosts";
-import { discoverMachines, pairDiscoveredMachine, signOutPairing, type InstallationState } from "../pairing/account";
+import { discoverMachines, NOT_LET_IN, pairDiscoveredMachine, signOutPairing, type InstallationState } from "../pairing/account";
 import {
   subscribeCloudPushTokenRotation,
   syncCloudPushRegistration,
@@ -38,19 +38,20 @@ import { loadNotificationSettings, onNotificationSettingsChanged } from "../noti
 import { accountHostIdentityMatches } from "../pairing/account-identity";
 import type { AccountHost } from "../pairing/account-client";
 import { ACCOUNT_PAIRING_CAPABILITY } from "../pairing/contracts";
-import { pairingStep } from "../pairing/errors";
+import { PairingFailure, pairingStep } from "../pairing/errors";
 import { pairFromOffer, recoverPendingPairing, type PairingProgress } from "../pairing/pair";
 import { extractPairingNameFromUrl, parsePairingCodeOrThrow } from "../pairing/parse";
 import { readHostCredential, readHosts, removeHost, setHostKind, setHostNames, type HostCredential, type StoredHost } from "../store/hosts";
-import { readAccountMachinePrefs, setAccountMachineHidden, setAccountMachineName, takeAccountMachinePrefs, type AccountMachinePrefs } from "../store/account-machines";
+import { clearAccountMachineAutoPairDisabled, readAccountMachinePrefs, setAccountMachineAutoPairDisabled, setAccountMachineHidden, setAccountMachineName, takeAccountMachinePrefs, type AccountMachinePrefs } from "../store/account-machines";
 import { readDashboardMode, writeDashboardMode, type DashboardMode } from "../store/dashboard-mode";
 import { cleanHostName, FALLBACK_HOST_LABEL, hostDisplayName } from "../store/host-name";
 import { CONNECTION_LOG_CAPACITY, HostConnection, type ConnectionLogEntry, type ConnectionStage } from "../transport/connection";
 import { isTransportError } from "../transport/connection-errors";
 import { HostConnectionPool, type PoolableConnection } from "../transport/host-pool";
 import { phoneNetwork } from "../transport/network";
-import type { RelayEvent } from "../transport/relay-client";
+import { PairingNotApprovedError, type RelayEvent } from "../transport/relay-client";
 import { useWaited } from "./connection-view";
+import { eligibleAutoPairHosts } from "./account-auto-pair";
 import { CONNECTION_LOG_STORAGE_KEY, connectionLogStore, useConnectionLogs } from "./connection-log-store";
 import { currentDeviceDescription } from "./device-name";
 
@@ -135,11 +136,13 @@ export interface AppContextValue {
    * of the server.
    */
   forgetDeletedAccount(): Promise<void>;
-  refreshMachines(): Promise<void>;
+  refreshMachines(options?: { force?: boolean }): Promise<void>;
   pairAvailable(host: AccountHost): Promise<void>;
   pairCode(code: string): Promise<void>;
   /** While a QR pairing runs: the fingerprint to compare with the Mac's, and whether the Mac is waiting for the person to approve (PRO-314). */
   pairingProgress: PairingProgress | null;
+  /** Name of an account computer currently being contacted for pairing before the fingerprint arrives. */
+  pairingHostName?: string | null;
   retryPairing(): Promise<void>;
   /** Select a computer without restarting a usable connection; false if selection failed or was superseded. */
   connectHost(host: StoredHost): Promise<boolean>;
@@ -185,7 +188,7 @@ export interface AppActions {
   signOut(): Promise<void>;
   reauthenticate(): Promise<"signed-in" | "closed" | "other-account" | "no-account">;
   forgetDeletedAccount(): Promise<void>;
-  refreshMachines(): Promise<void>;
+  refreshMachines(options?: { force?: boolean }): Promise<void>;
   pairAvailable(host: AccountHost): Promise<void>;
   pairCode(code: string): Promise<void>;
   retryPairing(): Promise<void>;
@@ -291,6 +294,7 @@ export function AppProvider({ children }: PropsWithChildren) {
           void syncLiveActivitiesFromSessions({ hostId: host.id, hostName: hostDisplayName(host), sessions, heardAtMs: at });
         },
         onSecondaryGone: (hostId) => { void clearHostLiveActivities(hostId); },
+        onSecondaryRefused: (hostId, transport) => { void handleHostCredentialRefusedRef.current(hostId, transport); },
       }),
     [api, device, foregroundProxy],
   );
@@ -369,7 +373,16 @@ export function AppProvider({ children }: PropsWithChildren) {
   const [error, setError] = useState<string | null>(null);
   const clearError = useCallback(() => setError(null), []);
   const [pairingProgress, setPairingProgress] = useState<PairingProgress | null>(null);
+  const [pairingHostName, setPairingHostName] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
+  const [autoSyncRequest, setAutoSyncRequest] = useState<{ session: CloudSession; generation: number } | null>(null);
+  const pairingHostIdsRef = useRef<Set<string>>(new Set());
+  const autoPairedAttemptedRef = useRef<Set<string>>(new Set());
+  const autoSyncInFlightRef = useRef(false);
+  const refreshMachinesInFlightRef = useRef<Promise<void> | null>(null);
+  const lastMachinesRefreshAtRef = useRef(0);
+  const refusedHandlingRef = useRef<Set<string>>(new Set());
+  const handleHostCredentialRefusedRef = useRef<(hostId: string, transport?: "direct" | "relay") => Promise<void>>(async () => undefined);
   // The held sign-in's ticket: in memory only, never in state, a log or storage (PRO-551).
   const held = useRef<AccessHold | null>(null);
   const holds = useRef(0);
@@ -379,17 +392,21 @@ export function AppProvider({ children }: PropsWithChildren) {
     // A sign-in again as someone else kept nothing: the screen that asked for it says so.
     if (result.status === "other-account" || result.status === "no-account") return;
     if (result.status === "signed-in") {
-      sessionGenerationRef.current++;
+      const generation = ++sessionGenerationRef.current;
       held.current = null;
       setAccessCode(null);
       setSession(result.session);
+      if (!reauthenticatingRef.current) {
+        autoPairedAttemptedRef.current.clear();
+        setAutoSyncRequest({ session: result.session, generation });
+      }
       return;
     }
     held.current = result.hold;
     setAccessCode({ id: ++holds.current, email: result.hold.email });
   }, [setSession]);
 
-  const loadHosts = useCallback(async () => {
+  const loadHosts = useCallback(async (): Promise<StoredHost[]> => {
     const storedHosts = await readHosts();
     setHosts(storedHosts);
     const active = storedHosts.find((host) => host.id === activeHostRef.current?.id);
@@ -397,7 +414,85 @@ export function AppProvider({ children }: PropsWithChildren) {
       activeHostRef.current = active;
       setActiveHost(active);
     }
+    return storedHosts;
   }, []);
+
+  const connectHostRef = useRef<(host: StoredHost, signal?: AbortSignal) => Promise<boolean>>(async () => false);
+
+  /**
+   * When a computer authoritatively refuses an automatic account pairing's
+   * credential (4401 — e.g. the user turned off "Auto-connect devices on my
+   * account" or revoked the phone on desktop), immediately drop its local
+   * connection, sessions, caches, and stored pairing so stale local sessions
+   * disappear, and mark auto-pair disabled for that host so it will not loop
+   * until the user taps Connect or signs in fresh. Explicit QR pairings keep
+   * their existing recovery flow untouched.
+   *
+   * Security: for automatic hosts that have Relay configured, ignore unauthenticated
+   * plaintext direct LAN ("direct") 4401 closes so an attacker on shared Wi-Fi
+   * cannot spoof a refusal to wipe pairings, caches, or queued messages.
+   */
+  const handleHostCredentialRefused = useCallback(async (hostId: string, transport: "direct" | "relay" = "relay") => {
+    if (refusedHandlingRef.current.has(hostId)) return;
+    const active = activeHostRef.current;
+    const isActiveHost = active?.id === hostId;
+    if (isActiveHost && active.provenance.kind === "automatic" && transport === "direct" && active.relay) {
+      return;
+    }
+    refusedHandlingRef.current.add(hostId);
+    const wasActiveAutomatic = isActiveHost && active.provenance.kind === "automatic";
+    const activePublicKey = wasActiveAutomatic ? active.publicKeyB64 : null;
+    if (wasActiveAutomatic) {
+      autoPairedAttemptedRef.current.add(hostId);
+      selectionGeneration.current++;
+      connectingHostRef.current = null;
+      if (pendingCredentialHostRef.current?.id === hostId) pendingCredentialHostRef.current = null;
+      connection.stop("credential refused by host");
+      activeHostRef.current = null;
+      setActiveHost(null);
+      setSessions([]);
+      setSessionsRead(false);
+      setLoadingSessions(false);
+      setError(null);
+      api.resetConnection(true);
+    }
+    try {
+      const stored = (await readHosts()).find((item) => item.id === hostId);
+      // Never touch an explicit QR pairing on disk (even if it replaced an automatic one).
+      if (stored && stored.provenance.kind !== "automatic") return;
+      if (stored && transport === "direct" && stored.relay) return;
+      const isAutomatic = wasActiveAutomatic || stored?.provenance.kind === "automatic";
+      if (!isAutomatic) return;
+      autoPairedAttemptedRef.current.add(hostId);
+      const publicKey = stored?.publicKeyB64 ?? activePublicKey;
+      const accountMatch = publicKey
+        ? accountHostsRef.current.find((item) => item.hostPublicKeyB64 === publicKey && accountHostIdentityMatches(item))
+        : undefined;
+      if (accountMatch) autoPairedAttemptedRef.current.add(accountMatch.hostId);
+      const prefHostId = accountMatch?.hostId ?? hostId;
+      forgetConversationState(JSON.stringify([hostId]).slice(0, -1) + ",");
+      await forgetPendingSends(hostId);
+      void clearHostLiveActivities(hostId);
+      await clearTranscriptCaches(hostId);
+      await removeHost(hostId);
+      setAccountMachinePrefs(await setAccountMachineAutoPairDisabled(prefHostId, true));
+      const remaining = await loadHosts();
+      // If another paired computer remains when the active automatic one was revoked,
+      // switch to it instead of leaving the user stranded out of Sessions.
+      if (wasActiveAutomatic && !activeHostRef.current && remaining.length > 0) {
+        const nextHost = remaining
+          .filter((item) => !item.disconnectedOnMacAt)
+          .sort((a, b) => b.lastConnectedAt - a.lastConnectedAt)[0];
+        if (nextHost) void connectHostRef.current(nextHost);
+      }
+    } finally {
+      refusedHandlingRef.current.delete(hostId);
+    }
+  }, [api, connection, loadHosts, setSessions]);
+
+  useEffect(() => {
+    handleHostCredentialRefusedRef.current = handleHostCredentialRefused;
+  }, [handleHostCredentialRefused]);
 
   /**
    * The list shown, and kept for the next open of the app (#983), with the
@@ -736,33 +831,71 @@ export function AppProvider({ children }: PropsWithChildren) {
     }
   }, [api, connection, recoverHostCredential, refreshSessions, setSessions]);
 
-  const refreshMachines = useCallback(async () => {
+  useEffect(() => {
+    connectHostRef.current = connectHost;
+  }, [connectHost]);
+
+  const refreshMachines = useCallback(async (options?: { force?: boolean }) => {
     const activeSession = sessionRef.current;
     if (!activeSession) return;
-    setLoadingMachines(true);
-    setError(null);
-    let retryHost: StoredHost | null = null;
-    try {
-      const currentSession = await refreshCloudSession(activeSession);
-      if (!currentSession) return;
-      const result = await discoverMachines(currentSession);
-      setAccountHosts(result.hosts);
-      setInstallationState(result.installationState);
-      await loadHosts();
-      const pending = pendingCredentialHostRef.current;
-      if (pending && !activeHostRef.current && result.installationState === "ready") {
-        const match = result.hosts.find((item) => item.hostPublicKeyB64 === pending.publicKeyB64 && accountHostIdentityMatches(item));
-        if (match && match.reachability === "live" && match.capabilities.includes(ACCOUNT_PAIRING_CAPABILITY)) {
-          retryHost = pending;
+    if (refreshMachinesInFlightRef.current) return refreshMachinesInFlightRef.current;
+    const force = options?.force ?? true;
+    const now = Date.now();
+    if (!force && now - lastMachinesRefreshAtRef.current < 5_000) return;
+
+    const run = (async () => {
+      setLoadingMachines(true);
+      setError(null);
+      let retryHost: StoredHost | null = null;
+      try {
+        const currentSession = await refreshCloudSession(activeSession);
+        if (!currentSession) return;
+        const result = await discoverMachines(currentSession);
+        lastMachinesRefreshAtRef.current = Date.now();
+        setAccountHosts(result.hosts);
+        setInstallationState(result.installationState);
+        const currentHosts = await loadHosts();
+        const pending = pendingCredentialHostRef.current;
+        if (pending && !activeHostRef.current && result.installationState === "ready") {
+          const match = result.hosts.find((item) => item.hostPublicKeyB64 === pending.publicKeyB64 && accountHostIdentityMatches(item));
+          if (match && match.reachability === "live" && match.capabilities.includes(ACCOUNT_PAIRING_CAPABILITY)) {
+            retryHost = pending;
+          }
+        } else if (
+          !pending &&
+          !activeHostRef.current &&
+          !autoSyncInFlightRef.current &&
+          pairingHostIdsRef.current.size === 0 &&
+          result.installationState === "ready" &&
+          currentHosts.length === 0
+        ) {
+          const prefs = await readAccountMachinePrefs();
+          const eligible = eligibleAutoPairHosts({
+            accountHosts: result.hosts,
+            pairedHosts: currentHosts,
+            prefs,
+            installationState: result.installationState,
+          }).filter((item) => !autoPairedAttemptedRef.current.has(item.hostId));
+          if (eligible.length > 0) {
+            setAutoSyncRequest({ session: currentSession, generation: sessionGenerationRef.current });
+          }
+        }
+      } catch (cause) {
+        setError(readableError(cause));
+      } finally {
+        if (!autoSyncInFlightRef.current && pairingHostIdsRef.current.size === 0) {
+          setLoadingMachines(false);
         }
       }
-    } catch (cause) {
-      setError(readableError(cause));
+      if (retryHost && !activeHostRef.current && pendingCredentialHostRef.current?.id === retryHost.id) {
+        await connectHost(retryHost);
+      }
+    })();
+    refreshMachinesInFlightRef.current = run;
+    try {
+      await run;
     } finally {
-      setLoadingMachines(false);
-    }
-    if (retryHost && !activeHostRef.current && pendingCredentialHostRef.current?.id === retryHost.id) {
-      await connectHost(retryHost);
+      if (refreshMachinesInFlightRef.current === run) refreshMachinesInFlightRef.current = null;
     }
   }, [connectHost, loadHosts, refreshCloudSession, setAccountHosts, setInstallationState]);
 
@@ -877,8 +1010,11 @@ export function AppProvider({ children }: PropsWithChildren) {
       // The transport has saved lastConnectedAt and any learned endpoints.
       void loadHosts().catch((cause: unknown) => setError(readableError(cause)));
     });
-    return () => { clearTimeout(summariesTimer); stage(); log(); event(); resumed(); void connectionLogStore.flush(); connection.stop(); };
-  }, [api, connection, loadHosts, refreshHostName, refreshSessions]);
+    const refused = connection.onRefused?.((hostId, transport) => {
+      void handleHostCredentialRefused(hostId, transport);
+    });
+    return () => { clearTimeout(summariesTimer); stage(); log(); event(); resumed(); refused?.(); void connectionLogStore.flush(); connection.stop(); };
+  }, [api, connection, handleHostCredentialRefused, loadHosts, refreshHostName, refreshSessions]);
 
   const syncCloudPush = useCallback(
     async (targetSession: CloudSession, tokenOverride?: string) => {
@@ -1150,10 +1286,12 @@ export function AppProvider({ children }: PropsWithChildren) {
     if (outcome.status !== "unanswered" || !REDEEM_NOT_REACHED.has(outcome.reason)) setOnline(true);
     else refreshNetwork();
     if (outcome.status === "accepted") {
-      sessionGenerationRef.current++;
+      const generation = ++sessionGenerationRef.current;
       if (held.current === hold) held.current = null;
       setError(null);
       setSession(outcome.session);
+      autoPairedAttemptedRef.current.clear();
+      setAutoSyncRequest({ session: outcome.session, generation });
       return { status: "accepted" };
     }
     if (outcome.status === "ticket_dead" && held.current === hold) held.current = null;
@@ -1208,6 +1346,12 @@ export function AppProvider({ children }: PropsWithChildren) {
       else await forgetStoredSession();
       held.current = null;
       setAccessCode(null);
+      setAutoSyncRequest(null);
+      autoPairedAttemptedRef.current.clear();
+      const cleanedPrefs = await clearAccountMachineAutoPairDisabled().catch(() => null);
+      if (cleanedPrefs) setAccountMachinePrefs(cleanedPrefs);
+      setPairingProgress(null);
+      setPairingHostName(null);
       setSession(null);
       setAccountHosts([]);
       setSessions([]);
@@ -1240,7 +1384,9 @@ export function AppProvider({ children }: PropsWithChildren) {
   }, [land, session]);
 
   const pairAvailable = useCallback(async (host: AccountHost) => {
-    if (!session) return;
+    if (!session || pairingHostIdsRef.current.size > 0) return;
+    pairingHostIdsRef.current.add(host.hostId);
+    setPairingHostName(host.displayName);
     setLoadingMachines(true);
     setError(null);
     try {
@@ -1253,14 +1399,138 @@ export function AppProvider({ children }: PropsWithChildren) {
       const { prefs, taken } = await takeAccountMachinePrefs(host.hostId);
       if (taken?.customName) await setHostNames(host.hostId, { customName: taken.customName });
       setAccountMachinePrefs(prefs);
-      await refreshMachines();
+      const storedHosts = await loadHosts();
+      if (!activeHostRef.current) {
+        const target = storedHosts.find((item) => item.id === host.hostId || item.publicKeyB64 === host.hostPublicKeyB64);
+        if (target && !target.disconnectedOnMacAt) await connectHost(target);
+      }
     } catch (cause) {
       setError(readableError(cause));
     } finally {
+      pairingHostIdsRef.current.delete(host.hostId);
       setPairingProgress(null);
+      setPairingHostName(null);
       setLoadingMachines(false);
     }
-  }, [refreshCloudSession, refreshMachines, session, takeBack]);
+  }, [connectHost, loadHosts, refreshCloudSession, session, takeBack]);
+
+  // After a fresh interactive sign-in, automatically discover every computer on
+  // the same account, connect any already-paired host, and request pairing for
+  // online desktop computers so their sessions appear as soon as approved.
+  useEffect(() => {
+    if (!autoSyncRequest) return;
+    const { session: targetSession, generation } = autoSyncRequest;
+    let cancelled = false;
+    const stale = () => cancelled || signingOutRef.current || sessionGenerationRef.current !== generation;
+    const MAX_AUTO_PAIR_CANDIDATES = 5;
+    const MAX_AUTO_PAIR_CONCURRENCY = 3;
+    autoSyncInFlightRef.current = true;
+    void (async () => {
+      setLoadingMachines(true);
+      let pairedAny = false;
+      let lastError: unknown = null;
+      let latestHosts: StoredHost[] = [];
+      try {
+        const result = await discoverMachines(targetSession);
+        if (stale() || !result || !Array.isArray(result.hosts)) return;
+        lastMachinesRefreshAtRef.current = Date.now();
+        setAccountHosts(result.hosts);
+        if (result.installationState) setInstallationState(result.installationState);
+        latestHosts = await readHosts();
+        if (stale()) return;
+        setHosts(latestHosts);
+        if (!activeHostRef.current && latestHosts.length > 0) {
+          const liveKeys = new Set(result.hosts.filter((h) => h.reachability === "live").map((h) => h.hostPublicKeyB64));
+          const preferred = latestHosts
+            .filter((item) => !item.disconnectedOnMacAt)
+            .sort((a, b) => Number(liveKeys.has(b.publicKeyB64)) - Number(liveKeys.has(a.publicKeyB64)) || b.lastConnectedAt - a.lastConnectedAt)[0];
+          if (preferred) await connectHost(preferred);
+        }
+        if (stale()) return;
+        const prefs = await readAccountMachinePrefs();
+        if (stale()) return;
+        const pairedKeys = new Set(latestHosts.map((item) => item.publicKeyB64));
+        // Bound background auto-pair attempts and run with small concurrency so
+        // large accounts with many auto-connect-OFF desktops never head-of-line
+        // block an auto-connect-ON desktop behind 120-150s timeouts.
+        const candidates = eligibleAutoPairHosts({
+          accountHosts: result.hosts,
+          pairedHosts: latestHosts,
+          prefs,
+          installationState: result.installationState,
+        })
+          .filter((host) => !pairingHostIdsRef.current.has(host.hostId) && !autoPairedAttemptedRef.current.has(host.hostId))
+          .sort((a, b) => {
+            const aTime = a.lastSeenAt ? Date.parse(a.lastSeenAt) || 0 : 0;
+            const bTime = b.lastSeenAt ? Date.parse(b.lastSeenAt) || 0 : 0;
+            return bTime - aTime;
+          })
+          .slice(0, MAX_AUTO_PAIR_CANDIDATES);
+
+        let cursor = 0;
+        const runWorker = async () => {
+          while (!stale()) {
+            const host = candidates[cursor++];
+            if (!host) return;
+            if (pairedKeys.has(host.hostPublicKeyB64)) continue;
+            pairingHostIdsRef.current.add(host.hostId);
+            autoPairedAttemptedRef.current.add(host.hostId);
+            setPairingHostName((prev) => prev ?? host.displayName);
+            try {
+              await pairDiscoveredMachine(targetSession, host, (progress) => {
+                if (!stale()) setPairingProgress({ ...progress, hostName: host.displayName });
+              });
+              if (stale()) return;
+              pairedKeys.add(host.hostPublicKeyB64);
+              takeBack(host.hostId);
+              const { prefs: nextPrefs, taken } = await takeAccountMachinePrefs(host.hostId);
+              if (taken?.customName) await setHostNames(host.hostId, { customName: taken.customName });
+              if (!stale()) setAccountMachinePrefs(nextPrefs);
+              latestHosts = await readHosts();
+              if (stale()) return;
+              setHosts(latestHosts);
+              pairedAny = true;
+              if (!activeHostRef.current) {
+                const target = latestHosts.find((item) => item.id === host.hostId || item.publicKeyB64 === host.hostPublicKeyB64);
+                if (target && !target.disconnectedOnMacAt) await connectHost(target);
+              }
+            } catch (cause) {
+              lastError = cause;
+              if (isNotApprovedPairingError(cause) && !stale()) {
+                const nextPrefs = await setAccountMachineAutoPairDisabled(host.hostId, true).catch(() => null);
+                if (nextPrefs && !stale()) setAccountMachinePrefs(nextPrefs);
+              }
+            } finally {
+              pairingHostIdsRef.current.delete(host.hostId);
+              if (!stale() && pairingHostIdsRef.current.size === 0) {
+                setPairingProgress(null);
+                setPairingHostName(null);
+              }
+            }
+          }
+        };
+
+        const workerCount = Math.min(MAX_AUTO_PAIR_CONCURRENCY, candidates.length);
+        await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+        if (stale()) return;
+        if (pairedAny) await loadHosts();
+        if (!pairedAny && lastError && latestHosts.length === 0) setError(readableError(lastError));
+      } catch (cause) {
+        if (!stale() && latestHosts.length === 0) setError(readableError(cause));
+      } finally {
+        autoSyncInFlightRef.current = false;
+        if (!stale()) {
+          setPairingProgress(null);
+          setPairingHostName(null);
+          setLoadingMachines(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+      autoSyncInFlightRef.current = false;
+    };
+  }, [autoSyncRequest, connectHost, loadHosts, setAccountHosts, setInstallationState, takeBack]);
 
   const pairCode = useCallback(async (code: string) => {
     setLoadingMachines(true);
@@ -1376,8 +1646,8 @@ export function AppProvider({ children }: PropsWithChildren) {
     sessions, loadingSessions, sessionsRead, loadingMachines, error,
     get logs() { return connectionLogStore.getSnapshot(); },
     ...actions,
-    signingIn, accessCode, pairingProgress,
-  }), [ready, session, hosts, accountHosts, availableHosts, accountMachinePrefs, installationState, activeHost, dashboardMode, connectionState, sessions, loadingSessions, sessionsRead, loadingMachines, error, actions, signingIn, accessCode, pairingProgress]);
+    signingIn, accessCode, pairingProgress, pairingHostName,
+  }), [ready, session, hosts, accountHosts, availableHosts, accountMachinePrefs, installationState, activeHost, dashboardMode, connectionState, sessions, loadingSessions, sessionsRead, loadingMachines, error, actions, signingIn, accessCode, pairingProgress, pairingHostName]);
 
   return (
     <AppActionsContext.Provider value={actions}>
@@ -1409,6 +1679,10 @@ export function useAppActions(): AppActions {
 /** An error as a screen may say it: the connection's own failures in plain words, never their raw text or an address (#983). */
 const UNREACHABLE = "Couldn’t reach your computer. Check that it is awake and TerminalX is open, then try again.";
 const readableError = (value: unknown) => isTransportError(value) ? UNREACHABLE : value instanceof Error ? value.message.replace(/[A-Za-z0-9_-]{32,}/g, "[redacted]") : "Something went wrong";
+const isNotApprovedPairingError = (value: unknown): boolean =>
+  value instanceof PairingNotApprovedError ||
+  (value instanceof PairingFailure && value.category === "not-approved") ||
+  (value instanceof Error && value.message === NOT_LET_IN);
 
 const isSummaryList = (value: unknown): value is SessionSummary[] => Array.isArray(value) && value.every(isSessionSummary);
 const isSavedVersion = (value: unknown): value is { version: string; count: number } => {

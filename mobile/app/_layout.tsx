@@ -150,6 +150,41 @@ function Navigation() {
     if (route) router.navigate(route);
     else if (opensOnDesk({ pathname, remembersComputer: app.activeHost !== null, fromNotification: response !== null, held: holdId !== null })) router.navigate("/(tabs)/sessions");
   }, [app.activeHost, holdId, navigationReady, pathname, response, router]);
+  // After signing in from the empty Machines screen, jump to Sessions as soon
+  // as the first account computer finishes pairing and connects. Disarm once
+  // the initial post-sign-in discovery/auto-pair finishes so staying on
+  // Machines and later pairing manually never hijacks navigation.
+  const prevSignedInRef = useRef<boolean | null>(null);
+  const openSessionsAfterSignInRef = useRef(false);
+  const sawPostSignInSyncRef = useRef(false);
+  useEffect(() => {
+    if (!navigationReady) return;
+    const signedIn = app.session !== null;
+    if (prevSignedInRef.current === false && signedIn && app.activeHost === null && pathname === "/") {
+      openSessionsAfterSignInRef.current = true;
+      sawPostSignInSyncRef.current = false;
+    }
+    prevSignedInRef.current = signedIn;
+    if (pathname !== "/" || !signedIn) {
+      openSessionsAfterSignInRef.current = false;
+      sawPostSignInSyncRef.current = false;
+      return;
+    }
+    if (!openSessionsAfterSignInRef.current) return;
+    if (app.loadingMachines || app.pairingHostName || app.pairingProgress) {
+      sawPostSignInSyncRef.current = true;
+    }
+    if (app.activeHost !== null && holdId === null) {
+      openSessionsAfterSignInRef.current = false;
+      sawPostSignInSyncRef.current = false;
+      router.navigate("/(tabs)/sessions");
+      return;
+    }
+    if (sawPostSignInSyncRef.current && !app.loadingMachines && !app.pairingHostName && !app.pairingProgress) {
+      openSessionsAfterSignInRef.current = false;
+      sawPostSignInSyncRef.current = false;
+    }
+  }, [app.activeHost, app.loadingMachines, app.pairingHostName, app.pairingProgress, app.session, holdId, navigationReady, pathname, router]);
   const shownFor = useRef<number | null>(null);
   useEffect(() => {
     if (!navigationReady) return;

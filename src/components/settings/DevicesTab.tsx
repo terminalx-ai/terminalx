@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { PairedDeviceList } from "@/components/pairing/PairedDevices";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
-import { openPairPhone, setGuestsMayApprove, setKeepAwake, setRemoteControl, usePairing } from "@/lib/pairing";
+import { openPairPhone, setAutoApproveAccountDevices, setGuestsMayApprove, setKeepAwake, setRemoteControl, usePairing } from "@/lib/pairing";
 import { PrivacyEmptyState } from "./DataPrivacySettings";
 import { RegisteredSetting } from "./settingsRegistry";
 
@@ -24,7 +24,7 @@ function DevicesTabContent() {
     );
   }
 
-  const { remoteControl, keepAwake, guestsMayApprovePermissions } = pairing.status;
+  const { remoteControl, keepAwake, guestsMayApprovePermissions, autoApproveAccountDevices } = pairing.status;
 
   return (
     <div className="flex flex-col gap-6">
@@ -68,6 +68,22 @@ function DevicesTabContent() {
                 </Button>
               </div>
             )}
+          </div>
+
+          <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-2">
+            <RegisteredSetting
+              setting="devices.autoApproveAccount"
+              disabled={!remoteControl}
+              description={!remoteControl ? "Requires remote control to be turned on." : undefined}
+              control={
+                <Switch
+                  aria-label="Auto-connect devices on my account"
+                  checked={remoteControl && autoApproveAccountDevices === true}
+                  disabled={!remoteControl || pairing.remoteControlPending || pairing.busy || pairing.autoApprovePending}
+                  onCheckedChange={(enabled) => void setAutoApproveAccountDevices(enabled)}
+                />
+              }
+            />
           </div>
 
           <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-2">

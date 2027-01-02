@@ -16,9 +16,19 @@ const KEY = "terminalx:mobile:account-machines:v1";
 const entrySchema = z.object({
   customName: z.string().min(1).max(256).optional(),
   hidden: z.literal(true).optional(),
+  autoPairDisabled: z.literal(true).optional(),
 });
 
 export type AccountMachinePrefs = Readonly<Record<string, z.infer<typeof entrySchema>>>;
+
+// Serializes read-modify-write mutations so concurrent 4401 refusals across
+// foreground and secondary pooled hosts never overwrite each other's flags.
+let changes: Promise<unknown> = Promise.resolve();
+function serialize<T>(work: () => Promise<T>): Promise<T> {
+  const next = changes.then(work, work);
+  changes = next.catch(() => undefined);
+  return next;
+}
 
 export async function readAccountMachinePrefs(): Promise<AccountMachinePrefs> {
   const raw = await AsyncStorage.getItem(KEY);
@@ -42,21 +52,51 @@ export function setAccountMachineHidden(hostId: string, hidden: boolean): Promis
   return change(hostId, (entry) => ({ ...entry, hidden: hidden ? true : undefined }));
 }
 
-/** Drop what is remembered about `hostId`, returning what it was (for a machine just paired: its name moves to the pairing, and it is no longer hidden). */
-export async function takeAccountMachinePrefs(hostId: string): Promise<{ prefs: AccountMachinePrefs; taken: AccountMachinePrefs[string] | undefined }> {
-  const current = await readAccountMachinePrefs();
-  const taken = current[hostId];
-  if (!taken) return { prefs: current, taken };
-  const { [hostId]: _dropped, ...rest } = current;
-  await AsyncStorage.setItem(KEY, JSON.stringify(rest));
-  return { prefs: rest, taken };
+/** Suppress automatic pairing attempts for `hostId` (e.g. after desktop revoked or declined it) without hiding it from manual Connect. */
+export function setAccountMachineAutoPairDisabled(hostId: string, disabled: boolean): Promise<AccountMachinePrefs> {
+  return change(hostId, (entry) => ({ ...entry, autoPairDisabled: disabled ? true : undefined }));
 }
 
-async function change(hostId: string, update: (entry: AccountMachinePrefs[string]) => AccountMachinePrefs[string]): Promise<AccountMachinePrefs> {
-  const current = await readAccountMachinePrefs();
-  const next = entrySchema.parse(JSON.parse(JSON.stringify(update(current[hostId] ?? {}))));
-  const { [hostId]: _previous, ...rest } = current;
-  const prefs = Object.keys(next).length ? { ...rest, [hostId]: next } : rest;
-  await AsyncStorage.setItem(KEY, JSON.stringify(prefs));
-  return prefs;
+/** Clear all per-host `autoPairDisabled` flags (e.g. on sign-out so a fresh sign-in starts clean). */
+export function clearAccountMachineAutoPairDisabled(): Promise<AccountMachinePrefs> {
+  return serialize(async () => {
+    const current = await readAccountMachinePrefs();
+    let changed = false;
+    const next: Record<string, z.infer<typeof entrySchema>> = {};
+    for (const [hostId, entry] of Object.entries(current)) {
+      if (entry.autoPairDisabled) {
+        changed = true;
+        const { autoPairDisabled: _dropped, ...rest } = entry;
+        if (Object.keys(rest).length) next[hostId] = rest;
+      } else {
+        next[hostId] = entry;
+      }
+    }
+    if (!changed) return current;
+    await AsyncStorage.setItem(KEY, JSON.stringify(next));
+    return next;
+  });
+}
+
+/** Drop what is remembered about `hostId`, returning what it was (for a machine just paired: its name moves to the pairing, and it is no longer hidden). */
+export function takeAccountMachinePrefs(hostId: string): Promise<{ prefs: AccountMachinePrefs; taken: AccountMachinePrefs[string] | undefined }> {
+  return serialize(async () => {
+    const current = await readAccountMachinePrefs();
+    const taken = current[hostId];
+    if (!taken) return { prefs: current, taken };
+    const { [hostId]: _dropped, ...rest } = current;
+    await AsyncStorage.setItem(KEY, JSON.stringify(rest));
+    return { prefs: rest, taken };
+  });
+}
+
+function change(hostId: string, update: (entry: AccountMachinePrefs[string]) => AccountMachinePrefs[string]): Promise<AccountMachinePrefs> {
+  return serialize(async () => {
+    const current = await readAccountMachinePrefs();
+    const next = entrySchema.parse(JSON.parse(JSON.stringify(update(current[hostId] ?? {}))));
+    const { [hostId]: _previous, ...rest } = current;
+    const prefs = Object.keys(next).length ? { ...rest, [hostId]: next } : rest;
+    await AsyncStorage.setItem(KEY, JSON.stringify(prefs));
+    return prefs;
+  });
 }

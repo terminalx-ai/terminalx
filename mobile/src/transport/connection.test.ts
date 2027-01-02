@@ -754,9 +754,12 @@ describe("a refused credential", () => {
       // report never carries it, because the refusal ends the pairing it would be filed under.
       mocks.refused.set("relay:current", new CredentialRefusedError()); mocks.refused.set("relay:grace", 4404);
       for (const endpoint of [vpn, lan, bonjour]) mocks.refused.set(endpoint, networkDown());
+      const refused: [string, "direct" | "relay"][] = [];
+      connection.onRefused((hostId, transport) => refused.push([hostId, transport]));
       const instance = pairingInstance(owned.id);
       connection.start(owned, relayCredential); await flush();
       expect(isCurrentPairingInstance({ hostId: owned.id, instance })).toBe(false);
+      expect(refused).toEqual([[owned.id, "relay"]]);
       expect(failedDetails()).toHaveLength(1);
       expect(failedDetails()[0]).not.toMatch(/current|grace|device-secret/);
       expect(reported()).toEqual({ events: [], retainedSince: undefined, pairings: [] });
@@ -765,6 +768,8 @@ describe("a refused credential", () => {
 
   it("does not end a pairing made again after the refused attempt began", async () => {
     let refuse!: (error: Error) => void;
+    const refused: string[] = [];
+    connection.onRefused((hostId) => refused.push(hostId));
     mocks.reachable.clear();
     connection.start(owned, relayCredential); await flush();
     const pending = mocks.clients.find((client) => client.options.credential === "current");
@@ -774,6 +779,7 @@ describe("a refused credential", () => {
     const fresh = pairingInstance(owned.id);
     refuse(new CredentialRefusedError()); await flush();
     expect(isCurrentPairingInstance({ hostId: owned.id, instance: fresh })).toBe(true);
+    expect(refused).toEqual([]);
   });
 
   it("abandons LAN and Bonjour paths immediately on cellular after Relay fails while keeping Tailscale grace", async () => {

@@ -449,6 +449,8 @@ pub struct PairingSettings {
     pub keep_awake: bool,
     /// Default for "Guests may approve permissions" when sharing a session (PRO-303).
     pub guests_may_approve_permissions: bool,
+    /// Automatically approve phones signed in to the same TerminalX account without a local prompt.
+    pub auto_approve_account_devices: bool,
 }
 
 impl Default for PairingSettings {
@@ -457,6 +459,7 @@ impl Default for PairingSettings {
             remote_control: None,
             keep_awake: true,
             guests_may_approve_permissions: false,
+            auto_approve_account_devices: false,
         }
     }
 }

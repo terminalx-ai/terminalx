@@ -201,7 +201,9 @@ impl DeviceRegistry {
                 if existing.revoked_at.is_some() {
                     return Ok((false, false));
                 }
-                let allowed = existing.scope == DeviceScope::Driver
+                let auto_admitted = existing.let_in_by.as_ref().is_some_and(|by| by.automatic);
+                let allowed = !auto_admitted
+                    && existing.scope == DeviceScope::Driver
                     && (existing.approved_at.is_some() || existing.last_seen_at.is_some())
                     && (existing.provenance == DeviceProvenance::Explicit || user_id.is_some() && existing.bound_user_id.as_deref() == user_id);
                 if allowed {
@@ -246,6 +248,11 @@ impl DeviceRegistry {
     /// so the code's token alone, with another key, cannot claim it.
     pub fn approve(&self, device_id: &str, fingerprint: &str, public_key: &str) -> Result<()> {
         self.approve_from(device_id, fingerprint, public_key, LetInBy::default())
+    }
+
+    /// Admitted automatically via `auto_approve_account_devices` (revoked if that setting is turned off).
+    pub fn approve_auto(&self, device_id: &str, fingerprint: &str, public_key: &str) -> Result<()> {
+        self.approve_from(device_id, fingerprint, public_key, LetInBy { automatic: true, ..LetInBy::default() })
     }
 
     /// [`Self::approve`], by the person at `let_in_by`.
@@ -363,6 +370,25 @@ impl DeviceRegistry {
                 !matches
             });
             Ok((removed, true))
+        })
+    }
+
+    /// Remove devices admitted automatically via `auto_approve_account_devices`,
+    /// leaving QR-paired and manually approved devices untouched.
+    pub fn remove_auto_approved(&self) -> Result<Vec<DeviceEntry>> {
+        rewrite(|file| {
+            let mut removed = Vec::new();
+            file.devices.retain(|device| {
+                let matches = device.revoked_at.is_none()
+                    && device.provenance == DeviceProvenance::Automatic
+                    && device.let_in_by.as_ref().is_some_and(|by| by.automatic);
+                if matches {
+                    removed.push(device.clone());
+                }
+                !matches
+            });
+            let changed = !removed.is_empty();
+            Ok((removed, changed))
         })
     }
 

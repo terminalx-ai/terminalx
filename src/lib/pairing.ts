@@ -13,6 +13,7 @@ interface PairingState {
   busy: boolean;
   remoteControlPending: boolean;
   remoteControlError: string | null;
+  autoApprovePending: boolean;
   relayRetrying: boolean;
   relayRetryError: string | null;
   generationError: { connectionMode: PairingConnectionMode; message: string } | null;
@@ -29,6 +30,7 @@ const emptyStatus: PairingStatus = {
   remoteControl: false,
   keepAwake: true,
   guestsMayApprovePermissions: false,
+  autoApproveAccountDevices: false,
   lastError: null,
   accountListing: { state: "off" },
 };
@@ -39,6 +41,7 @@ let state: PairingState = {
   busy: false,
   remoteControlPending: false,
   remoteControlError: null,
+  autoApprovePending: false,
   relayRetrying: false,
   relayRetryError: null,
   generationError: null,
@@ -197,6 +200,20 @@ export async function setGuestsMayApprove(enabled: boolean): Promise<void> {
     applyStatus(await api.pairingSetGuestsMayApprove(enabled));
   } catch (error) {
     set({ status: { ...state.status, guestsMayApprovePermissions: previous, lastError: errorMessage(error) } });
+  }
+}
+
+/** Automatically approve mobile devices signed in to the same TerminalX account without prompting. */
+export async function setAutoApproveAccountDevices(enabled: boolean): Promise<void> {
+  if (state.autoApprovePending) return;
+  const previous = state.status.autoApproveAccountDevices === true;
+  set({ autoApprovePending: true, status: { ...state.status, autoApproveAccountDevices: enabled, lastError: null } });
+  try {
+    applyStatus(await api.pairingSetAutoApproveAccountDevices(enabled));
+  } catch (error) {
+    set({ status: { ...state.status, autoApproveAccountDevices: previous, lastError: errorMessage(error) } });
+  } finally {
+    set({ autoApprovePending: false });
   }
 }
 

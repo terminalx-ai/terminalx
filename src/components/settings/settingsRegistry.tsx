@@ -688,6 +688,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#pairing.remoteControl" },
   }),
   defineSetting({
+    id: "devices.autoApproveAccount", section: "devices", title: "Auto-connect devices on my account",
+    description: `Phones signed in to your TerminalX account connect to ${thisComputer} automatically without an approval prompt. Turning this off disconnects and removes auto-connected phones; phones paired by QR code or manual approval stay paired.`,
+    searchTerms: ["devices", "auto", "connect", "approve", "account", "same", "email", "mobile", "phone", "pairing", "pair", "fingerprint", "iphone", "android", "tablet", "revoke"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#pairing.autoApproveAccountDevices" },
+  }),
+  defineSetting({
     id: "devices.keepAwake", section: "devices", title: `Keep ${thisComputer} awake while a phone is connected`,
     description: `Only while ${thisComputer} is plugged in.`,
     searchTerms: ["devices", "keep", "awake", "sleep", "phone", "power", "plugged in"], scope: "user",
