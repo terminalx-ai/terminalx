@@ -13,6 +13,7 @@
 //! connection reaches it: bound to 127.0.0.0/8, ::1, or every address.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use serde::Serialize;
 
@@ -45,6 +46,13 @@ pub struct Process {
 pub fn listening(own_pid: u32) -> Option<Vec<Listener>> {
     let sockets = sockets()?;
     Some(group(sockets, own_pid, describe))
+}
+
+/// Working directories of this user's processes that hold at least one
+/// listening IPv4 or IPv6 TCP socket, deduplicated. `None` where this system
+/// has no native probe so callers can fall back if appropriate.
+pub(crate) fn listening_process_cwds() -> Option<Vec<PathBuf>> {
+    listening_cwds()
 }
 
 /// One listening socket: its port and, when known, the process holding it.
@@ -174,6 +182,51 @@ fn describe(pid: u32) -> Option<Process> {
     })?;
     let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).ok().and_then(|path| path.to_str().map(str::to_string)).and_then(directory);
     Some(Process { name, pid, cwd })
+}
+
+#[cfg(target_os = "linux")]
+fn listening_cwds() -> Option<Vec<PathBuf>> {
+    let v4 = std::fs::read_to_string("/proc/net/tcp").ok()?;
+    let v6 = std::fs::read_to_string("/proc/net/tcp6").unwrap_or_default();
+    let wanted: std::collections::HashSet<u64> = parse_listening_inodes(&v4)
+        .into_iter()
+        .chain(parse_listening_inodes(&v6))
+        .collect();
+    if wanted.is_empty() {
+        return Some(Vec::new());
+    }
+    let pids: std::collections::HashSet<u32> = socket_owners(&wanted).into_values().collect();
+    let mut cwds = std::collections::HashSet::new();
+    for pid in pids {
+        if let Ok(path) = std::fs::read_link(format!("/proc/{pid}/cwd")) {
+            if path.is_absolute() {
+                cwds.insert(path);
+            }
+        }
+    }
+    Some(cwds.into_iter().collect())
+}
+
+/// Socket inodes of every listening TCP socket in a `/proc/net/tcp` or `tcp6`
+/// table, regardless of bound interface, matching `lsof -iTCP -sTCP:LISTEN`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_listening_inodes(table: &str) -> Vec<u64> {
+    const LISTEN: &str = "0A";
+    table
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            if fields.nth(3)? != LISTEN {
+                return None;
+            }
+            fields
+                .nth(5)?
+                .parse::<u64>()
+                .ok()
+                .filter(|inode| *inode != 0)
+        })
+        .collect()
 }
 
 /// Listening sockets in a `/proc/net/tcp` or `tcp6` table that are bound to
@@ -397,18 +450,91 @@ fn sockets() -> Option<Vec<Socket>> {
     Some(sockets)
 }
 
-/// The port of a TCP socket that listens where a loopback connection reaches.
+/// Whether a socket is an IPv4 or IPv6 TCP socket in LISTEN state, matching
+/// `lsof -iTCP -sTCP:LISTEN`.
 #[cfg(target_os = "macos")]
-fn listening_port(socket: &darwin::socket_info) -> Option<u16> {
+fn is_listening_tcp(socket: &darwin::socket_info) -> bool {
     if socket.soi_kind != darwin::SOCKINFO_TCP || !matches!(socket.soi_family, libc::AF_INET | libc::AF_INET6) {
-        return None;
+        return false;
     }
     // SAFETY: `soi_kind` says the TCP member is the one filled.
     let tcp = unsafe { socket.soi_proto.pri_tcp };
-    if tcp.tcpsi_state != darwin::TSI_S_LISTEN {
+    tcp.tcpsi_state == darwin::TSI_S_LISTEN
+}
+
+/// Working directories of this user's processes that hold at least one
+/// listening TCP socket. Breaks on the first listening socket per PID to
+/// avoid inspecting the remaining descriptors once a process qualifies.
+#[cfg(target_os = "macos")]
+fn listening_cwds() -> Option<Vec<PathBuf>> {
+    use std::mem::{size_of, MaybeUninit};
+    // How many processes there are, then the list, with room for a few more.
+    // SAFETY: a null buffer asks only for the count.
+    let estimate = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if estimate <= 0 {
         return None;
     }
-    let ini = tcp.tcpsi_ini;
+    let mut pids = vec![0 as libc::pid_t; estimate as usize + 64];
+    // SAFETY: the buffer holds `pids.len()` pids and its size in bytes is passed.
+    let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * size_of::<libc::pid_t>()) as libc::c_int) };
+    if count <= 0 {
+        return None;
+    }
+    pids.truncate(count as usize);
+
+    let mut cwds = std::collections::HashSet::new();
+    let mut fds: Vec<libc::proc_fdinfo> = Vec::with_capacity(256);
+    for pid in pids.into_iter().filter(|&pid| pid > 0) {
+        // Another user's process answers nothing: it is not this person's.
+        // SAFETY: a null buffer asks only for the size in bytes.
+        let bytes = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+        if bytes <= 0 {
+            continue;
+        }
+        let needed = bytes as usize / size_of::<libc::proc_fdinfo>() + 16;
+        fds.resize(needed, libc::proc_fdinfo { proc_fd: 0, proc_fdtype: 0 });
+        // SAFETY: the buffer holds `fds.len()` entries and its size in bytes is passed.
+        let bytes = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), (fds.len() * size_of::<libc::proc_fdinfo>()) as libc::c_int) };
+        if bytes <= 0 {
+            continue;
+        }
+        let fd_count = (bytes as usize / size_of::<libc::proc_fdinfo>()).min(fds.len());
+        let mut listens = false;
+        for fd in &fds[..fd_count] {
+            if fd.proc_fdtype != libc::PROX_FDTYPE_SOCKET as u32 {
+                continue;
+            }
+            let mut info = MaybeUninit::<darwin::socket_fdinfo>::zeroed();
+            let size = size_of::<darwin::socket_fdinfo>() as libc::c_int;
+            // SAFETY: `info` is `size` bytes, and zeroed memory is a valid value of every field.
+            let read = unsafe { libc::proc_pidfdinfo(pid, fd.proc_fd, darwin::PROC_PIDFDSOCKETINFO, info.as_mut_ptr().cast(), size) };
+            if read != size {
+                continue;
+            }
+            // SAFETY: zero-initialised, then filled by the kernel.
+            let info = unsafe { info.assume_init() };
+            if is_listening_tcp(&info.psi) {
+                listens = true;
+                break;
+            }
+        }
+        if listens {
+            if let Some(dir) = cwd_path(pid) {
+                cwds.insert(dir);
+            }
+        }
+    }
+    Some(cwds.into_iter().collect())
+}
+
+/// The port of a TCP socket that listens where a loopback connection reaches.
+#[cfg(target_os = "macos")]
+fn listening_port(socket: &darwin::socket_info) -> Option<u16> {
+    if !is_listening_tcp(socket) {
+        return None;
+    }
+    // SAFETY: `is_listening_tcp` verified `soi_kind == SOCKINFO_TCP`.
+    let ini = unsafe { socket.soi_proto.pri_tcp.tcpsi_ini };
     let address = ini.insi_laddr;
     let reachable = if ini.insi_vflag & darwin::INI_IPV4 != 0 {
         // `in4in6_addr`: the IPv4 address is the last 4 bytes.
@@ -474,8 +600,10 @@ fn parse_procargs(buffer: &[u8]) -> Option<(String, Vec<String>)> {
 }
 
 #[cfg(target_os = "macos")]
-fn cwd(pid: libc::pid_t) -> Option<String> {
+fn cwd_path(pid: libc::pid_t) -> Option<PathBuf> {
+    use std::ffi::OsStr;
     use std::mem::{size_of, MaybeUninit};
+    use std::os::unix::ffi::OsStrExt;
     let mut info = MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
     let size = size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
     // SAFETY: `info` is `size` bytes, and zeroed memory is a valid value of every field.
@@ -486,10 +614,24 @@ fn cwd(pid: libc::pid_t) -> Option<String> {
     // SAFETY: zero-initialised, then filled by the kernel.
     let info = unsafe { info.assume_init() };
     let bytes: Vec<u8> = info.pvi_cdir.vip_path.iter().flatten().map(|byte| *byte as u8).take_while(|byte| *byte != 0).collect();
-    (!bytes.is_empty()).then(|| String::from_utf8_lossy(&bytes).into_owned())
+    if bytes.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(OsStr::from_bytes(&bytes));
+    path.is_absolute().then_some(path)
+}
+
+#[cfg(target_os = "macos")]
+fn cwd(pid: libc::pid_t) -> Option<String> {
+    cwd_path(pid).map(|path| path.to_string_lossy().into_owned())
 }
 
 // --- Elsewhere ---------------------------------------------------------------
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn listening_cwds() -> Option<Vec<PathBuf>> {
+    None
+}
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn sockets() -> Option<Vec<Socket>> {
@@ -579,6 +721,22 @@ mod tests {
         assert_eq!(parse_procargs(&[1, 0]), None);
     }
 
+    #[test]
+    fn listening_inodes_include_every_listening_tcp_socket_regardless_of_interface() {
+        let v4 = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+                  0: 0100007F:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 101 1 0\n\
+                  1: 0A00000A:2000 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 202 1 0\n\
+                  2: 0100007F:C350 0100007F:0BB8 01 00000000:00000000 00:00000000 00000000  1000        0 303 1 0\n\
+                  3: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 0 1 0\n";
+        assert_eq!(parse_listening_inodes(v4), vec![101, 202]);
+
+        let v6 = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+                  0: 000080FE00000000FF005450B6AD1DFE:0050 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 404 1 0\n\
+                  1: 00000000000000000000000001000000:1F91 00000000000000000000000000000000:0000 0A 0 0 0\n";
+        assert_eq!(parse_listening_inodes(v6), vec![404]);
+        assert!(parse_listening_inodes("garbage\nmore garbage").is_empty());
+    }
+
     /// This test process's own listener is found, named and left out when it
     /// is the runtime's.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -594,5 +752,20 @@ mod tests {
         assert!(!process.name.is_empty());
         assert!(process.cwd.as_deref().is_some_and(|cwd| cwd.starts_with('/')), "{process:?}");
         assert!(listening(own).unwrap().iter().all(|listener| listener.port != port), "the runtime's own port is left out");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn listening_process_cwds_includes_this_process_working_directory() {
+        let _listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let expected = crate::paths::canonicalize(std::env::current_dir().unwrap()).unwrap();
+        let cwds = listening_process_cwds().expect("this system supports native listening cwd probing");
+        let unique: std::collections::HashSet<&PathBuf> = cwds.iter().collect();
+        assert_eq!(unique.len(), cwds.len(), "returned working directories should be deduplicated");
+        let found = cwds
+            .iter()
+            .filter_map(|path| crate::paths::canonicalize(path).ok())
+            .any(|path| path == expected);
+        assert!(found, "expected test process cwd {expected:?} in {cwds:?}");
     }
 }
