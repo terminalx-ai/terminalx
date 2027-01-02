@@ -450,3 +450,258 @@ fn a_text_that_is_too_long_is_refused_with_its_length_the_limit_and_what_to_do()
     assert_eq!(read(&bot.id).unwrap().items[0].activity.len(), before);
     comment(&sink, &bot, &as_bot(), 1, &"é".repeat(TEXT_CHARS)).unwrap();
 }
+
+fn disk_reads() -> u64 {
+    TEST_DISK_READS.with(|reads| reads.get())
+}
+
+fn reset_disk_reads() {
+    TEST_DISK_READS.with(|reads| reads.set(0));
+}
+
+#[test]
+fn cache_serves_repeated_reads_and_invalidates_on_writes_atomic_rename_delete_and_corrupt_files() {
+    let _home = crate::store::temp_home();
+    let bot_id = "cache-bot-1";
+    let file_path = path(bot_id).unwrap();
+    reset_disk_reads();
+
+    // Missing file: returns empty list with zero disk reads.
+    let empty_a = read_cached(bot_id).unwrap();
+    let empty_b = read_cached(bot_id).unwrap();
+    assert!(empty_a.items.is_empty() && empty_a.revision == 0 && empty_a.unreadable == 0);
+    assert!(Arc::ptr_eq(&empty_a, &empty_b));
+    assert_eq!(disk_reads(), 0);
+
+    // Seed with one readable item and one unreadable record to verify partial-record resilience.
+    std::fs::create_dir_all(file_path.parent().unwrap()).unwrap();
+    let make_payload = |title: &str, revision: u64| {
+        serde_json::to_vec_pretty(&json!({
+            "version": 1,
+            "next": 2,
+            "revision": revision,
+            "items": [
+                {
+                    "number": 1,
+                    "title": title,
+                    "state": "inProgress",
+                    "created": "2027-01-01T10:00:00Z",
+                    "modified": "2027-01-01T10:00:00Z"
+                },
+                {
+                    "number": "not-a-number",
+                    "title": "Malformed record from newer build"
+                }
+            ]
+        }))
+        .unwrap()
+    };
+    let payload_a = make_payload("Alpha", 1);
+    std::fs::write(&file_path, &payload_a).unwrap();
+
+    // First read parses from disk once; repeated reads hit the cache and share the exact Arc.
+    let first = read_cached(bot_id).unwrap();
+    assert_eq!(disk_reads(), 1);
+    assert_eq!((first.revision, first.items.len(), first.unreadable), (1, 1, 1));
+    assert_eq!(first.items[0].title, "Alpha");
+    let second = read_cached(bot_id).unwrap();
+    assert_eq!(disk_reads(), 1, "unchanged file must hit cache without disk reads");
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(read(bot_id).unwrap().items[0].title, "Alpha");
+    assert_eq!(disk_reads(), 1, "read() reuses the cached snapshot");
+
+    // External same-size, same-second atomic rename must invalidate immediately.
+    let payload_b = make_payload("Bravo", 1);
+    assert_eq!(payload_a.len(), payload_b.len(), "payloads must have identical byte length");
+    let sibling = file_path.with_extension("atomic-swap");
+    std::fs::write(&sibling, &payload_b).unwrap();
+    std::fs::rename(&sibling, &file_path).unwrap();
+
+    let after_rename = read_cached(bot_id).unwrap();
+    assert_eq!(disk_reads(), 2, "same-size atomic rename must invalidate cache");
+    assert_eq!((after_rename.items[0].title.as_str(), after_rename.unreadable), ("Bravo", 1));
+    let cached_again = read_cached(bot_id).unwrap();
+    assert_eq!(disk_reads(), 2);
+    assert!(Arc::ptr_eq(&after_rename, &cached_again));
+
+    // Writes through the API warm the cache directly without forcing a re-parse on the next read.
+    change_within(None, bot_id, BOT_WRITE_BYTES, |items, _| {
+        items[0].title = "Charlie".into();
+        Ok(())
+    })
+    .unwrap();
+    let after_api_write = read_cached(bot_id).unwrap();
+    assert_eq!(disk_reads(), 2, "API write should populate the cache cleanly");
+    assert_eq!((after_api_write.revision, after_api_write.items[0].title.as_str(), after_api_write.unreadable), (2, "Charlie", 1));
+
+    // Corrupt JSON invalidates the cache and returns an error.
+    std::fs::write(&file_path, b"{corrupt json").unwrap();
+    assert!(read_cached(bot_id).is_err());
+    assert_eq!(disk_reads(), 3);
+
+    // Replacing with valid JSON recovers cleanly.
+    std::fs::write(&file_path, &payload_a).unwrap();
+    let recovered = read_cached(bot_id).unwrap();
+    assert_eq!(disk_reads(), 4);
+    assert_eq!(recovered.items[0].title, "Alpha");
+
+    // Replacing the file with a symlink (Unix) invalidates the cache and refuses to read it.
+    #[cfg(unix)]
+    {
+        let target = file_path.with_extension("target");
+        std::fs::write(&target, &payload_a).unwrap();
+        std::fs::remove_file(&file_path).unwrap();
+        std::os::unix::fs::symlink(&target, &file_path).unwrap();
+        let err = read_cached(bot_id).unwrap_err();
+        assert!(format!("{err:#}").contains("not a regular file"), "{err:#}");
+        std::fs::remove_file(&file_path).unwrap();
+        std::fs::remove_file(&target).unwrap();
+    }
+
+    // Restoring and trashing the bot's folder invalidates the cache and returns empty.
+    std::fs::write(&file_path, &payload_b).unwrap();
+    assert_eq!(read_cached(bot_id).unwrap().items[0].title, "Bravo");
+    trash(bot_id).unwrap();
+    let after_trash = read_cached(bot_id).unwrap();
+    assert!(after_trash.items.is_empty() && after_trash.revision == 0);
+}
+
+#[test]
+fn cache_evicts_oldest_entries_beyond_capacity() {
+    let stamp = FileStamp {
+        len: 10,
+        modified: None,
+        #[cfg(unix)]
+        dev: 1,
+        #[cfg(unix)]
+        ino: 1,
+        #[cfg(unix)]
+        ctime: 0,
+        #[cfg(unix)]
+        ctime_nsec: 0,
+    };
+    let prefix = format!("evict-test-{}", uuid::Uuid::now_v7());
+    for i in 0..=(MAX_CACHE_ENTRIES + 8) {
+        insert_cache(PathBuf::from(format!("/{prefix}/{i}/items.json")), stamp, Arc::clone(&EMPTY_LIST));
+    }
+    let len = LIST_CACHE.lock().unwrap_or_else(|e| e.into_inner()).by_path.len();
+    assert!(len <= MAX_CACHE_ENTRIES, "cache grew to {len} > {MAX_CACHE_ENTRIES}");
+    // Clean up synthetic entries inserted by this test.
+    LIST_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .by_path
+        .retain(|key, _| !key.to_string_lossy().contains(&prefix));
+}
+
+#[test]
+#[ignore]
+fn bench_items_read_polling() {
+    let _home = crate::store::temp_home();
+    let notes = "Detailed context and verification notes for this task. ".repeat(8);
+    let make_items_json = |num_items: usize| -> Vec<u8> {
+        let items: Vec<Value> = (1..=num_items as u64)
+            .map(|i| {
+                json!({
+                    "number": i,
+                    "title": format!("Work item #{i}: investigate pipeline failure on branch feat-{i}"),
+                    "summary": notes,
+                    "state": if i <= 20 { "inProgress" } else { "done" },
+                    "askedBy": OWNER,
+                    "addedBy": if i % 3 == 0 { OWNER } else { "bench-bot" },
+                    "created": "2027-01-01T10:00:00Z",
+                    "modified": "2027-01-01T11:30:00Z",
+                    "closed": if i > 20 { Some("2027-01-01T12:00:00Z") } else { None },
+                    "activity": [
+                        { "at": "2027-01-01T10:05:00Z", "by": "bench-bot", "kind": "added", "text": "Started work on branch and ran checks." },
+                        { "at": "2027-01-01T11:30:00Z", "by": "bench-bot", "kind": "comment", "text": "Updated PR with fixes and verified CI green." }
+                    ],
+                    "links": [{ "kind": "session", "target": format!("sess-{i}") }],
+                    "undelivered": [],
+                    "checkBack": if i <= 5 {
+                        Some(json!({ "at": "2027-01-02T00:00:00Z", "onReport": true, "session": format!("sess-{i}") }))
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect();
+        serde_json::to_vec_pretty(&json!({
+            "version": 1,
+            "revision": 42,
+            "next": num_items + 1,
+            "items": items
+        }))
+        .unwrap()
+    };
+
+    for (label, num_bots, items_per_bot, ticks) in [
+        ("NORMAL_5BOTS_50ITEMS", 5usize, 50usize, 20usize),
+        ("BAD_20BOTS_500ITEMS", 20usize, 500usize, 20usize),
+    ] {
+        let payload = make_items_json(items_per_bot);
+        let mut bot_ids = Vec::with_capacity(num_bots);
+        let mut total_bytes = 0usize;
+        for b in 0..num_bots {
+            let id = format!("bench-{label}-{b}").to_lowercase().replace('_', "-");
+            let file_path = path(&id).unwrap();
+            std::fs::create_dir_all(file_path.parent().unwrap()).unwrap();
+            std::fs::write(&file_path, &payload).unwrap();
+            total_bytes += payload.len();
+            bot_ids.push(id);
+        }
+
+        // Cold-to-warm polling via read_cached() (the hot path used by check_backs_due / upkeep / listing).
+        reset_disk_reads();
+        let start = std::time::Instant::now();
+        let mut open_count = 0usize;
+        for _ in 0..ticks {
+            for id in &bot_ids {
+                let list = read_cached(id).unwrap();
+                open_count += list.items.iter().filter(|item| !item.state.closed()).count();
+            }
+        }
+        let cached_total_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let cold_reads = disk_reads();
+
+        // Steady-state warm ticks via read_cached() (zero disk reads, zero JSON parses, zero clones).
+        reset_disk_reads();
+        let start_warm = std::time::Instant::now();
+        let mut warm_open = 0usize;
+        for _ in 0..ticks {
+            for id in &bot_ids {
+                let list = read_cached(id).unwrap();
+                warm_open += list.items.iter().filter(|item| !item.state.closed()).count();
+            }
+        }
+        let cached_warm_ms = start_warm.elapsed().as_secs_f64() * 1000.0;
+        let warm_reads = disk_reads();
+
+        // Owned read() API (backwards-compatible clone from cache).
+        let start_owned = std::time::Instant::now();
+        let mut owned_open = 0usize;
+        for _ in 0..ticks {
+            for id in &bot_ids {
+                let list = read(id).unwrap();
+                owned_open += list.items.iter().filter(|item| !item.state.closed()).count();
+            }
+        }
+        let owned_ms = start_owned.elapsed().as_secs_f64() * 1000.0;
+
+        println!(
+            "[BENCH ITEMS read_cached() cold+warm] {label}: bots={num_bots} items={items_per_bot} total={:.2}MB ticks={ticks} disk_reads={cold_reads} open={open_count} elapsed={cached_total_ms:.2}ms ({:.2}ms/tick)",
+            total_bytes as f64 / (1024.0 * 1024.0),
+            cached_total_ms / ticks as f64
+        );
+        println!(
+            "[BENCH ITEMS read_cached() warm-only] {label}: bots={num_bots} items={items_per_bot} total={:.2}MB ticks={ticks} disk_reads={warm_reads} open={warm_open} elapsed={cached_warm_ms:.2}ms ({:.3}ms/tick)",
+            total_bytes as f64 / (1024.0 * 1024.0),
+            cached_warm_ms / ticks as f64
+        );
+        println!(
+            "[BENCH ITEMS read() owned]            {label}: bots={num_bots} items={items_per_bot} total={:.2}MB ticks={ticks} open={owned_open} elapsed={owned_ms:.2}ms ({:.2}ms/tick)",
+            total_bytes as f64 / (1024.0 * 1024.0),
+            owned_ms / ticks as f64
+        );
+    }
+}

@@ -1245,7 +1245,7 @@ pub fn restore(host: &Host<'_>, sink: &dyn EventSink, id: &str, now: DateTime<Ut
     let exists = git::run(&root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{}", record.branch)]).is_ok();
     let sparse = record.sparse_checkout.as_deref();
     // Another repository's code whose setup nobody has started: as it was.
-    let held = index::load()?.iter().any(|session| record.sessions_kept.contains(&session.id) && crate::outside_code::held(session));
+    let held = index::stored()?.iter().any(|session| record.sessions_kept.contains(&session.id) && crate::outside_code::held(session));
     if exists {
         git::worktree_add(&root, &["--", target, &record.branch], &path, sparse, None, !held)?;
     } else {

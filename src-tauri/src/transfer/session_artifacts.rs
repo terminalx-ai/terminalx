@@ -544,8 +544,8 @@ pub fn discover_session_artifact_sources(
     let mut codex_seen: BTreeSet<PathBuf> = BTreeSet::new();
     let mut checkpoint_seen: BTreeSet<PathBuf> = BTreeSet::new();
 
-    let sessions = crate::store::index::load().unwrap_or_default();
-    for session in sessions {
+    let stored = crate::store::index::stored().ok();
+    for session in stored.as_deref().unwrap_or(&[]) {
         if let Some(wanted_id) = session_id {
             if session.id != wanted_id {
                 continue;

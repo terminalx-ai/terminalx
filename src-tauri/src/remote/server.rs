@@ -1435,7 +1435,7 @@ impl WorkspaceRpc {
 
     /// A session as it is sent: on a machine it names its project.
     fn session_wire(&self, session: &SessionEntry, ids: Option<&HashMap<String, String>>) -> Value {
-        self.session_wire_with(session, ids, None)
+        self.session_wire_with(session, ids, None, None)
     }
 
     /// Whether `peer` is told which account each tab runs on: a label can be
@@ -1447,14 +1447,25 @@ impl WorkspaceRpc {
     /// A session as it is sent. Given `accounts` (a machine, to a manage
     /// connection) each tab names the account it runs on when its agent has
     /// several there (`machine/8`, PRO-408); it holds what was read for the
-    /// sessions sent together.
-    fn session_wire_with(&self, session: &SessionEntry, ids: Option<&HashMap<String, String>>, accounts: Option<&mut super::machine_session::Accounts>) -> Value {
+    /// sessions sent together. Given `checkouts`, machine checkout discovery
+    /// and verification are reused across the sessions sent in one pass.
+    fn session_wire_with(
+        &self,
+        session: &SessionEntry,
+        ids: Option<&HashMap<String, String>>,
+        accounts: Option<&mut super::machine_session::Accounts>,
+        checkouts: Option<&mut machine::SessionCheckoutPass>,
+    ) -> Value {
         let mut value = json!(session);
         if let (Scope::Machine { projects, .. }, Some(ids), Some(fields)) = (&self.scope, ids, value.as_object_mut()) {
             let id = ids.get(&session.project_path);
             fields.insert("projectId".into(), json!(id));
-            let checkout = id.and_then(|id| projects.get_at(id, &session.project_path).ok())
-                .and_then(|project| project.session_checkout(session));
+            let checkout = match checkouts {
+                Some(pass) => id.and_then(|id| pass.session_checkout_for_machine(projects, id, &session.project_path, session)),
+                None => id
+                    .and_then(|id| projects.get_at(id, &session.project_path).ok())
+                    .and_then(|project| project.session_checkout(session)),
+            };
             let (file_root, repository) = checkout.map_or((None, None), |(root, repo)| (Some(root), repo));
             fields.insert("fileRoot".into(), json!(file_root));
             fields.insert("fileRepository".into(), json!(repository));
@@ -1767,7 +1778,11 @@ impl WorkspaceRpc {
 
         let empty_frame = need_empty.then(|| SerializedFrame::from_event_ref("session.sessions", &SessionsParams { sessions: &[] }));
         let (plain_frame, labelled_frame) = if need_plain || need_labelled {
-            let mut wire: Vec<Value> = sessions.iter().map(|session| self.session_wire_with(session, ids.as_ref(), None)).collect();
+            let mut checkouts = machine::SessionCheckoutPass::default();
+            let mut wire: Vec<Value> = sessions
+                .iter()
+                .map(|session| self.session_wire_with(session, ids.as_ref(), None, Some(&mut checkouts)))
+                .collect();
             let plain = need_plain.then(|| SerializedFrame::from_event_ref("session.sessions", &SessionsParams { sessions: &wire }));
             // The same list naming each tab's account, for the connections that manage the machine.
             let labelled = need_labelled.then(|| {
@@ -4618,7 +4633,7 @@ impl WorkspaceRpc {
             client_request_id: String,
         }
         let p: Params = parse(params)?;
-        let before = index::load().map_err(RpcError::internal)?;
+        let before = index::stored().map_err(RpcError::internal)?;
         let report = |progress: &Progress| peer.notify("cleanup.progress", json!(OfRun { run: &p.client_request_id, progress }));
         // Each worktree is fenced from its last inspection to its removal, and
         // the sessions `stop_agents_confirmed` stops through their filing
@@ -4683,7 +4698,12 @@ impl WorkspaceRpc {
     fn session_list(&self, peer: &Peer) -> Result<Value, RpcError> {
         let ids = self.project_ids();
         let mut accounts = self.sees_accounts(peer).then(super::machine_session::Accounts::default);
-        let sessions: Vec<Value> = self.visible_sessions(peer)?.iter().map(|session| self.session_wire_with(session, ids.as_ref(), accounts.as_mut())).collect();
+        let mut checkouts = machine::SessionCheckoutPass::default();
+        let sessions: Vec<Value> = self
+            .visible_sessions(peer)?
+            .iter()
+            .map(|session| self.session_wire_with(session, ids.as_ref(), accounts.as_mut(), Some(&mut checkouts)))
+            .collect();
         Ok(json!({ "sessions": sessions }))
     }
 
@@ -4693,13 +4713,13 @@ impl WorkspaceRpc {
         let ids = self.project_ids();
         if let Ok(manager) = self.manager() {
             if session.branch.is_some() {
-                let mut stored = index::load().map_err(RpcError::internal)?;
-                stored.retain(|other| {
+                let stored = index::matching(|other| {
                     other.id != session.id
                         && !other.archived
                         && other.branch == session.branch
                         && self.owns(&other.project_path, ids.as_ref())
-                });
+                })
+                .map_err(RpcError::internal)?;
                 manager.annotate_row_statuses_among(std::slice::from_mut(&mut session), &stored);
             } else {
                 manager.annotate_row_statuses_among(std::slice::from_mut(&mut session), &[]);
@@ -5110,9 +5130,9 @@ impl WorkspaceRpc {
         let after = params.get("after").and_then(Value::as_str).unwrap_or("");
         let reviewers = crate::issue_pipeline::store::reviewer_sessions().map_err(RpcError::internal)?;
         let projects = self.project_ids();
-        let mut ids: Vec<_> = index::load().map_err(RpcError::internal)?.into_iter()
+        let mut ids: Vec<_> = index::stored().map_err(RpcError::internal)?.iter()
             .filter(|session| self.owns(&session.project_path, projects.as_ref()) && session.id.as_str() > after && reviewers.contains(&session.id))
-            .map(|session| session.id).collect();
+            .map(|session| session.id.clone()).collect();
         ids.sort();
         let more = ids.len() > 500;
         ids.truncate(500);
@@ -7014,7 +7034,7 @@ impl WorkspaceRpc {
             stale_grace_seconds: u64,
         }
         let p: Params = parse(params)?;
-        let before = index::load().map_err(RpcError::internal)?;
+        let before = index::stored().map_err(RpcError::internal)?;
         let swept = self
             .with_cleanup_host(|host| {
                 let scope = crate::merged_cleanup::Scope {
@@ -7034,7 +7054,7 @@ impl WorkspaceRpc {
         // worktree, as after `session.delete`.
         let deleted: HashSet<&String> = swept.statuses.iter().filter_map(|status| status.record.as_ref()).flat_map(|record| &record.sessions_deleted).collect();
         if !deleted.is_empty() {
-            let removed: Vec<SessionEntry> = before.into_iter().filter(|session| deleted.contains(&session.id)).collect();
+            let removed: Vec<SessionEntry> = before.iter().filter(|session| deleted.contains(&session.id)).cloned().collect();
             self.forget_deleted_sessions(&removed);
         }
         Ok(json!({ "statuses": swept.statuses, "unreadable": swept.unreadable }))
@@ -7140,10 +7160,12 @@ impl WorkspaceRpc {
     }
 
     fn session_close(&self, params: Value) -> Result<Value, RpcError> {
-        let session = index::load()
+        let session_id = params.get("sessionId").and_then(Value::as_str);
+        let session = session_id
+            .map(index::find_stored)
+            .transpose()
             .map_err(RpcError::internal)?
-            .into_iter()
-            .find(|session| Some(session.id.as_str()) == params.get("sessionId").and_then(Value::as_str))
+            .flatten()
             .filter(|session| self.owns(&session.project_path, None))
             .ok_or_else(|| RpcError::not_found("no such session"))?;
         let only = params.get("tabId").and_then(Value::as_str);

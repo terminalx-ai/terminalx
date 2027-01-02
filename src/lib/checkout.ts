@@ -1,6 +1,78 @@
+import { isWindowsPath } from "@/lib/paths";
 import type { SessionEntry, Workspace } from "@/types/session";
 
-const canon = (path: string) => path.replace(/\/+$/, "");
+/**
+ * Canonicalize a checkout path for equality lookups across POSIX and Windows:
+ * strips trailing separators (preserving bare roots like `/` and `c:/`), and
+ * normalizes separator direction and case on Windows drive and UNC paths.
+ */
+export function canonicalCheckoutPath(path: string): string {
+  if (isWindowsPath(path)) {
+    const normalized = path.replace(/\\/g, "/").toLowerCase();
+    const trimmed = normalized.replace(/\/+$/, "");
+    if (/^[a-z]:$/.test(trimmed) && trimmed.length < normalized.length) return `${trimmed}/`;
+    return trimmed || normalized;
+  }
+  const trimmed = path.replace(/\/+$/, "");
+  return trimmed || (path ? "/" : path);
+}
+
+interface WorkspaceIndex {
+  length: number;
+  main: Workspace | undefined;
+  byPath: Map<string, Workspace>;
+  mainByPath: Map<string, Workspace>;
+  worktreeByPath: Map<string, Workspace>;
+  byBranch: Map<string, Workspace>;
+}
+
+const workspaceIndexCache = new WeakMap<readonly Workspace[], WorkspaceIndex>();
+
+/** Index a project's workspace listing once per array reference so per-session lookups stay O(1) while preserving first-match `.find()` order. */
+function indexWorkspaces(workspaces: readonly Workspace[]): WorkspaceIndex {
+  const cached = workspaceIndexCache.get(workspaces);
+  if (cached && cached.length === workspaces.length) return cached;
+  let main: Workspace | undefined;
+  const byPath = new Map<string, Workspace>();
+  const mainByPath = new Map<string, Workspace>();
+  const worktreeByPath = new Map<string, Workspace>();
+  const byBranch = new Map<string, Workspace>();
+  for (let i = 0; i < workspaces.length; i++) {
+    const workspace = workspaces[i];
+    if (workspace.isMain && main === undefined) main = workspace;
+    const key = canonicalCheckoutPath(workspace.path);
+    if (!byPath.has(key)) byPath.set(key, workspace);
+    if (workspace.isMain) {
+      if (!mainByPath.has(key)) mainByPath.set(key, workspace);
+    } else if (!worktreeByPath.has(key)) {
+      worktreeByPath.set(key, workspace);
+    }
+    if (workspace.branch != null && !byBranch.has(workspace.branch)) {
+      byBranch.set(workspace.branch, workspace);
+    }
+  }
+  const index: WorkspaceIndex = { length: workspaces.length, main, byPath, mainByPath, worktreeByPath, byBranch };
+  workspaceIndexCache.set(workspaces, index);
+  return index;
+}
+
+/** First workspace in `workspaces` whose canonical path matches `path` (O(1) via WeakMap index). */
+export function findCheckoutByPath(workspaces: readonly Workspace[] | undefined, path: string): Workspace | undefined {
+  if (!workspaces?.length) return undefined;
+  return indexWorkspaces(workspaces).byPath.get(canonicalCheckoutPath(path));
+}
+
+/** First main checkout (`isMain`) in `workspaces` (O(1) via WeakMap index). */
+export function findMainCheckout(workspaces: readonly Workspace[] | undefined): Workspace | undefined {
+  if (!workspaces?.length) return undefined;
+  return indexWorkspaces(workspaces).main;
+}
+
+/** First workspace in `workspaces` checked out on `branch` (O(1) via WeakMap index). */
+export function findCheckoutByBranch(workspaces: readonly Workspace[] | undefined, branch: string): Workspace | undefined {
+  if (!workspaces?.length) return undefined;
+  return indexWorkspaces(workspaces).byBranch.get(branch);
+}
 
 /**
  * What a session's own worktree has checked out now, as the last workspace
@@ -11,7 +83,9 @@ const canon = (path: string) => path.replace(/\/+$/, "");
  */
 export function worktreeCheckout(session: SessionEntry, workspaces: Record<string, Workspace[]>): Workspace | undefined {
   if (!session.worktreeName || session.worktreeRemoved) return undefined;
-  return (workspaces[session.projectPath] ?? []).find((workspace) => !workspace.isMain && canon(workspace.path) === canon(session.cwd));
+  const list = workspaces[session.projectPath];
+  if (!list?.length) return undefined;
+  return indexWorkspaces(list).worktreeByPath.get(canonicalCheckoutPath(session.cwd));
 }
 
 /**
@@ -21,7 +95,9 @@ export function worktreeCheckout(session: SessionEntry, workspaces: Record<strin
  */
 export function rootCheckout(session: SessionEntry, workspaces: Record<string, Workspace[]>): Workspace | undefined {
   if (session.worktreeName || session.worktreeRemoved) return undefined;
-  return (workspaces[session.projectPath] ?? []).find((workspace) => workspace.isMain && canon(workspace.path) === canon(session.cwd));
+  const list = workspaces[session.projectPath];
+  if (!list?.length) return undefined;
+  return indexWorkspaces(list).mainByPath.get(canonicalCheckoutPath(session.cwd));
 }
 
 /**
@@ -49,14 +125,35 @@ export function checkoutLabel(checkout: Pick<Workspace, "branch" | "head">): str
  * A removed workspace's is the branch it had.
  */
 export function conversationBranch(session: SessionEntry, chatsPath: string | null, workspaces: Record<string, Workspace[]>): string | null {
-  if (chatsPath != null && canon(session.projectPath) === canon(chatsPath)) return session.link?.branch ?? null;
+  if (chatsPath != null && canonicalCheckoutPath(session.projectPath) === canonicalCheckoutPath(chatsPath)) return session.link?.branch ?? null;
   if (session.worktreeRemoved) return session.removedWorkspace?.branch ?? null;
   if (session.worktreeName) {
     const own = worktreeCheckout(session, workspaces);
     return (own && checkoutLabel(own)) ?? session.branch ?? session.worktreeName;
   }
-  const checkout = (workspaces[session.projectPath] ?? []).find((workspace) => canon(workspace.path) === canon(session.cwd));
-  return session.link?.branch ?? session.branch ?? checkout?.branch ?? null;
+  const knownBranch = session.link?.branch ?? session.branch;
+  if (knownBranch != null) return knownBranch;
+  const checkout = findCheckoutByPath(workspaces[session.projectPath], session.cwd);
+  return checkout?.branch ?? null;
+}
+
+const worktreeBaseSessionCache = new WeakMap<readonly SessionEntry[], { length: number; byPath: Map<string, SessionEntry> }>();
+
+function worktreeBaseSessionFor(sessions: readonly SessionEntry[], path: string): SessionEntry | undefined {
+  if (!sessions.length) return undefined;
+  let cached = worktreeBaseSessionCache.get(sessions);
+  if (!cached || cached.length !== sessions.length) {
+    const byPath = new Map<string, SessionEntry>();
+    for (let i = 0; i < sessions.length; i++) {
+      const session = sessions[i];
+      if (!session.worktreeBase?.commit) continue;
+      const key = canonicalCheckoutPath(session.cwd);
+      if (!byPath.has(key)) byPath.set(key, session);
+    }
+    cached = { length: sessions.length, byPath };
+    worktreeBaseSessionCache.set(sessions, cached);
+  }
+  return cached.byPath.get(canonicalCheckoutPath(path));
 }
 
 /**
@@ -72,6 +169,6 @@ export function branchMerged(workspace: Workspace, sessions: SessionEntry[]): bo
   if (workspace.isMain || !workspace.branch) return false;
   if (workspace.state === "merged") return true;
   if (workspace.state !== "clean" || !workspace.head) return false;
-  const made = sessions.find((session) => session.worktreeBase?.commit && canon(session.cwd) === canon(workspace.path));
+  const made = worktreeBaseSessionFor(sessions, workspace.path);
   return !!made?.worktreeBase && made.worktreeBase.commit !== workspace.head;
 }

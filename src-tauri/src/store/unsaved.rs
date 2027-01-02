@@ -252,8 +252,8 @@ fn deleted(path: &Path) -> bool {
     let name = |path: Option<&Path>| path.and_then(Path::file_name).and_then(|name| name.to_str()).map(str::to_owned);
     let (Some(session), Some(file)) = (name(path.parent()), name(Some(path))) else { return false };
     let tab = file.split('.').next().unwrap_or_default();
-    let (Ok(sessions), Ok(tabs)) = (index::load(), index::tab_state()) else { return false };
-    !sessions.iter().any(|entry| entry.id == session && entry.tab(tab).is_some())
+    let (Ok(sessions), Ok(tabs)) = (index::stored(), index::tab_state()) else { return false };
+    !sessions.by_id(&session).is_some_and(|entry| entry.tab(tab).is_some())
         && !tabs.closed.iter().any(|closed| closed.session_id == session && closed.tab.id == tab)
 }
 

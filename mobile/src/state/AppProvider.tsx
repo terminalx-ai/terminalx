@@ -7,7 +7,7 @@ import { usePrefetchSetting } from "../data/prefetch-setting";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import NetInfo from "@react-native-community/netinfo";
 import { AppState, Linking } from "react-native";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type PropsWithChildren } from "react";
 import type { AccessCodeAnswer, AccessCodeRequest } from "../auth/access-code";
 import { beginSignIn, finishSignIn, forgetStoredSession, readSession, redeemHeldAccessCode, refreshStoredSession, signOut as revokeCloudSession, type SignInResult } from "../auth/native";
 import { AUTH_CONFIG, isAuthCallbackUrl, REDEEM_NOT_REACHED, revokeSession, type AccessHold, type CloudSession } from "../auth/protocol";
@@ -43,10 +43,11 @@ import { pairFromOffer, recoverPendingPairing, type PairingProgress } from "../p
 import { extractPairingNameFromUrl, parsePairingCodeOrThrow } from "../pairing/parse";
 import { readHostCredential, readHosts, removeHost, setHostKind, setHostNames, type HostCredential, type StoredHost } from "../store/hosts";
 import { readAccountMachinePrefs, setAccountMachineHidden, setAccountMachineName, takeAccountMachinePrefs, type AccountMachinePrefs } from "../store/account-machines";
+import { readDashboardMode, writeDashboardMode, type DashboardMode } from "../store/dashboard-mode";
 import { cleanHostName, FALLBACK_HOST_LABEL, hostDisplayName } from "../store/host-name";
 import { CONNECTION_LOG_CAPACITY, HostConnection, type ConnectionLogEntry, type ConnectionStage } from "../transport/connection";
 import { isTransportError } from "../transport/connection-errors";
-import { HostConnectionPool, type HostPoolSnapshot, type PoolableConnection } from "../transport/host-pool";
+import { HostConnectionPool, type PoolableConnection } from "../transport/host-pool";
 import { phoneNetwork } from "../transport/network";
 import type { RelayEvent } from "../transport/relay-client";
 import { useWaited } from "./connection-view";
@@ -55,32 +56,9 @@ import { currentDeviceDescription } from "./device-name";
 
 export { connectionLogStore, useConnectionLogs };
 
-export type DashboardMode = "host" | "all";
+export type { DashboardMode };
 
-const EMPTY_HOST_POOL_SNAPSHOT: HostPoolSnapshot = {
-  foregroundHostId: null,
-  appState: "active",
-  idle: true,
-  maxSecondaryHosts: 4,
-  hosts: {},
-  orderedHostIds: [],
-  secondaryCount: 0,
-  revision: 0,
-};
-
-const noopSubscribe = () => () => undefined;
-
-/**
- * Subscribe to the `HostConnectionPool` coalesced snapshot via `useSyncExternalStore`.
- * Safely falls back to an empty snapshot when tests mock `AppProvider` without a pool.
- */
-export function useHostPool(pool?: HostConnectionPool | null): HostPoolSnapshot {
-  const subscribe = pool ? pool.subscribe : noopSubscribe;
-  const getSnapshot = pool ? pool.getSnapshot : () => EMPTY_HOST_POOL_SNAPSHOT;
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-}
-
-interface AppContextValue {
+export interface AppContextValue {
   ready: boolean;
   session: CloudSession | null;
   hosts: StoredHost[];
@@ -124,7 +102,10 @@ interface AppContextValue {
   hostPool: HostConnectionPool;
   /** Whether the Sessions screen shows the active single host or "All machines & Cloud". */
   dashboardMode: DashboardMode;
+  /** Remembered on this phone, as the person's choice. */
   setDashboardMode(mode: DashboardMode): void;
+  /** Keep a connection to every machine while a screen that shows them is open; call what it returns when it closes. */
+  watchMachines(): () => void;
   signIn(): Promise<void>;
   /** A sign-in is under way, from its sheet closing until the phone knows how it ended (25.08: "Signing in…"). */
   signingIn: boolean;
@@ -191,7 +172,10 @@ export interface AppActions {
   connection: HostConnection;
   api: HostApi;
   hostPool: HostConnectionPool;
+  /** Remembered on this phone, as the person's choice. */
   setDashboardMode(mode: DashboardMode): void;
+  /** Keep a connection to every machine while a screen that shows them is open; call what it returns when it closes. */
+  watchMachines(): () => void;
   refreshNetwork(): void;
   retryConnection(): void;
   signIn(): Promise<void>;
@@ -225,7 +209,30 @@ export function AppProvider({ children }: PropsWithChildren) {
   const device = useMemo(() => currentDeviceDescription(), []);
   const connection = useMemo(() => new HostConnection(device), [device]);
   const api = useMemo(() => new HostApi(connection), [connection]);
-  const [dashboardMode, setDashboardMode] = useState<DashboardMode>("host");
+  const severalHosts = useRef(false);
+  // What the person last chose to look at; null until they choose, undefined until it is read.
+  const [chosenMode, setChosenMode] = useState<DashboardMode | null | undefined>(undefined);
+  const setDashboardMode = useCallback((mode: DashboardMode) => {
+    // Looking at the only machine there is chooses nothing: a second one paired later is still shown beside it.
+    const choice = mode === "host" && !severalHosts.current ? null : mode;
+    setChosenMode(choice);
+    void writeDashboardMode(choice);
+  }, []);
+  const forgetDashboardMode = useCallback(() => {
+    setChosenMode(null);
+    void writeDashboardMode(null);
+  }, []);
+  // How many screens that show every machine are open.
+  const [watching, setWatching] = useState(0);
+  const watchMachines = useCallback(() => {
+    let open = true;
+    setWatching((count) => count + 1);
+    return () => {
+      if (!open) return;
+      open = false;
+      setWatching((count) => count - 1);
+    };
+  }, []);
   const foregroundListenersRef = useRef<{
     stage: Set<(stage: ConnectionStage, attempt: number) => void>;
     event: Set<(event: RelayEvent) => void>;
@@ -296,7 +303,22 @@ export function AppProvider({ children }: PropsWithChildren) {
     setSessionState(next);
   }, []);
   const signingOutRef = useRef(false);
+  const reauthenticatingRef = useRef(false);
+  /**
+   * Monotonic counter bumped on every session lifecycle transition (cold-boot
+   * hydration, sign-in, access-code acceptance, sign-out, and rejection teardown)
+   * so a stale in-flight background refresh can never overwrite a newer session
+   * or re-run teardown after a manual sign-out.
+   */
+  const sessionGenerationRef = useRef(0);
   const [hosts, setHosts] = useState<StoredHost[]>([]);
+  // With more than one machine the work on all of them is shown, until the person looks at one.
+  const dashboardMode: DashboardMode = chosenMode === undefined ? "host" : chosenMode ?? (hosts.length > 1 ? "all" : "host");
+  useEffect(() => { severalHosts.current = hosts.length > 1; }, [hosts]);
+  const watchesAll = dashboardMode === "all" || watching > 0;
+  // A machine the person disconnected stays so until they choose it again: showing all machines does not bring it back.
+  const [letGo, setLetGo] = useState<ReadonlySet<string>>(() => new Set());
+  const takeBack = useCallback((hostId: string) => setLetGo((ids) => (ids.has(hostId) ? new Set([...ids].filter((id) => id !== hostId)) : ids)), []);
   const [accountHosts, setAccountHostsState] = useState<AccountHost[]>([]);
   const accountHostsRef = useRef<AccountHost[]>([]);
   const setAccountHosts = useCallback((next: AccountHost[]) => {
@@ -312,6 +334,7 @@ export function AppProvider({ children }: PropsWithChildren) {
   }, []);
   const [activeHost, setActiveHost] = useState<StoredHost | null>(null);
   const activeHostRef = useRef<StoredHost | null>(null);
+  const connectingHostRef = useRef<StoredHost | null>(null);
   const selectionGeneration = useRef(0);
   const pendingCredentialHostRef = useRef<StoredHost | null>(null);
   const recoveringHostsRef = useRef<Map<string, Promise<void>>>(new Map());
@@ -356,6 +379,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     // A sign-in again as someone else kept nothing: the screen that asked for it says so.
     if (result.status === "other-account" || result.status === "no-account") return;
     if (result.status === "signed-in") {
+      sessionGenerationRef.current++;
       held.current = null;
       setAccessCode(null);
       setSession(result.session);
@@ -420,42 +444,95 @@ export function AppProvider({ children }: PropsWithChildren) {
     adoptHost(await setHostNames(host.id, { hostName: name }));
   }, [adoptHost, api]);
 
+  const clearRejectedSession = useCallback(async (
+    stored: CloudSession,
+    expectedGeneration: number,
+    signal?: AbortSignal,
+  ): Promise<void> => {
+    if (signal?.aborted || signingOutRef.current || reauthenticatingRef.current || sessionGenerationRef.current !== expectedGeneration) return;
+    const teardownGeneration = ++sessionGenerationRef.current;
+    const active = activeHostRef.current;
+    const connecting = connectingHostRef.current;
+    const isAccountHost = (host: StoredHost | null) =>
+      host?.provenance.kind === "automatic" && host.provenance.userId === stored.user.userId;
+    // Explicit local pairings use their own device credentials, independent of cloud OAuth;
+    // keep an active or connecting explicit Mac intact when a cloud session is rejected.
+    const keepExplicitHost =
+      (active !== null && !isAccountHost(active)) ||
+      (active === null && connecting !== null && !isAccountHost(connecting));
+
+    if (isAccountHost(pendingCredentialHostRef.current) || !keepExplicitHost) {
+      pendingCredentialHostRef.current = null;
+    }
+
+    if (keepExplicitHost) {
+      // Keep the active explicit local Mac's connection, pending sends, and local
+      // storage encryption key intact; purge only cloud and automatic-host state.
+      setAccountHosts([]);
+      setInstallationState("ready");
+      forgetConversationState("cloud:");
+      const automaticHosts = (await readHosts()).filter((host) => isAccountHost(host));
+      for (const host of automaticHosts) {
+        forgetConversationState(JSON.stringify([host.id]).slice(0, -1) + ",");
+        await forgetPendingSends(host.id);
+        void clearHostLiveActivities(host.id);
+        await clearTranscriptCaches(host.id);
+      }
+      await unregisterCloudPushRegistration({ session: stored, remote: false }).catch(() => undefined);
+      await signOutPairing(stored);
+      if (signal?.aborted || sessionGenerationRef.current !== teardownGeneration) return;
+      setSession(null);
+      await loadHosts();
+      return;
+    }
+
+    selectionGeneration.current++;
+    connectingHostRef.current = null;
+    connection.stop();
+    activeHostRef.current = null;
+    setActiveHost(null);
+    forgetDashboardMode();
+    setSessions([]);
+    hostPool.syncHosts({ hosts: [], accountHosts: [], foregroundHostId: null });
+    api.resetConnection(true);
+    void clearAllLiveActivities();
+    setAccountHosts([]);
+    setInstallationState("ready");
+    forgetConversationState("");
+    await forgetPendingSends();
+    connectionLogStore.reset();
+    await AsyncStorage.removeItem(LOG_KEY).catch(() => undefined);
+    await clearTranscriptCaches();
+    await clearLocalStorageKey();
+    await unregisterCloudPushRegistration({ session: stored, remote: false }).catch(() => undefined);
+    await signOutPairing(stored);
+    if (signal?.aborted || sessionGenerationRef.current !== teardownGeneration) return;
+    setSession(null);
+    await loadHosts();
+  }, [api, connection, forgetDashboardMode, hostPool, loadHosts, setAccountHosts, setInstallationState, setSession, setSessions]);
+
   const refreshCloudSession = useCallback(async (
     stored: CloudSession,
     options?: { force?: boolean; rejectedToken?: string },
   ): Promise<CloudSession | null> => {
+    if (signingOutRef.current) return null;
+    const startGeneration = sessionGenerationRef.current;
     // `stored` is this screen's copy; what is refreshed is the stored session, which a refresh elsewhere may have replaced (PRO-600).
     const outcome = options ? await refreshStoredSession(options) : await refreshStoredSession();
+    if (signingOutRef.current || sessionGenerationRef.current !== startGeneration) {
+      return sessionRef.current;
+    }
     if (outcome.status === "rejected") {
-      selectionGeneration.current++;
-      pendingCredentialHostRef.current = null;
-      connection.stop();
-      void clearAllLiveActivities();
-      activeHostRef.current = null;
-      setActiveHost(null);
-      setDashboardMode("host");
-      setSessions([]);
-      setAccountHosts([]);
-      hostPool.syncHosts({ hosts: [], accountHosts: [], foregroundHostId: null });
-      forgetConversationState("");
-      await forgetPendingSends();
-      connectionLogStore.reset();
-      await AsyncStorage.removeItem(LOG_KEY).catch(() => undefined);
-      await clearTranscriptCaches();
-      await clearLocalStorageKey();
-      api.resetConnection(true);
-      await unregisterCloudPushRegistration({ session: stored, remote: false }).catch(() => undefined);
-      await signOutPairing(stored);
-      setSession(null);
-      await loadHosts();
+      await clearRejectedSession(stored, startGeneration);
       return null;
     }
     if (outcome.status === "unavailable" && !outcome.session) return stored;
     const nextSession = outcome.session ?? stored;
     // Refreshed here or elsewhere: the copy in state is the stored one again, or it would be refreshed with a spent token.
-    if (nextSession.accessToken !== stored.accessToken || nextSession.refreshToken !== stored.refreshToken) setSession(nextSession);
+    const current = sessionRef.current ?? stored;
+    if (nextSession.accessToken !== current.accessToken || nextSession.refreshToken !== current.refreshToken) setSession(nextSession);
     return nextSession;
-  }, [api, connection, hostPool, loadHosts, setAccountHosts, setSession, setSessions]);
+  }, [clearRejectedSession, setSession]);
 
   const restoringSessions = useRef<Promise<void> | null>(null);
   const summariesRun = useRef<Promise<void> | null>(null);
@@ -593,8 +670,11 @@ export function AppProvider({ children }: PropsWithChildren) {
   const connectHost = useCallback(async (host: StoredHost, signal?: AbortSignal) => {
     if (signal?.aborted) return false;
     const generation = ++selectionGeneration.current;
+    connectingHostRef.current = host;
     setError(null);
+    takeBack(host.id);
     if (activeHostRef.current?.id === host.id) {
+      connectingHostRef.current = null;
       if (connectionStageRef.current === "connected") void refreshSessions();
       else if (!["connecting", "reconnecting"].includes(connectionStageRef.current)) connection.restart("the computer was chosen again", true);
       return true;
@@ -625,6 +705,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       pendingCredentialHostRef.current = null;
       api.resetConnection(true);
       activeHostRef.current = targetHost;
+      if (connectingHostRef.current?.id === host.id) connectingHostRef.current = null;
       setActiveHost(targetHost);
       setSessions([]);
       setSessionsRead(false);
@@ -650,6 +731,8 @@ export function AppProvider({ children }: PropsWithChildren) {
     } catch (cause) {
       if (!signal?.aborted && generation === selectionGeneration.current && !isTransportError(cause)) setError(readableError(cause));
       return false;
+    } finally {
+      if (generation === selectionGeneration.current) connectingHostRef.current = null;
     }
   }, [api, connection, recoverHostCredential, refreshSessions, setSessions]);
 
@@ -686,31 +769,33 @@ export function AppProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     const startup = new AbortController();
     void readAccountMachinePrefs().then((prefs) => { if (!startup.signal.aborted) setAccountMachinePrefs(prefs); }).catch(() => undefined);
-    void Promise.all([readSession(), readHosts(), AsyncStorage.getItem(LOG_KEY)]).then(async ([storedSession, storedHosts, rawLogs]) => {
-      let effectiveSession = storedSession;
-      if (storedSession) {
-        const outcome = await refreshStoredSession();
-        if (outcome.status === "rejected") {
-          void clearAllLiveActivities();
-          forgetConversationState("");
-          await forgetPendingSends();
-          connectionLogStore.reset();
-          await AsyncStorage.removeItem(LOG_KEY).catch(() => undefined);
-          rawLogs = null;
-          await clearTranscriptCaches();
-          await clearLocalStorageKey();
-          api.resetConnection(true);
-          await unregisterCloudPushRegistration({ session: storedSession, remote: false }).catch(() => undefined);
-          await signOutPairing(storedSession);
-          effectiveSession = null;
-          storedHosts = await readHosts();
-        } else if (outcome.session) {
-          effectiveSession = outcome.session;
-        }
-      }
+    void Promise.all([readSession(), readHosts(), AsyncStorage.getItem(LOG_KEY), readDashboardMode()]).then(async ([storedSession, storedHosts, rawLogs, storedMode]) => {
       if (startup.signal.aborted) return;
-      setSession(effectiveSession);
+      // A choice made while this was read is the newer one.
+      setChosenMode((chosen) => (chosen === undefined ? storedMode : chosen));
+      const startupSessionGeneration = ++sessionGenerationRef.current;
+      setSession(storedSession);
       setHosts(storedHosts);
+      if (storedSession) {
+        // Refresh the cloud session concurrently in the background so cold boot
+        // never blocks local paired-machine connections or UI readiness on slow
+        // or offline OAuth refresh requests (up to the 30 s network timeout).
+        void refreshStoredSession()
+          .then(async (outcome) => {
+            if (startup.signal.aborted || signingOutRef.current || sessionGenerationRef.current !== startupSessionGeneration) return;
+            if (outcome.status === "rejected") {
+              await clearRejectedSession(storedSession, startupSessionGeneration, startup.signal);
+              return;
+            }
+            if (outcome.status === "refreshed" || outcome.status === "fresh") {
+              const current = sessionRef.current;
+              if (!current || outcome.session.accessToken !== current.accessToken || outcome.session.refreshToken !== current.refreshToken) {
+                setSession(outcome.session);
+              }
+            }
+          })
+          .catch(() => undefined);
+      }
       void recoverPendingPairing({ device })
         .then(() => { if (!startup.signal.aborted) return loadHosts(); })
         // Finished in the background: a connection failure here is retried at the next open, not reported.
@@ -720,7 +805,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       }
       const initialUrl = await Linking.getInitialURL();
       if (startup.signal.aborted) return;
-      if (!effectiveSession && initialUrl && isAuthCallbackUrl(initialUrl)) {
+      if (!storedSession && initialUrl && isAuthCallbackUrl(initialUrl)) {
         setSigningIn(true);
         try { land(await finishSignIn(initialUrl)); } catch (cause) { setError(readableError(cause)); } finally { setSigningIn(false); }
       }
@@ -743,8 +828,8 @@ export function AppProvider({ children }: PropsWithChildren) {
       setSigningIn(true);
       void finishSignIn(url).then(land).catch((cause: unknown) => setError(readableError(cause))).finally(() => setSigningIn(false));
     });
-    return () => { startup.abort(); selectionGeneration.current++; restoringSessions.current = null; linking.remove(); };
-  }, [api, connectHost, device, land, loadHosts, setSession]);
+    return () => { startup.abort(); selectionGeneration.current++; connectingHostRef.current = null; restoringSessions.current = null; linking.remove(); };
+  }, [clearRejectedSession, connectHost, device, land, loadHosts, setSession]);
 
   useEffect(() => {
     const catchUp = () => {
@@ -858,18 +943,18 @@ export function AppProvider({ children }: PropsWithChildren) {
   }, [connection, connectionStage, hostPool, refreshCloudSession, refreshNetwork, session, syncCloudPush]);
 
   // Synchronize HostConnectionPool with paired hosts & dashboard mode (PRO-637).
-  // Secondary lightweight connections are only kept warm while in "all" mode so
-  // single-machine launches remain strictly one-connection and battery-friendly.
+  // The lightweight connections to the other machines cost battery: they are kept while all machines are shown, or a
+  // screen that is about every machine is open, and a person with one machine, or looking at one, has one connection.
   useEffect(() => {
     const fgId = activeHost?.id ?? null;
-    const pooledHosts = dashboardMode === "all" ? hosts : activeHost ? [activeHost] : [];
+    const pooledHosts = watchesAll ? hosts.filter((host) => !letGo.has(host.id)) : activeHost ? [activeHost] : [];
     hostPool.syncHosts({
       hosts: pooledHosts,
       accountHosts,
       foregroundHostId: fgId,
     });
-    hostPool.setIdle(dashboardMode !== "all");
-  }, [accountHosts, activeHost, dashboardMode, hostPool, hosts]);
+    hostPool.setIdle(!watchesAll);
+  }, [accountHosts, activeHost, hostPool, hosts, letGo, watchesAll]);
 
   // Keep the foreground host's sessions and stage mirrored inside the pool without duplicate RPCs.
   useEffect(() => {
@@ -906,7 +991,7 @@ export function AppProvider({ children }: PropsWithChildren) {
   }, []);
 
   // Answered on the desk, in the chat or from a notice: what the notice said is not said of the session's next request.
-  useEffect(() => onAnswered(({ sessionId }) => { void forgetLiveActivityRequest(sessionId); }), []);
+  useEffect(() => onAnswered(({ hostId, sessionId }) => { void forgetLiveActivityRequest(hostId, sessionId); }), []);
 
   useEffect(() => {
     // Before what the activity shows runs out it asks the computer, and is renewed only by an answer.
@@ -1065,6 +1150,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     if (outcome.status !== "unanswered" || !REDEEM_NOT_REACHED.has(outcome.reason)) setOnline(true);
     else refreshNetwork();
     if (outcome.status === "accepted") {
+      sessionGenerationRef.current++;
       if (held.current === hold) held.current = null;
       setError(null);
       setSession(outcome.session);
@@ -1080,16 +1166,19 @@ export function AppProvider({ children }: PropsWithChildren) {
   const finishAccessCode = useCallback(() => setAccessCode(null), []);
 
   const endSession = useCallback(async (remote: boolean) => {
-    if (!session) return;
+    const targetSession = sessionRef.current ?? session;
+    if (!targetSession || signingOutRef.current) return;
+    sessionGenerationRef.current++;
     signingOutRef.current = true;
     try {
       selectionGeneration.current++;
+      connectingHostRef.current = null;
       pendingCredentialHostRef.current = null;
       connection.stop();
       void clearAllLiveActivities();
       activeHostRef.current = null;
       setActiveHost(null);
-      setDashboardMode("host");
+      forgetDashboardMode();
       forgetConversationState("");
       await forgetPendingSends();
       connectionLogStore.reset();
@@ -1098,14 +1187,14 @@ export function AppProvider({ children }: PropsWithChildren) {
       await clearLocalStorageKey();
       api.resetConnection(true);
       await unregisterCloudPushRegistration({
-        session,
+        session: targetSession,
         remote,
         ...(remote
           ? {
               onUnauthorized: async () => {
                 const outcome = await refreshStoredSession({
                   force: true,
-                  rejectedToken: session.accessToken,
+                  rejectedToken: targetSession.accessToken,
                 });
                 return outcome.status === "refreshed" || outcome.status === "fresh"
                   ? outcome.session.accessToken
@@ -1114,8 +1203,8 @@ export function AppProvider({ children }: PropsWithChildren) {
             }
           : {}),
       }).catch(() => undefined);
-      await signOutPairing(session, { remote });
-      if (remote) await revokeCloudSession(session);
+      await signOutPairing(targetSession, { remote });
+      if (remote) await revokeCloudSession(targetSession);
       else await forgetStoredSession();
       held.current = null;
       setAccessCode(null);
@@ -1132,17 +1221,22 @@ export function AppProvider({ children }: PropsWithChildren) {
   const forgetDeletedAccount = useCallback(() => endSession(false), [endSession]);
 
   const reauthenticate = useCallback(async (): Promise<"signed-in" | "closed" | "other-account" | "no-account"> => {
-    const before = session;
+    const before = sessionRef.current ?? session;
     if (!before) return "closed";
-    const result = await beginSignIn({ fresh: true, expectUserId: before.user.userId });
-    if (!result) return "closed";
-    if (result.status === "no-account") return "no-account";
-    if (result.status !== "signed-in") return "other-account";
-    land(result);
-    // The sign-in this replaced ends; the new one is already the stored one. The replaced one as it was stored: this
-    // copy's refresh token may be older than a refresh since, and the server would refuse it without a word.
-    void revokeSession(AUTH_CONFIG, result.replaced ?? before);
-    return "signed-in";
+    reauthenticatingRef.current = true;
+    try {
+      const result = await beginSignIn({ fresh: true, expectUserId: before.user.userId });
+      if (!result) return "closed";
+      if (result.status === "no-account") return "no-account";
+      if (result.status !== "signed-in") return "other-account";
+      land(result);
+      // The sign-in this replaced ends; the new one is already the stored one. The replaced one as it was stored: this
+      // copy's refresh token may be older than a refresh since, and the server would refuse it without a word.
+      void revokeSession(AUTH_CONFIG, result.replaced ?? before);
+      return "signed-in";
+    } finally {
+      reauthenticatingRef.current = false;
+    }
   }, [land, session]);
 
   const pairAvailable = useCallback(async (host: AccountHost) => {
@@ -1153,6 +1247,8 @@ export function AppProvider({ children }: PropsWithChildren) {
       const currentSession = await refreshCloudSession(session);
       if (!currentSession) return;
       await pairDiscoveredMachine(currentSession, host, setPairingProgress);
+      // To pair a machine is to choose it: one that was disconnected before is connected to again.
+      takeBack(host.hostId);
       // A name typed on this phone before pairing stays its name once paired.
       const { prefs, taken } = await takeAccountMachinePrefs(host.hostId);
       if (taken?.customName) await setHostNames(host.hostId, { customName: taken.customName });
@@ -1164,7 +1260,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       setPairingProgress(null);
       setLoadingMachines(false);
     }
-  }, [refreshCloudSession, refreshMachines, session]);
+  }, [refreshCloudSession, refreshMachines, session, takeBack]);
 
   const pairCode = useCallback(async (code: string) => {
     setLoadingMachines(true);
@@ -1174,6 +1270,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       // The link may say what the computer is called; an older desktop's does not, and the fallback label stays until it does.
       const hostName = cleanHostName(extractPairingNameFromUrl(code));
       const paired = await pairFromOffer({ offer, label: FALLBACK_HOST_LABEL, provenance: { kind: "explicit" }, onProgress: setPairingProgress, device });
+      takeBack(paired.id);
       if (pendingCredentialHostRef.current?.id === paired.id || pendingCredentialHostRef.current?.publicKeyB64 === paired.publicKeyB64) pendingCredentialHostRef.current = null;
       if (hostName) await pairingStep("persistence", () => setHostNames(paired.id, { hostName }));
       await pairingStep("persistence", loadHosts);
@@ -1184,13 +1281,14 @@ export function AppProvider({ children }: PropsWithChildren) {
       setPairingProgress(null);
       setLoadingMachines(false);
     }
-  }, [device, loadHosts]);
+  }, [device, loadHosts, takeBack]);
 
   const retryPairing = useCallback(async () => {
     setLoadingMachines(true);
     setError(null);
     try {
-      await recoverPendingPairing({ onProgress: setPairingProgress, device });
+      const recovered = await recoverPendingPairing({ onProgress: setPairingProgress, device });
+      if (recovered) takeBack(recovered.id);
       await pairingStep("persistence", loadHosts);
     } catch (cause) {
       setError(readableError(cause));
@@ -1203,7 +1301,9 @@ export function AppProvider({ children }: PropsWithChildren) {
 
   const disconnectHost = useCallback(() => {
     const previousHostId = activeHostRef.current?.id;
+    if (previousHostId) setLetGo((ids) => new Set([...ids, previousHostId]));
     selectionGeneration.current++;
+    connectingHostRef.current = null;
     pendingCredentialHostRef.current = null;
     connection.stop();
     activeHostRef.current = null;
@@ -1230,7 +1330,9 @@ export function AppProvider({ children }: PropsWithChildren) {
     await removeHost(hostId);
     if (onAccount) setAccountMachinePrefs(await setAccountMachineHidden(onAccount.hostId, true));
     await loadHosts();
-  }, [accountHosts, api, disconnectHost, loadHosts]);
+    // Nothing is left to keep disconnected. Only now: while it was still listed, it would have been connected to again.
+    takeBack(hostId);
+  }, [accountHosts, api, disconnectHost, loadHosts, takeBack]);
 
   const renameHost = useCallback(async (hostId: string, name: string) => {
     adoptHost(await setHostNames(hostId, { customName: cleanHostName(name) }));
@@ -1265,8 +1367,8 @@ export function AppProvider({ children }: PropsWithChildren) {
   }), [connectionStage, connectionAttempt, connectionEpoch, connectionSince, connectionWaiting, online]);
 
   const actions = useMemo<AppActions>(() => ({
-    connection, api, hostPool, setDashboardMode, refreshNetwork, retryConnection, signIn, redeemAccessCode, cancelAccessCode, finishAccessCode, signOut, reauthenticate, forgetDeletedAccount, refreshMachines, pairAvailable, pairCode, retryPairing, connectHost, disconnectHost, forgetHost, renameHost, reconnectHost, renameAccountMachine, hideAccountMachine, refreshSessions, clearError,
-  }), [connection, api, hostPool, refreshNetwork, retryConnection, signIn, redeemAccessCode, cancelAccessCode, finishAccessCode, signOut, reauthenticate, forgetDeletedAccount, refreshMachines, pairAvailable, pairCode, retryPairing, connectHost, disconnectHost, forgetHost, renameHost, reconnectHost, renameAccountMachine, hideAccountMachine, refreshSessions, clearError]);
+    connection, api, hostPool, setDashboardMode, watchMachines, refreshNetwork, retryConnection, signIn, redeemAccessCode, cancelAccessCode, finishAccessCode, signOut, reauthenticate, forgetDeletedAccount, refreshMachines, pairAvailable, pairCode, retryPairing, connectHost, disconnectHost, forgetHost, renameHost, reconnectHost, renameAccountMachine, hideAccountMachine, refreshSessions, clearError,
+  }), [connection, api, hostPool, setDashboardMode, watchMachines, refreshNetwork, retryConnection, signIn, redeemAccessCode, cancelAccessCode, finishAccessCode, signOut, reauthenticate, forgetDeletedAccount, refreshMachines, pairAvailable, pairCode, retryPairing, connectHost, disconnectHost, forgetHost, renameHost, reconnectHost, renameAccountMachine, hideAccountMachine, refreshSessions, clearError]);
 
   const value = useMemo<AppContextValue>(() => ({
     ready, session, hosts, accountHosts, availableHosts, accountMachinePrefs, installationState, activeHost, dashboardMode,

@@ -279,16 +279,25 @@ pub fn ids_by_path() -> HashMap<String, String> {
     registered().unwrap_or_default().into_iter().map(|project| (project_id(&project.path), project.path)).map(|(id, path)| (path, id)).collect()
 }
 
+#[derive(Clone)]
 pub(super) struct WorktreeRegistration {
     pub path: PathBuf,
     admin: PathBuf,
     project_marker: Arc<Path>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_WORKTREE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEST_IS_CURRENT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl WorktreeRegistration {
     /// Recheck the Git pointers and their repository before authorizing a
     /// cached checkout.
     pub fn is_current(&self) -> bool {
+        #[cfg(test)]
+        TEST_IS_CURRENT_CHECKS.with(|count| count.set(count.get() + 1));
         let Some(registry) = self.admin.parent() else { return false };
         let Some(common) = registry.parent() else { return false };
         let marker = self.path.join(".git");
@@ -357,6 +366,8 @@ fn worktree_registrations(project: &Path) -> Vec<WorktreeRegistration> {
 }
 
 fn worktree_registrations_for_owned_git(project: &Path) -> Vec<WorktreeRegistration> {
+    #[cfg(test)]
+    TEST_WORKTREE_SCANS.with(|count| count.set(count.get() + 1));
     let Some(registry) = crate::git::common_dir(project).map(|common| common.join("worktrees")) else { return Vec::new() };
     let Ok(entries) = std::fs::read_dir(&registry) else { return Vec::new() };
     let project_marker: Arc<Path> = Arc::from(project.join(".git"));
@@ -424,6 +435,14 @@ pub struct ServedProject {
     git_checkout: Mutex<Option<CachedGitCheckout>>,
     #[cfg(test)]
     git_checkout_probes: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    worktree_refreshes: std::sync::atomic::AtomicUsize,
+}
+
+/// Result of a fresh Git discovery for a [`ServedProject`].
+pub(super) struct RefreshedWorktrees {
+    owns_git: bool,
+    worktrees: Vec<WorktreeRegistration>,
 }
 
 impl ServedProject {
@@ -439,6 +458,8 @@ impl ServedProject {
             git_checkout: Mutex::new(None),
             #[cfg(test)]
             git_checkout_probes: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            worktree_refreshes: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -453,6 +474,8 @@ impl ServedProject {
             git_checkout: Mutex::new(None),
             #[cfg(test)]
             git_checkout_probes: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            worktree_refreshes: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -490,29 +513,59 @@ impl ServedProject {
         self.git_checkout_probes.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    #[cfg(test)]
+    pub(super) fn worktree_refreshes(&self) -> usize {
+        self.worktree_refreshes.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Bring the worktrees an absolute path may name up to date, at most
     /// every [`WORKTREES_FRESH_FOR`]: one made since is reachable, one
     /// removed is not. Only a machine project has any.
     pub fn refresh(&self) {
-        if self.id.is_none() {
-            return;
-        }
+        let _ = self.refresh_if_stale();
+    }
+
+    /// Like [`Self::refresh`], returning `Some(RefreshedWorktrees)` when Git
+    /// discovery ran during this call, or `None` when the cached list was
+    /// still within [`WORKTREES_FRESH_FOR`].
+    pub(super) fn refresh_if_stale(&self) -> Option<RefreshedWorktrees> {
+        self.id.as_ref()?;
         let mut refreshed = self.refreshed.lock().unwrap();
         if refreshed.is_some_and(|at| at.elapsed() < WORKTREES_FRESH_FOR) {
-            return;
+            return None;
         }
+        let discovered = self.discover_worktrees_uncached();
+        self.files.set_worktrees(discovered.worktrees.clone());
+        *refreshed = Some(Instant::now());
+        Some(discovered)
+    }
+
+    /// Force an immediate worktree discovery from Git, updating both the
+    /// project's file scope and its freshness timestamps.
+    pub(super) fn refresh_worktrees_now(&self) -> RefreshedWorktrees {
+        let mut refreshed = self.refreshed.lock().unwrap();
+        let discovered = self.discover_worktrees_uncached();
+        self.files.set_worktrees(discovered.worktrees.clone());
+        if self.id.is_some() {
+            *refreshed = Some(Instant::now());
+        }
+        discovered
+    }
+
+    fn discover_worktrees_uncached(&self) -> RefreshedWorktrees {
+        #[cfg(test)]
+        self.worktree_refreshes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let marker = git_marker_stamp(&self.root);
-        let owns = if marker.is_some() {
+        let owns_git = if marker.is_some() {
             #[cfg(test)]
             self.git_checkout_probes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             owns_git_checkout(&self.root)
         } else {
             false
         };
-        let found = if owns { worktrees_for_owned_git(&self.root) } else { Vec::new() };
-        self.files.set_worktrees(found);
-        self.record_git_checkout(owns, marker);
-        *refreshed = Some(Instant::now());
+        let worktrees = if owns_git { worktrees_for_owned_git(&self.root) } else { Vec::new() };
+        self.record_git_checkout(owns_git, marker);
+        RefreshedWorktrees { owns_git, worktrees }
     }
 
     /// The session's authorized checkout in fs/1 and git/1 coordinates.
@@ -580,24 +633,279 @@ impl Projects {
 
     /// Use a path from the registered-project snapshot used to list sessions.
     pub fn get_at(&self, id: &str, path: &str) -> Result<Arc<ServedProject>, RpcError> {
+        let (project, _) = self.get_at_with_refresh(id, path)?;
+        Ok(project)
+    }
+
+    /// Like [`Self::get_at`], also returning the freshly discovered Git
+    /// ownership and worktrees when [`ServedProject::refresh_if_stale`] ran
+    /// during this call.
+    pub(super) fn get_at_with_refresh(
+        &self,
+        id: &str,
+        path: &str,
+    ) -> Result<(Arc<ServedProject>, Option<RefreshedWorktrees>), RpcError> {
         let root = crate::paths::canonicalize(path).map_err(|_| RpcError::not_found(format!("the folder of project {id} is gone")))?;
         let mut served = self.served.lock().unwrap();
         if let Some(existing) = served.get(id).filter(|existing| existing.root == root) {
             let existing = existing.clone();
             drop(served);
-            existing.refresh();
-            return Ok(existing);
+            let fresh = existing.refresh_if_stale();
+            return Ok((existing, fresh));
         }
-        let fresh = Arc::new(ServedProject::machine(id.to_string(), root));
-        served.insert(id.to_string(), fresh.clone());
+        let fresh_project = Arc::new(ServedProject::machine(id.to_string(), root));
+        served.insert(id.to_string(), fresh_project.clone());
         drop(served);
-        fresh.refresh();
-        Ok(fresh)
+        let fresh = fresh_project.refresh_if_stale();
+        Ok((fresh_project, fresh))
     }
 
     /// Every project served so far: searches and uploads live in each.
     pub fn served(&self) -> Vec<Arc<ServedProject>> {
         self.served.lock().unwrap().values().cloned().collect()
+    }
+}
+
+/// Result of canonicalizing a session's directory path within a single pass.
+#[derive(Clone)]
+enum CanonicalDir {
+    Dir(PathBuf),
+    /// Missing, not a directory, or a path component was not a directory.
+    NotDirOrMissing,
+    /// Any other I/O error: fails `cwd` without falling back to `checkout_root`.
+    OtherError,
+}
+
+/// Per-project checkout state cached for the lifetime of a single
+/// [`SessionCheckoutPass`].
+struct ProjectPassState {
+    project: Arc<ServedProject>,
+    /// Worktree registrations keyed by canonical path, paired with whether
+    /// `is_current()` has been verified in this pass (`None` means copied from
+    /// `WorkspaceFiles` and verified lazily on first match).
+    worktrees: HashMap<PathBuf, (WorktreeRegistration, Option<bool>)>,
+    /// Whether worktrees were freshly discovered from Git during this pass.
+    refreshed: bool,
+    /// Memoized `project.owns_git_checkout()` for this pass.
+    has_git: Option<bool>,
+    /// Memoized `own_repository` checks for directories strictly under `root`.
+    own_repo_dirs: HashMap<PathBuf, bool>,
+}
+
+impl ProjectPassState {
+    fn new(project: Arc<ServedProject>, fresh: Option<RefreshedWorktrees>) -> Self {
+        let (worktrees, refreshed, has_git) = match fresh {
+            Some(discovered) => (
+                discovered.worktrees.into_iter().map(|reg| (reg.path.clone(), (reg, Some(true)))).collect(),
+                true,
+                Some(discovered.owns_git),
+            ),
+            None => (
+                project.files.worktrees_snapshot().into_iter().map(|reg| (reg.path.clone(), (reg, None))).collect(),
+                false,
+                None,
+            ),
+        };
+        Self {
+            project,
+            worktrees,
+            refreshed,
+            has_git,
+            own_repo_dirs: HashMap::new(),
+        }
+    }
+
+    fn containing_worktree(&mut self, path: &Path) -> Option<PathBuf> {
+        if self.worktrees.is_empty() {
+            return None;
+        }
+        // `Path::ancestors()` yields component prefixes longest-first, so the
+        // first current match equals `max_by_key(|w| w.path.as_os_str().len())`.
+        for ancestor in path.ancestors() {
+            if let Some((registration, verified)) = self.worktrees.get_mut(ancestor) {
+                let current = *verified.get_or_insert_with(|| registration.is_current());
+                if current {
+                    return Some(registration.path.clone());
+                }
+            }
+        }
+        None
+    }
+
+    fn refresh_worktrees(&mut self) {
+        let discovered = self.project.refresh_worktrees_now();
+        self.worktrees = discovered.worktrees.into_iter().map(|reg| (reg.path.clone(), (reg, Some(true)))).collect();
+        self.has_git = Some(discovered.owns_git);
+        self.refreshed = true;
+    }
+
+    fn has_git(&mut self) -> bool {
+        let project = &self.project;
+        *self.has_git.get_or_insert_with(|| project.owns_git_checkout())
+    }
+
+    fn is_own_repository(&mut self, path: &Path) -> bool {
+        let root = self.project.root.as_path();
+        if path == root {
+            return true;
+        }
+        if let Some(&cached) = self.own_repo_dirs.get(path) {
+            return cached;
+        }
+        let mut chain = Vec::new();
+        let mut current = Some(path);
+        let mut result = true;
+        while let Some(dir) = current {
+            if dir == root {
+                break;
+            }
+            if let Some(&cached) = self.own_repo_dirs.get(dir) {
+                result = cached;
+                break;
+            }
+            if dir.join(".git").exists() {
+                result = false;
+                chain.push(dir.to_path_buf());
+                break;
+            }
+            chain.push(dir.to_path_buf());
+            current = dir.parent();
+        }
+        for dir in chain {
+            self.own_repo_dirs.insert(dir, result);
+        }
+        result
+    }
+
+    fn resolve_checkout(
+        &mut self,
+        path: &Path,
+        exact: bool,
+        session: &crate::store::index::SessionEntry,
+    ) -> Option<(String, Option<String>)> {
+        let is_root = path == self.project.root;
+        let under_root = is_root || path.starts_with(&self.project.root);
+        let mut checkout = self.containing_worktree(path);
+        if checkout.is_none()
+            && !is_root
+            && (exact || session.worktree_name.is_some() || !under_root)
+            && !self.refreshed
+        {
+            // A newly created checkout can arrive before the next discovery.
+            // Refresh at most once per project per pass so pruned or stale
+            // sessions do not re-spawn Git on every miss.
+            self.refresh_worktrees();
+            checkout = self.containing_worktree(path);
+        }
+        if let Some(checkout) = checkout.filter(|checkout| !exact || *checkout == path) {
+            let name = self.project.files.relative(&checkout);
+            return Some((name.clone(), Some(name)));
+        }
+        if !is_root && (exact || !under_root) {
+            return None;
+        }
+        // Containment is not checkout identity: a separately registered nested
+        // project (or any other repository) under the root is a different Git
+        // repository, so the root's checkout is never that session's to use.
+        let own_repository = self.is_own_repository(path);
+        Some((String::new(), (own_repository && self.has_git()).then(|| ".".into())))
+    }
+}
+
+/// Scoped per-pass checkout resolver for multi-session wire serialization
+/// (`session.list` and `broadcast_sessions`).
+///
+/// Created once at the start of a serialization pass and dropped when it ends:
+/// - each project's Git worktree registry is refreshed at most once per pass;
+/// - `WorktreeRegistration::is_current()`, canonical directory lookups, project
+///   Git ownership, and nested-`.git` ancestor checks are memoized within the
+///   pass only, leaving single-session and file-RPC containment verification
+///   unchanged.
+#[derive(Default)]
+pub struct SessionCheckoutPass {
+    machine_projects: HashMap<String, Option<PathBuf>>,
+    projects: HashMap<PathBuf, ProjectPassState>,
+    canonical_dirs: HashMap<String, CanonicalDir>,
+}
+
+impl SessionCheckoutPass {
+    fn canonicalize_dir(&mut self, raw: &str) -> CanonicalDir {
+        if let Some(cached) = self.canonical_dirs.get(raw) {
+            return cached.clone();
+        }
+        let resolved = match crate::paths::canonicalize(raw) {
+            Ok(path) if path.is_dir() => CanonicalDir::Dir(path),
+            Ok(_) => CanonicalDir::NotDirOrMissing,
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => CanonicalDir::NotDirOrMissing,
+            Err(_) => CanonicalDir::OtherError,
+        };
+        self.canonical_dirs.insert(raw.to_string(), resolved.clone());
+        resolved
+    }
+
+    fn resolve_session_dir(&mut self, session: &crate::store::index::SessionEntry) -> Option<(PathBuf, bool)> {
+        match self.canonicalize_dir(&session.cwd) {
+            CanonicalDir::Dir(cwd) => Some((cwd, false)),
+            CanonicalDir::OtherError => None,
+            CanonicalDir::NotDirOrMissing => match self.canonicalize_dir(session.checkout_root()?) {
+                CanonicalDir::Dir(root) => Some((root, true)),
+                CanonicalDir::NotDirOrMissing | CanonicalDir::OtherError => None,
+            },
+        }
+    }
+
+    /// Resolve a session's authorized checkout for a machine project within
+    /// this pass, caching project lookup and refreshing worktrees at most once
+    /// per project.
+    pub fn session_checkout_for_machine(
+        &mut self,
+        projects: &Projects,
+        id: &str,
+        project_path: &str,
+        session: &crate::store::index::SessionEntry,
+    ) -> Option<(String, Option<String>)> {
+        if session.worktree_removed {
+            return None;
+        }
+        let (path, exact) = self.resolve_session_dir(session)?;
+        let root = match self.machine_projects.get(project_path) {
+            Some(Some(root)) => root.clone(),
+            Some(None) => return None,
+            None => match projects.get_at_with_refresh(id, project_path) {
+                Ok((served, fresh)) => {
+                    let root = served.root.clone();
+                    self.projects
+                        .entry(root.clone())
+                        .or_insert_with(|| ProjectPassState::new(served, fresh));
+                    self.machine_projects.insert(project_path.to_string(), Some(root.clone()));
+                    root
+                }
+                Err(_) => {
+                    self.machine_projects.insert(project_path.to_string(), None);
+                    return None;
+                }
+            },
+        };
+        self.projects.get_mut(&root)?.resolve_checkout(&path, exact, session)
+    }
+
+    /// Resolve a session's authorized checkout against a known [`ServedProject`]
+    /// within this pass.
+    #[cfg(test)]
+    pub(super) fn session_checkout(
+        &mut self,
+        project: &Arc<ServedProject>,
+        session: &crate::store::index::SessionEntry,
+    ) -> Option<(String, Option<String>)> {
+        if session.worktree_removed {
+            return None;
+        }
+        let (path, exact) = self.resolve_session_dir(session)?;
+        let state = self
+            .projects
+            .entry(project.root.clone())
+            .or_insert_with(|| ProjectPassState::new(project.clone(), None));
+        state.resolve_checkout(&path, exact, session)
     }
 }
 
@@ -682,5 +990,367 @@ mod tests {
             assert_eq!(fresh.session_checkout(&session), Some((String::new(), Some(".".into()))));
         }
         assert_eq!(fresh.git_checkout_probes(), 1);
+    }
+
+    fn git_in(dir: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn make_test_session(
+        id: &str,
+        project_path: &Path,
+        cwd: &Path,
+        worktree_name: Option<&str>,
+        worktree_removed: bool,
+        checkout_root: Option<&Path>,
+    ) -> crate::store::index::SessionEntry {
+        let mut entry: crate::store::index::SessionEntry = serde_json::from_value(json!({
+            "id": id,
+            "projectPath": project_path.to_string_lossy(),
+            "cwd": cwd.to_string_lossy(),
+            "worktreeName": worktree_name,
+            "worktreeRemoved": worktree_removed,
+            "title": id,
+            "created": "",
+            "modified": "",
+        }))
+        .unwrap();
+        if let Some(root) = checkout_root {
+            entry.set_checkout_root(root.to_str());
+        }
+        entry
+    }
+
+    fn reset_test_counters() {
+        TEST_WORKTREE_SCANS.with(|c| c.set(0));
+        TEST_IS_CURRENT_CHECKS.with(|c| c.set(0));
+    }
+
+    fn test_worktree_scans() -> usize {
+        TEST_WORKTREE_SCANS.with(std::cell::Cell::get)
+    }
+
+    fn test_is_current_checks() -> usize {
+        TEST_IS_CURRENT_CHECKS.with(std::cell::Cell::get)
+    }
+
+    #[test]
+    fn session_checkout_pass_matches_unbatched_across_checkouts_and_escapes() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = crate::paths::canonicalize(dir.path()).unwrap();
+        let root = base.join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        crate::cloud_agents::launch::init_blank_repository(&root, "main").unwrap();
+        std::fs::write(root.join("README.md"), "hello\n").unwrap();
+        git_in(&root, &["add", "README.md"]);
+        git_in(&root, &["-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "init"]);
+
+        // External worktree, nested-inside-project worktree, and nested worktree inside worktree.
+        let ext_wt = base.join("worktrees/ext-one");
+        std::fs::create_dir_all(ext_wt.parent().unwrap()).unwrap();
+        git_in(&root, &["worktree", "add", "-q", "-b", "ext-one", ext_wt.to_str().unwrap()]);
+        let ext_sub = ext_wt.join("packages/ui");
+        std::fs::create_dir_all(&ext_sub).unwrap();
+
+        let inner_wt = root.join("nested/in-repo-wt");
+        std::fs::create_dir_all(inner_wt.parent().unwrap()).unwrap();
+        git_in(&root, &["worktree", "add", "-q", "-b", "in-repo", inner_wt.to_str().unwrap()]);
+        let inner_sub = inner_wt.join("src");
+        std::fs::create_dir_all(&inner_sub).unwrap();
+
+        let outer_wt = base.join("worktrees/outer");
+        git_in(&root, &["worktree", "add", "-q", "-b", "outer", outer_wt.to_str().unwrap()]);
+        let deeper_wt = outer_wt.join("deeper");
+        git_in(&root, &["worktree", "add", "-q", "-b", "deeper", deeper_wt.to_str().unwrap()]);
+        let deeper_sub = deeper_wt.join("sub");
+        std::fs::create_dir_all(&deeper_sub).unwrap();
+
+        // Regular subdir inside main repo + separately initialized nested repo under root.
+        let main_sub = root.join("crates/core");
+        std::fs::create_dir_all(&main_sub).unwrap();
+        let separate_nested = root.join("vendor/other-repo");
+        std::fs::create_dir_all(&separate_nested).unwrap();
+        crate::cloud_agents::launch::init_blank_repository(&separate_nested, "main").unwrap();
+        let separate_nested_sub = separate_nested.join("lib");
+        std::fs::create_dir_all(&separate_nested_sub).unwrap();
+
+        // Pruned/stale directory outside root + missing directory + file at cwd.
+        let stale_dir = base.join("worktrees/pruned-wt");
+        std::fs::create_dir_all(&stale_dir).unwrap();
+        let unrelated_dir = base.join("unrelated");
+        std::fs::create_dir_all(&unrelated_dir).unwrap();
+        let missing_dir = ext_wt.join("deleted-subdir");
+        let file_cwd = ext_wt.join("not-a-dir.txt");
+        std::fs::write(&file_cwd, "file").unwrap();
+
+        // Plain non-git folder project.
+        let plain_root = base.join("plain-folder");
+        std::fs::create_dir_all(plain_root.join("sub")).unwrap();
+
+        // Symlink alias to external worktrees (unix).
+        #[cfg(unix)]
+        let alias = {
+            let alias = base.join("wt-alias");
+            std::os::unix::fs::symlink(base.join("worktrees"), &alias).unwrap();
+            alias
+        };
+
+        let mut cases = vec![
+            make_test_session("main-root", &root, &root, None, false, None),
+            make_test_session("main-sub", &root, &main_sub, None, false, None),
+            make_test_session("main-sub-wt-name", &root, &main_sub, Some("stale-name"), false, None),
+            make_test_session("ext-root", &root, &ext_wt, Some("ext-one"), false, None),
+            make_test_session("ext-sub", &root, &ext_sub, Some("ext-one"), false, None),
+            make_test_session("inner-root", &root, &inner_wt, Some("in-repo"), false, None),
+            make_test_session("inner-sub", &root, &inner_sub, Some("in-repo"), false, None),
+            make_test_session("deeper-sub", &root, &deeper_sub, Some("deeper"), false, None),
+            make_test_session("separate-nested", &root, &separate_nested_sub, None, false, None),
+            make_test_session("pruned-stale", &root, &stale_dir, Some("pruned"), false, None),
+            make_test_session("unrelated-dir", &root, &unrelated_dir, None, false, None),
+            make_test_session("removed-flag", &root, &ext_wt, Some("ext-one"), true, None),
+            make_test_session("missing-cwd-exact-wt", &root, &missing_dir, Some("ext-one"), false, Some(&ext_wt)),
+            make_test_session("missing-cwd-non-exact-sub", &root, &missing_dir, Some("ext-one"), false, Some(&ext_sub)),
+            make_test_session("file-cwd-exact-wt", &root, &file_cwd, Some("ext-one"), false, Some(&ext_wt)),
+            make_test_session("missing-cwd-exact-main", &root, &missing_dir, None, false, Some(&root)),
+            make_test_session("missing-cwd-no-fallback", &root, &missing_dir, Some("ext-one"), false, None),
+        ];
+        #[cfg(unix)]
+        cases.push(make_test_session("symlink-ext-sub", &root, &alias.join("ext-one/packages/ui"), Some("ext-one"), false, None));
+
+        let proj_id = project_id(&root.to_string_lossy());
+        let unbatched = Arc::new(ServedProject::machine(proj_id.clone(), root.clone()));
+        unbatched.refresh();
+        let batched_projects = Projects::default();
+        let mut pass = SessionCheckoutPass::default();
+        let mut direct_pass = SessionCheckoutPass::default();
+
+        for session in &cases {
+            let expected = unbatched.session_checkout(session);
+            let actual = pass.session_checkout_for_machine(&batched_projects, &proj_id, &session.project_path, session);
+            assert_eq!(actual, expected, "mismatch for session {}", session.id);
+            let direct = direct_pass.session_checkout(&unbatched, session);
+            assert_eq!(direct, expected, "direct pass mismatch for session {}", session.id);
+        }
+
+        // Plain folder project and missing project directory parity.
+        let plain_id = project_id(&plain_root.to_string_lossy());
+        let plain_unbatched = ServedProject::machine(plain_id.clone(), plain_root.clone());
+        let plain_session = make_test_session("plain-sub", &plain_root, &plain_root.join("sub"), None, false, None);
+        assert_eq!(
+            pass.session_checkout_for_machine(&batched_projects, &plain_id, &plain_session.project_path, &plain_session),
+            plain_unbatched.session_checkout(&plain_session)
+        );
+        let gone_root = base.join("does-not-exist");
+        let gone_session = make_test_session("gone-proj", &gone_root, &unrelated_dir, None, false, None);
+        assert_eq!(
+            pass.session_checkout_for_machine(&batched_projects, &project_id(&gone_root.to_string_lossy()), &gone_session.project_path, &gone_session),
+            None
+        );
+
+        // Tamper with `deeper` worktree's `.git` link while cached (within TTL):
+        // the next pass must fall back to `outer`, matching unbatched `session_checkout`.
+        let deeper_git_file = deeper_wt.join(".git");
+        let saved_deeper_git = std::fs::read(&deeper_git_file).unwrap();
+        std::fs::write(&deeper_git_file, "gitdir: /nonexistent\n").unwrap();
+        let mut tamper_pass = SessionCheckoutPass::default();
+        let deeper_session = make_test_session("deeper-after-tamper", &root, &deeper_sub, Some("deeper"), false, None);
+        let expected_after_tamper = unbatched.session_checkout(&deeper_session);
+        let actual_after_tamper = tamper_pass.session_checkout_for_machine(&batched_projects, &proj_id, &deeper_session.project_path, &deeper_session);
+        assert_eq!(actual_after_tamper, expected_after_tamper);
+        assert_eq!(actual_after_tamper, Some((outer_wt.to_string_lossy().into_owned(), Some(outer_wt.to_string_lossy().into_owned()))));
+        std::fs::write(&deeper_git_file, saved_deeper_git).unwrap();
+
+        // Symlink swap between passes must be rejected immediately on the next pass.
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(unrelated_dir.join("ext-one/packages/ui")).unwrap();
+            std::fs::remove_file(&alias).unwrap();
+            std::os::unix::fs::symlink(&unrelated_dir, &alias).unwrap();
+            let symlink_session = make_test_session("symlink-swapped", &root, &alias.join("ext-one/packages/ui"), Some("ext-one"), false, None);
+            let mut swap_pass = SessionCheckoutPass::default();
+            assert_eq!(
+                swap_pass.session_checkout_for_machine(&batched_projects, &proj_id, &symlink_session.project_path, &symlink_session),
+                None
+            );
+            assert_eq!(unbatched.session_checkout(&symlink_session), None);
+        }
+    }
+
+    #[test]
+    fn session_checkout_pass_bounds_refreshes_and_discovers_new_worktrees_next_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = crate::paths::canonicalize(dir.path()).unwrap();
+        let root = base.join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        crate::cloud_agents::launch::init_blank_repository(&root, "main").unwrap();
+        std::fs::write(root.join("README.md"), "hello\n").unwrap();
+        git_in(&root, &["add", "README.md"]);
+        git_in(&root, &["-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "init"]);
+
+        let wt_dir = base.join("worktrees");
+        std::fs::create_dir_all(&wt_dir).unwrap();
+        let mut live_wts = Vec::new();
+        for i in 0..5 {
+            let wt = wt_dir.join(format!("wt-{i}"));
+            git_in(&root, &["worktree", "add", "-q", "-b", &format!("br-{i}"), wt.to_str().unwrap()]);
+            live_wts.push(wt);
+        }
+        let stale = base.join("stale-pruned");
+        std::fs::create_dir_all(&stale).unwrap();
+
+        // 250 sessions: 150 hits across live worktrees + main checkout, 100 pruned misses.
+        let mut sessions = Vec::with_capacity(250);
+        for i in 0..150 {
+            let (cwd, wt_name) = if i % 6 == 0 {
+                (root.as_path(), None)
+            } else {
+                (live_wts[i % live_wts.len()].as_path(), Some("live"))
+            };
+            sessions.push(make_test_session(&format!("hit-{i}"), &root, cwd, wt_name, false, None));
+        }
+        for i in 0..100 {
+            sessions.push(make_test_session(&format!("miss-{i}"), &root, &stale, Some("pruned"), false, None));
+        }
+
+        let proj_id = project_id(&root.to_string_lossy());
+        let projects = Projects::default();
+
+        // Pass 1 (cold project): `get_at_with_refresh` refreshes once; 100 misses trigger 0 extra refreshes.
+        reset_test_counters();
+        let mut pass1 = SessionCheckoutPass::default();
+        for session in &sessions {
+            let res = pass1.session_checkout_for_machine(&projects, &proj_id, &session.project_path, session);
+            if session.id.starts_with("miss-") {
+                assert_eq!(res, None);
+            } else {
+                assert!(res.is_some(), "expected checkout for {}", session.id);
+            }
+        }
+        let served = projects.get_at(&proj_id, &root.to_string_lossy()).unwrap();
+        assert_eq!(served.worktree_refreshes(), 1, "cold pass with 100 misses must refresh worktrees once");
+        assert_eq!(test_worktree_scans(), 1, "cold pass with 100 misses must scan git worktrees once");
+
+        // Pass 2 (warm project inside WORKTREES_FRESH_FOR, 100 misses): refreshes at most once.
+        reset_test_counters();
+        let mut pass2 = SessionCheckoutPass::default();
+        for session in &sessions {
+            let _ = pass2.session_checkout_for_machine(&projects, &proj_id, &session.project_path, session);
+        }
+        assert_eq!(served.worktree_refreshes(), 2, "warm pass with 100 misses must add at most 1 refresh");
+        assert_eq!(test_worktree_scans(), 1, "warm pass with 100 misses must scan git worktrees once");
+        assert!(
+            test_is_current_checks() <= 15,
+            "pass must memoize is_current() per worktree instead of re-checking on all 250 sessions (got {})",
+            test_is_current_checks()
+        );
+
+        // Pass 3 (warm project, hits only): 0 refreshes and at most 1 is_current() per unique worktree.
+        reset_test_counters();
+        let mut pass3 = SessionCheckoutPass::default();
+        for session in sessions.iter().filter(|s| s.id.starts_with("hit-")) {
+            assert!(pass3.session_checkout_for_machine(&projects, &proj_id, &session.project_path, session).is_some());
+        }
+        assert_eq!(served.worktree_refreshes(), 2, "hits-only warm pass must not spawn git refresh");
+        assert_eq!(test_worktree_scans(), 0);
+        assert_eq!(test_is_current_checks(), live_wts.len(), "each live worktree verified exactly once per pass");
+
+        // Create a brand-new worktree between pass 3 and pass 4 (still inside WORKTREES_FRESH_FOR TTL):
+        // pass 4 must discover it immediately on first miss.
+        let added_wt = wt_dir.join("wt-added-between-passes");
+        git_in(&root, &["worktree", "add", "-q", "-b", "added-branch", added_wt.to_str().unwrap()]);
+        let added_session = make_test_session("added", &root, &added_wt, Some("added-branch"), false, None);
+        reset_test_counters();
+        let mut pass4 = SessionCheckoutPass::default();
+        let added_checkout = pass4.session_checkout_for_machine(&projects, &proj_id, &added_session.project_path, &added_session);
+        let expected_path = added_wt.to_string_lossy().into_owned();
+        assert_eq!(added_checkout, Some((expected_path.clone(), Some(expected_path))));
+        assert_eq!(served.worktree_refreshes(), 3);
+        assert_eq!(test_worktree_scans(), 1);
+    }
+
+    #[test]
+    #[ignore = "real git benchmark comparing unbatched vs SessionCheckoutPass"]
+    fn bench_session_checkout_pass_before_and_after() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = crate::paths::canonicalize(dir.path()).unwrap();
+        let root = base.join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        crate::cloud_agents::launch::init_blank_repository(&root, "main").unwrap();
+        std::fs::write(root.join("README.md"), "hello\n").unwrap();
+        git_in(&root, &["add", "README.md"]);
+        git_in(&root, &["-c", "user.name=bench", "-c", "user.email=bench@example.com", "commit", "-qm", "init"]);
+
+        let wt_dir = base.join("worktrees");
+        std::fs::create_dir_all(&wt_dir).unwrap();
+        let mut live_wts = Vec::new();
+        for w in 0..10 {
+            let wt = wt_dir.join(format!("wt-{w}"));
+            git_in(&root, &["worktree", "add", "-q", "-b", &format!("branch-{w}"), wt.to_str().unwrap()]);
+            live_wts.push(wt);
+        }
+        let stale_dir = base.join("stale-wt");
+        std::fs::create_dir_all(&stale_dir).unwrap();
+        let proj_id = project_id(&root.to_string_lossy());
+
+        for (label, total, misses) in [
+            ("NORMAL (50 sessions, 2 misses)", 50usize, 2usize),
+            ("BAD-1 (1,000 sessions, 100 misses)", 1000usize, 100usize),
+            ("BAD-2 (2,000 sessions, 250 misses)", 2000usize, 250usize),
+        ] {
+            let mut sessions = Vec::with_capacity(total);
+            for i in 0..(total - misses) {
+                let wt = &live_wts[i % live_wts.len()];
+                sessions.push(make_test_session(&format!("s-{i}"), &root, wt, Some("wt"), false, None));
+            }
+            for i in 0..misses {
+                sessions.push(make_test_session(&format!("m-{i}"), &root, &stale_dir, Some("stale"), false, None));
+            }
+
+            // BEFORE: unbatched `Projects::get_at` + `ServedProject::session_checkout` per session.
+            let projects_before = Projects::default();
+            let _ = projects_before.get_at(&proj_id, &root.to_string_lossy()).unwrap();
+            reset_test_counters();
+            let t_before = Instant::now();
+            let mut before_results = Vec::with_capacity(total);
+            for session in &sessions {
+                let checkout = projects_before
+                    .get_at(&proj_id, &session.project_path)
+                    .ok()
+                    .and_then(|project| project.session_checkout(session));
+                before_results.push(checkout);
+            }
+            let before_ms = t_before.elapsed().as_secs_f64() * 1000.0;
+            let before_scans = test_worktree_scans();
+            let before_is_current = test_is_current_checks();
+
+            // AFTER: pass-scoped `SessionCheckoutPass::session_checkout_for_machine`.
+            let projects_after = Projects::default();
+            let _ = projects_after.get_at(&proj_id, &root.to_string_lossy()).unwrap();
+            reset_test_counters();
+            let t_after = Instant::now();
+            let mut pass = SessionCheckoutPass::default();
+            let mut after_results = Vec::with_capacity(total);
+            for session in &sessions {
+                let checkout = pass.session_checkout_for_machine(&projects_after, &proj_id, &session.project_path, session);
+                after_results.push(checkout);
+            }
+            let after_ms = t_after.elapsed().as_secs_f64() * 1000.0;
+            let after_scans = test_worktree_scans();
+            let after_is_current = test_is_current_checks();
+
+            assert_eq!(before_results, after_results, "parity failed in {label}");
+            println!(
+                "[{label}]\n  BEFORE: {before_ms:.2} ms | scans={before_scans} (git spawns={}) | is_current={before_is_current}\n  AFTER:  {after_ms:.2} ms | scans={after_scans} (git spawns={}) | is_current={after_is_current}\n  SPEEDUP: {:.1}x",
+                before_scans * 2,
+                after_scans * 2,
+                before_ms / after_ms.max(0.001),
+            );
+        }
     }
 }

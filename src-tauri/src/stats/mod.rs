@@ -59,6 +59,9 @@ pub struct UsageDay {
     pub total_tokens: u64,
     pub claude_tokens: u64,
     pub codex_tokens: u64,
+    /// What the day's priced requests cost at list prices; none when none had a price, or in a snapshot kept from before.
+    #[serde(default)]
+    pub estimated_cost_usd: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1099,6 +1102,19 @@ pub(crate) struct PricedRequest {
     pub cost_usd: Option<f64>,
 }
 
+fn priced_one(event: &UsageEvent) -> PricedRequest {
+    PricedRequest {
+        timestamp_ms: event.timestamp_ms,
+        cost_usd: event_cost(event),
+        model: event.model.clone(),
+        input: event.new_input_tokens,
+        output: event.output_tokens,
+        cache_read: event.cache_read_tokens,
+        cache_write: event.cache_write_tokens,
+    }
+}
+
+#[cfg(test)]
 fn priced(events: Vec<UsageEvent>) -> Vec<PricedRequest> {
     events
         .into_iter()
@@ -1115,7 +1131,9 @@ fn priced(events: Vec<UsageEvent>) -> Vec<PricedRequest> {
 }
 
 // A tab's own transcripts, read on from where the last read stopped.
-pub(crate) use followed::{claude_requests, claude_uuids, codex_requests};
+pub(crate) use followed::{
+    claude_requests, claude_requests_since, claude_uuids, codex_requests, codex_requests_since,
+};
 #[cfg(test)]
 pub(crate) use followed::offset as followed_offset;
 
@@ -1310,6 +1328,33 @@ impl ClaudeParser {
         if let Some(event) = self.parse_line(line, skip) {
             self.push_event(event, None, false);
         }
+    }
+
+    /// Take one line and update `priced_out` incrementally, keeping it aligned
+    /// with `self.events` when streamed content blocks merge into an earlier request.
+    fn line_into_priced(
+        &mut self,
+        line: &str,
+        skip: &HashSet<String>,
+        priced_out: &mut Vec<PricedRequest>,
+    ) {
+        let Some(event) = self.parse_line(line, skip) else {
+            return;
+        };
+        if let Some(key) = event.event_key.clone() {
+            if let Some(index) = self.by_key.get(&key).copied() {
+                let prior = &mut self.events[index];
+                merge_claude_fields(prior, &event);
+                priced_out[index] = priced_one(prior);
+                return;
+            }
+            self.by_key.insert(key, self.events.len());
+            priced_out.push(priced_one(&event));
+            self.events.push(event);
+            return;
+        }
+        priced_out.push(priced_one(&event));
+        self.events.push(event);
     }
 
     /// Take one line and update `cost_by_day` incrementally while keeping only
@@ -1607,6 +1652,7 @@ impl CodexParser {
         &mut self,
         line: &str,
         cost_by_day: Option<&mut BTreeMap<String, f64>>,
+        priced_out: Option<&mut Vec<PricedRequest>>,
         compact: bool,
     ) {
         let interesting = line.contains("session_meta")
@@ -1663,6 +1709,9 @@ impl CodexParser {
                             *costs.entry(event.day.clone()).or_default() += cost;
                         }
                     }
+                    if let Some(out) = priced_out {
+                        out.push(priced_one(&event));
+                    }
                     if !compact {
                         self.events.push(event);
                     }
@@ -1673,11 +1722,15 @@ impl CodexParser {
     }
 
     fn line(&mut self, line: &str) {
-        self.line_inner(line, None, false);
+        self.line_inner(line, None, None, false);
     }
 
     fn line_cost(&mut self, line: &str, cost_by_day: &mut BTreeMap<String, f64>) {
-        self.line_inner(line, Some(cost_by_day), true);
+        self.line_inner(line, Some(cost_by_day), None, true);
+    }
+
+    fn line_into_priced(&mut self, line: &str, priced_out: &mut Vec<PricedRequest>) {
+        self.line_inner(line, None, Some(priced_out), true);
     }
 
     fn trailing_cost_delta(&self, line: &str, day: &str) -> f64 {
@@ -1889,9 +1942,9 @@ fn usage_scope() -> Result<UsageScope> {
     );
     let mut paths = Vec::new();
     paths.extend(
-        crate::store::index::load()?
-            .into_iter()
-            .map(|session| PathBuf::from(session.cwd)),
+        crate::store::index::stored()?
+            .iter()
+            .map(|session| PathBuf::from(&session.cwd)),
     );
     if let Some(root) = predecessor_data_root() {
         for name in ["terminalx-claude-usage.json", "terminalx-codex-usage.json"] {
@@ -2121,6 +2174,9 @@ fn aggregate_with_archived(
             ..UsageDay::default()
         });
         day.total_tokens = day.total_tokens.saturating_add(event.total_tokens);
+        if let Some(cost) = cost {
+            day.estimated_cost_usd = Some(day.estimated_cost_usd.unwrap_or(0.0) + cost);
+        }
         match event.provider {
             Provider::Claude => {
                 day.claude_tokens = day.claude_tokens.saturating_add(event.total_tokens)
@@ -2398,6 +2454,20 @@ mod tests {
         ])];
         let snapshot = aggregate(&files, AppStats::default(), &scope, "2026-08-05");
         assert!((snapshot.estimated_cost_usd.unwrap() - 0.16).abs() < 0.000_001);
+    }
+
+    #[test]
+    fn a_day_says_what_it_cost_so_a_week_can_be_told_from_the_whole_range() {
+        let scope = UsageScope::from_paths([PathBuf::from("/work/repo")]);
+        let files = [cached(vec![
+            test_event(Provider::Codex, "one", "2026-09-02", "/work/repo", 200_000),
+            test_event(Provider::Codex, "two", "2026-09-03", "/work/repo", 200_000),
+            test_event(Provider::Codex, "three", "2026-09-03", "/work/repo", 200_000),
+        ])];
+        let snapshot = aggregate(&files, AppStats::default(), &scope, "2026-08-05");
+        let costs: Vec<f64> = snapshot.daily.iter().map(|day| day.estimated_cost_usd.unwrap()).collect();
+        assert_eq!(costs.len(), 2);
+        assert!((costs[0] - 0.08).abs() < 0.000_001 && (costs[1] - 0.16).abs() < 0.000_001, "{costs:?}");
     }
 
     #[test]

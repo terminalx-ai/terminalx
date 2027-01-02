@@ -650,6 +650,8 @@ export interface StatsDailyBucket {
   totalTokens: number;
   claudeTokens: number;
   codexTokens: number;
+  /** What the day cost at list prices; absent from an older computer. */
+  estimatedCostUsd?: number | null;
 }
 
 export interface StatsProviderBreakdown {
@@ -767,6 +769,11 @@ export interface StatusResourcesResult {
     totalMemoryMb: number | null;
     availableMemoryMb: number | null;
     cores: number;
+    /**
+     * How busy the whole computer is, 0 to 100. Absent from an older computer, which only says what TerminalX and its
+     * agents use (`totalCpuPercent`, in percent of one core).
+     */
+    cpuPercent?: number | null;
   };
   app: {
     mainCpuPercent: number | null;

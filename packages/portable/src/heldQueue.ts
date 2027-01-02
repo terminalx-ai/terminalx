@@ -270,7 +270,7 @@ export function limitTime(until: number, now = Date.now(), locale?: string): str
 export function limitWaitText(queue: Pick<HeldQueue, "waitsForLimit">, now = Date.now(), locale?: string, timeSaid = false): string | null {
   const wait = queue.waitsForLimit;
   if (!wait) return null;
-  if (wait.until === undefined) return "Paused by the usage limit. When it resets is not known.";
+  if (wait.until === undefined) return `Paused by the usage limit.${timeSaid ? "" : " When it resets is not known."}`;
   if (timeSaid) return "Goes out after the limit resets";
   return `Goes out at ${limitTime(wait.until, now, locale)}, when the limit resets`;
 }

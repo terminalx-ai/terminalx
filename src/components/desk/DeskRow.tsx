@@ -86,8 +86,8 @@ function useWait(thing: DeskThing, gone: boolean, folded: boolean): Wait {
     const { entry } = thing;
     return { ask: bot, said: entryAsks(entry, thing.bot.name), to: bot && entry.kind === "item" ? { at: "bot", botId: thing.bot.id, number: entry.item.number, requestId: bot.requestId } : null, blocked: null, remote: null };
   }
-  if (here.ask) return { ask: here.ask.ask, said: null, to: { at: "here", sessionId: here.ask.sessionId, tabId: here.ask.tabId, requestId: here.ask.ask.requestId }, blocked: null, remote: null };
-  if (there && remote) return { ask: there.ask, said: null, to: { at: "remote", session: remote, tabId: there.tabId, requestId: there.ask.requestId }, blocked: remoteAnswerBlocked(remote), remote };
+  if (here.ask) return { ask: here.ask.ask, said: null, to: { at: "here", sessionId: here.ask.sessionId, tabId: here.ask.tabId, requestId: here.ask.ask.requestId, seq: here.ask.ask.seq }, blocked: null, remote: null };
+  if (there && remote) return { ask: there.ask, said: null, to: { at: "remote", session: remote, tabId: there.tabId, requestId: there.ask.requestId, seq: there.ask.seq }, blocked: remoteAnswerBlocked(remote), remote };
   return { ask: null, said: here.terminal, to: null, blocked: null, remote: null };
 }
 

@@ -221,6 +221,20 @@ fn tool_type(kind: &str) -> ToolType {
     }
 }
 
+/// Whether an agent's error says that it is not signed in. Not every error
+/// with "auth" or "login" in it: an author and a tool's authorization header
+/// have nothing to do with that, and in a team such an agent would be held as
+/// signed out.
+fn asks_to_sign_in(error: &str) -> bool {
+    const WORDS: [&str; 9] = [
+        "authentication required", "authentication is required", "auth required", "not authenticated", "please login", "agent login",
+        "login failed", "login has expired", "invalid authentication credentials",
+    ];
+    // A proxy that wants a sign-in of its own (407) is not the agent's account.
+    let error = error.to_ascii_lowercase().replace("proxy authentication required", "");
+    WORDS.iter().any(|words| error.contains(words)) || crate::recovery::sign_in_refused(&error)
+}
+
 impl Acp {
     pub fn new(cwd: &str, resume: Option<String>, model: Option<String>, mode: &str) -> Self {
         Self { cwd: cwd.into(), resume, model, mode: mode.into(), ..Default::default() }
@@ -739,8 +753,7 @@ impl Acp {
         }
     }
 
-    fn fail_turn(&mut self, message: String) -> Vec<Action> {
-        let auth_failed = message.to_lowercase().contains("auth") || message.to_lowercase().contains("login");
+    fn fail_turn(&mut self, message: String, auth_failed: bool) -> Vec<Action> {
         let mut out = self.withdraw_input();
         out.extend(self.flush());
         if !self.ready {
@@ -777,7 +790,11 @@ impl Acp {
                     log::info!("ACP session/load failed; starting a new session");
                     vec![self.open_session()]
                 }
-                Pending::Initialize | Pending::Authenticate | Pending::SessionNew | Pending::Prompt => self.fail_turn(message),
+                Pending::Initialize | Pending::Authenticate | Pending::SessionNew | Pending::Prompt => {
+                    // `message` may be the agent's own words in place of the protocol's.
+                    let refused = [message.as_str(), err["message"].as_str().unwrap_or("")].into_iter().any(asks_to_sign_in);
+                    self.fail_turn(message, refused)
+                }
                 Pending::SetMode => vec![Action::Emit(Payload::Status { text: message, handoff: None })],
                 // A change somebody asked for is turned down in the agent's
                 // words. The tab's own model failing on a new session leaves
@@ -1567,6 +1584,27 @@ mod tests {
                 assert!(final_text.as_deref().unwrap().contains("agent login"));
             }
             other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_an_error_about_the_sign_in_counts_as_signed_out() {
+        let signed_out = |error: Value| {
+            let mut a = Acp::new("/tmp/x", None, None, "auto");
+            a.start("hi".into(), vec![]);
+            a.handle(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{},"authMethods":[]}}"#);
+            let acts = a.handle(&json!({"jsonrpc": "2.0", "id": 2, "error": error}).to_string());
+            match emits(&acts)[0] {
+                Payload::TurnCompleted { status: TurnStatus::Error, auth_failed, .. } => *auth_failed,
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        for message in ["Authentication required", "Not authenticated", "Please login to continue", "Unauthorized (401)", "Your token has expired", "Login failed", "Your login has expired", "Invalid authentication credentials"] {
+            assert!(signed_out(json!({"code": -32000, "message": message})), "{message}");
+        }
+        assert!(signed_out(json!({"code": -32000, "message": "Authentication required", "data": {"message": "Visit the website to go on."}})), "the protocol's words count as well");
+        for message in ["Author identity unknown", "The tool sent no authorization header", "Cannot find src/login.tsx", "Proxy Authentication Required", "request failed"] {
+            assert!(!signed_out(json!({"code": -32603, "message": message})), "{message}");
         }
     }
 

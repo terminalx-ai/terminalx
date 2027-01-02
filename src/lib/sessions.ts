@@ -3,7 +3,7 @@ import { dropEditors, isReviewEditor, pruneReviewTabs } from "@/lib/editors";
 import { forgetClosedTabViews } from "@/lib/tabViews";
 import { isSwarmWorkerTab } from "@/lib/tabFront";
 import { keepMessageTime } from "@/lib/messageActivity";
-import { syncSessionActivity } from "@/lib/idleUpdate";
+import { syncSessionActivity, syncSessionActivityDelta } from "@/lib/idleUpdate";
 import { syncSessionTabStatus } from "@/lib/sessionRowStatus";
 import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
@@ -213,6 +213,27 @@ function findSessionIndex(sessions: readonly SessionEntry[], id: string): number
   return sessions.findIndex((x) => x.id === id);
 }
 
+/** O(1) lookup of a session in the store by id using `sessionIndexById`. */
+export function getSessionById(sessionId: string): SessionEntry | undefined {
+  const cached = sessionIndexById.get(sessionId);
+  if (cached !== undefined) {
+    const entry = state.sessions[cached];
+    if (entry?.id === sessionId) return entry;
+  }
+  return undefined;
+}
+
+/** O(1) check for whether `(sessionId, tabId)` exists in the current session list. */
+export function hasLiveTab(sessionId: string, tabId: string): boolean {
+  const session = getSessionById(sessionId);
+  if (!session) return false;
+  const tabs = session.tabs;
+  for (let i = 0; i < tabs.length; i++) {
+    if (tabs[i].id === tabId) return true;
+  }
+  return false;
+}
+
 function syncWorkspacePathIndex(
   nextWorkspaces: Record<string, Workspace[]>,
   prevWorkspaces: Record<string, Workspace[]>,
@@ -309,7 +330,15 @@ interface SessionSetDelta {
   indexUpdates?: Array<{ id: string; index: number; archived: boolean }>;
 }
 
-function set(patch: Partial<State>, options?: { membershipUnchanged?: boolean; delta?: SessionSetDelta }) {
+interface SessionActivityDelta {
+  prev: SessionEntry | undefined;
+  next: SessionEntry | undefined;
+}
+
+function set(
+  patch: Partial<State>,
+  options?: { membershipUnchanged?: boolean; delta?: SessionSetDelta; activityDelta?: SessionActivityDelta },
+) {
   const membershipUnchanged = options?.membershipUnchanged === true;
   const delta = options?.delta;
   // Preserve pending optimistic sessions across background `listSessions` refreshes.
@@ -395,6 +424,7 @@ function set(patch: Partial<State>, options?: { membershipUnchanged?: boolean; d
     }
   }
   const prevWorkspaces = state.workspaces;
+  const prevSessions = state.sessions;
   const shownChanged = next.selectedSessionId !== state.selectedSessionId;
   state = next;
   if (patch.workspaces) syncWorkspacePathIndex(next.workspaces, prevWorkspaces);
@@ -416,7 +446,11 @@ function set(patch: Partial<State>, options?: { membershipUnchanged?: boolean; d
     if (!membershipUnchanged && (!delta || delta.archivedChanged)) {
       setArchivedTerminalSessions([...archivedSessionIds]);
     }
-    syncSessionActivity(next.sessions);
+    if (options?.activityDelta) {
+      syncSessionActivityDelta(next.sessions, options.activityDelta.prev, options.activityDelta.next, prevSessions);
+    } else {
+      syncSessionActivity(next.sessions);
+    }
     watchGoesOn(next.sessions);
   }
   for (const l of listeners) l();
@@ -455,6 +489,9 @@ const workspaceRefreshVersions = new Map<string, number>();
 /** The newest list being read for each project, and the one read that follows it when it was asked for meanwhile. */
 const workspaceReads = new Map<string, Promise<void>>();
 const workspaceFollowUps = new Map<string, Promise<void>>();
+const singleWorkspaceRefreshVersions = new Map<string, number>();
+const singleWorkspaceReads = new Map<string, Promise<void>>();
+const singleWorkspaceFollowUps = new Map<string, Promise<void>>();
 export async function bootSessions() {
   if (booted) return;
   booted = true;
@@ -487,7 +524,10 @@ async function listenForBoot() {
       listen<string>("session_deleted", (e) => removeSessions([e.payload])),
       // A new live connection (#643): what changed during the gap was never
       // heard of here, and a window that opened during it has read nothing yet.
-      listen("local_runtime_reattached", () => void resyncSessions().catch(() => {})),
+      listen<LocalRuntimeReattachedPayload>(
+        "local_runtime_reattached",
+        (event) => void resyncSessions(event?.payload).catch(() => {}),
+      ),
     ]);
   } catch {
     /* outside a webview */
@@ -559,12 +599,49 @@ async function loadIndex() {
   }
 }
 
+type LocalRuntimeReattachedPayload = {
+  generation?: number;
+  missedEvents?: number;
+} | null | undefined;
+
+/**
+ * Projects whose workspace lists are already loaded or currently in focus.
+ * Resyncing after a reconnect refreshes only these so collapsed projects never
+ * trigger a full-account git scan.
+ */
+function activeWorkspaceProjectPaths(): string[] {
+  const known = new Set(state.projects.map((project) => project.path));
+  const targets = new Set<string>();
+  for (const path of Object.keys(state.workspaces)) {
+    if (known.has(path)) targets.add(path);
+  }
+  if (state.selectedProject && known.has(state.selectedProject)) {
+    targets.add(state.selectedProject);
+  }
+  if (state.selectedSessionId) {
+    const idx = findSessionIndex(state.sessions, state.selectedSessionId);
+    const selected = idx >= 0 ? state.sessions[idx] : undefined;
+    if (selected && selected.kind !== "quick" && known.has(selected.projectPath)) {
+      targets.add(selected.projectPath);
+    }
+  }
+  return [...targets];
+}
+
 /** Read the index again after a gap in the live connection: never send, start or stop anything. */
-async function resyncSessions() {
+async function resyncSessions(payload?: LocalRuntimeReattachedPayload) {
   if (!state.loaded) return loadIndex();
+  // On cold launch, loadIndex() already read projects and sessions from disk and
+  // started harness discovery, leaving collapsed projects' workspaces unloaded.
+  // The initial runtime attach (generation 1) only needs a session refresh to
+  // pick up orphaned-tab resets from runtime startup, without scanning every repo.
+  if (payload?.generation === 1) {
+    await refreshSessions();
+    return;
+  }
   await Promise.all([refreshSessions(), refreshHarnesses(false).catch(() => {})]);
   await refreshProjects();
-  await Promise.all(state.projects.map((project) => refreshWorkspaces(project.path)));
+  await Promise.all(activeWorkspaceProjectPaths().map((path) => refreshWorkspaces(path)));
 }
 
 /**
@@ -689,7 +766,7 @@ export function upsertSession(s: SessionEntry) {
     prev.worktreeRemoved === s.worktreeRemoved &&
     tabIdsUnchanged;
   if (membershipUnchanged) {
-    set({ sessions }, { membershipUnchanged: true });
+    set({ sessions }, { membershipUnchanged: true, activityDelta: { prev, next: s } });
   } else {
     const selectedAffected =
       prev != null &&
@@ -709,6 +786,7 @@ export function upsertSession(s: SessionEntry) {
           closedWorkspaceAffected,
           indexUpdates: [{ id: s.id, index: targetIndex, archived: Boolean(s.archived) }],
         },
+        activityDelta: { prev, next: s },
       },
     );
   }
@@ -1049,7 +1127,7 @@ export function patchSession(id: string, patch: Partial<SessionEntry>) {
     prev.worktreeRemoved === updated.worktreeRemoved &&
     tabIdsUnchanged;
   if (membershipUnchanged) {
-    set({ sessions: nextSessions }, { membershipUnchanged: true });
+    set({ sessions: nextSessions }, { membershipUnchanged: true, activityDelta: { prev, next: updated } });
     return;
   }
   set(
@@ -1062,6 +1140,7 @@ export function patchSession(id: string, patch: Partial<SessionEntry>) {
         closedWorkspaceAffected: state.closedWorkspaceSessionId === id && (Boolean(updated.archived) || Boolean(updated.worktreeRemoved)),
         indexUpdates: [{ id, index, archived: Boolean(updated.archived) }],
       },
+      activityDelta: { prev, next: updated },
     },
   );
 }
@@ -1110,9 +1189,13 @@ export function patchTab(sessionId: string, tabId: string, patch: Partial<TabEnt
   const nextTabs = session.tabs.slice();
   nextTabs[tabIndex] = { ...session.tabs[tabIndex], ...patch };
   const nextSessions = state.sessions.slice();
-  nextSessions[sessionIndex] = { ...session, tabs: nextTabs };
+  const nextSession = { ...session, tabs: nextTabs };
+  nextSessions[sessionIndex] = nextSession;
   const idChanged = "id" in patch && patch.id !== tabId;
-  set({ sessions: nextSessions }, idChanged ? undefined : { membershipUnchanged: true });
+  set(
+    { sessions: nextSessions },
+    idChanged ? undefined : { membershipUnchanged: true, activityDelta: { prev: session, next: nextSession } },
+  );
 }
 
 function focusProject(path: string | null, patch: Partial<State> = {}) {
@@ -1467,9 +1550,8 @@ export function clearNewSessionPreset() {
 
 /**
  * Read a project's workspaces again. Each read asks Git about every worktree,
- * and every turn that ends asks for one, so asks made while one is running
- * share a single read after it. The promise ends with a read that began after
- * the ask.
+ * so asks made while one is running share a single read after it. The promise
+ * ends with a read that began after the ask.
  */
 export function refreshWorkspaces(projectPath: string): Promise<void> {
   if (!workspaceReads.has(projectPath)) return readWorkspacesNow(projectPath);
@@ -1483,6 +1565,99 @@ export function refreshWorkspaces(projectPath: string): Promise<void> {
     workspaceFollowUps.set(projectPath, next);
   }
   return next;
+}
+
+function workspaceKey(projectPath: string, path: string): string {
+  return `${projectPath}\0${path}`;
+}
+
+/**
+ * Read a single workspace again and patch its entry in the cached project list,
+ * avoiding a full-project scan of every sibling worktree when a single turn
+ * ends. Falls back to `refreshWorkspaces(projectPath)` when the project list
+ * has not been loaded yet, when `path` is not in the cached list, when the
+ * worktree disappeared on disk, or when the single-workspace command fails.
+ */
+export function refreshWorkspace(projectPath: string, path: string): Promise<void> {
+  if (!Object.hasOwn(state.workspaces, projectPath) || !isKnownWorkspacePath(projectPath, path)) {
+    return refreshWorkspaces(projectPath);
+  }
+  const key = workspaceKey(projectPath, path);
+  if (!singleWorkspaceReads.has(key)) return readSingleWorkspaceNow(projectPath, path, key);
+  let next = singleWorkspaceFollowUps.get(key);
+  if (!next) {
+    next = (async () => {
+      for (let running = singleWorkspaceReads.get(key); running; running = singleWorkspaceReads.get(key)) await running;
+      singleWorkspaceFollowUps.delete(key);
+      if (!Object.hasOwn(state.workspaces, projectPath) || !isKnownWorkspacePath(projectPath, path)) {
+        await refreshWorkspaces(projectPath);
+        return;
+      }
+      await readSingleWorkspaceNow(projectPath, path, key);
+    })();
+    singleWorkspaceFollowUps.set(key, next);
+  }
+  return next;
+}
+
+function readSingleWorkspaceNow(projectPath: string, path: string, key: string): Promise<void> {
+  const read = readSingleWorkspace(projectPath, path, key).finally(() => {
+    if (singleWorkspaceReads.get(key) === read) singleWorkspaceReads.delete(key);
+  });
+  singleWorkspaceReads.set(key, read);
+  return read;
+}
+
+async function readSingleWorkspace(projectPath: string, path: string, key: string) {
+  let waitedForFull = false;
+  for (let running = workspaceReads.get(projectPath); running; running = workspaceReads.get(projectPath)) {
+    waitedForFull = true;
+    await running;
+  }
+  if (!Object.hasOwn(state.workspaces, projectPath)) {
+    await refreshWorkspaces(projectPath);
+    return;
+  }
+  if (!isKnownWorkspacePath(projectPath, path)) {
+    if (!waitedForFull) await refreshWorkspaces(projectPath);
+    return;
+  }
+  const listVersion = workspaceRefreshVersions.get(projectPath) ?? 0;
+  const version = (singleWorkspaceRefreshVersions.get(key) ?? 0) + 1;
+  singleWorkspaceRefreshVersions.set(key, version);
+  try {
+    const updated = await api.getWorkspace(projectPath, path);
+    if (
+      workspaceRefreshVersions.get(projectPath) !== listVersion ||
+      singleWorkspaceRefreshVersions.get(key) !== version
+    ) {
+      return;
+    }
+    if (!updated) {
+      await refreshWorkspaces(projectPath);
+      return;
+    }
+    const current = state.workspaces[projectPath];
+    if (!current) {
+      await refreshWorkspaces(projectPath);
+      return;
+    }
+    const idx = current.findIndex((w) => w.path === path || w.path === updated.path);
+    if (idx === -1) {
+      await refreshWorkspaces(projectPath);
+      return;
+    }
+    const next = current.slice();
+    next[idx] = updated;
+    set({ workspaces: { ...state.workspaces, [projectPath]: next } });
+  } catch {
+    if (
+      workspaceRefreshVersions.get(projectPath) === listVersion &&
+      singleWorkspaceRefreshVersions.get(key) === version
+    ) {
+      await refreshWorkspaces(projectPath);
+    }
+  }
 }
 
 /** Without waiting for a read that is running: a workspace was removed, restored or renamed, and the list shows it at once. */

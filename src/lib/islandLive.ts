@@ -14,7 +14,7 @@ import { isMachineDashboardSession } from "@/lib/machineDashboard";
 import { isMac } from "@/lib/platform";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
 import { sessionProjectName } from "@/lib/quickChats";
-import { answeredTo, busyWith, subscribeAnswers } from "@/lib/requestAnswers";
+import { answeredTo, busyWith, clearSupersededAnswer, subscribeAnswers } from "@/lib/requestAnswers";
 import { conversationTitle, getSessions, openAgents, openNewSession, openTarget, subscribeSessions } from "@/lib/sessions";
 import { isTabMuted } from "@/lib/tabLayouts";
 import type { SessionEntry, TabStatus } from "@/types/session";
@@ -236,8 +236,8 @@ function flush() {
   if (failed && !open.has(failed.card)) failed = null;
   const { view, request: about, told } = islandView({
     shows: getPrefs().island, sessions, waits, workingSince, news, away: isAway, put, failed, muted,
-    uncertain: (ask) => answeredTo(openAskKey(ask))?.state === "unknown",
-    busy: (ask) => busyWith(answeredTo(openAskKey(ask))),
+    uncertain: (ask) => answeredTo(openAskKey(ask), ask.ask.seq)?.state === "unknown",
+    busy: (ask) => busyWith(answeredTo(openAskKey(ask), ask.ask.seq)),
     projectName, others: islandOthers(getDeskThings(), sessions, followed, projectName),
     sessionTitle: conversationTitle,
   });
@@ -320,7 +320,8 @@ async function icons(view: IslandView) {
 function answer(card: string, choiceId: string, { open, choices }: IslandRequest) {
   const choice = choices?.find((candidate) => candidate.id === choiceId);
   // One that was answered, here or on a page of the window, stays busy until the session itself says that it goes on.
-  if (!open || !choice || busyWith(answeredTo(openAskKey(open)))) return;
+  if (!open || !choice || busyWith(answeredTo(openAskKey(open), open.ask.seq))) return;
+  clearSupersededAnswer(openAskKey(open), open.ask.seq);
   failed = null;
   const over = (why: typeof failed) => { failed = why; schedule(); };
   sendAnswer(open, choice).then(

@@ -85,7 +85,7 @@ function RemoteAskAnswers({ remote, open, onOpen }: { remote: RemoteSession; ope
   const { ask } = open;
   const choices = askChoices(ask);
   const blocked = remoteAnswerBlocked(remote);
-  const to: AnswerTo = { at: "remote", session: remote, tabId: open.tabId, requestId: ask.requestId };
+  const to: AnswerTo = { at: "remote", session: remote, tabId: open.tabId, requestId: ask.requestId, seq: ask.seq };
   const here = useAnswered(to);
   const onItsWay = useRemoteAnswer(remote, ask.requestId);
   if (!choices || blocked) return <Button size="sm" variant="secondary" title={blocked ?? undefined} onClick={onOpen}>{askOpens(ask)}</Button>;

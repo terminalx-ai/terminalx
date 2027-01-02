@@ -193,10 +193,8 @@ fn request(params: &Value) -> Result<Request, ControlError> {
             Some("Run it from a terminal or agent of a TerminalX session, without changing RACCOON_SESSION_ID or RACCOON_TAB_ID, or ask the person to publish it from the overview.".to_string()),
         ));
     };
-    let session = crate::store::index::load()
+    let session = crate::store::index::find_stored(session_id)
         .map_err(ControlError::internal)?
-        .into_iter()
-        .find(|session| session.id == session_id)
         .ok_or_else(|| ControlError::new("artifact_needs_session", crate::platform_profile::localize("The session this command runs in is not one of this Mac's."), None::<String>))?;
     let path = text(params, "path").ok_or_else(|| ControlError::invalid("Name the file to publish."))?;
     let (inside, handle) = open_publishable(Path::new(&session.cwd), Path::new(&path))?;

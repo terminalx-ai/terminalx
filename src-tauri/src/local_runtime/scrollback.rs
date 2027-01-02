@@ -120,14 +120,21 @@ pub(crate) fn restore(root: &Path, terminals: &crate::pty::Terminals) -> Result<
         crate::store::quarantine_corrupt_file(&path, &format!("{error:#}"));
         return Ok(());
     }
-    let sessions = crate::store::index::load()?;
-    history.retain(|pane| {
-        if let Some(tab) = pane.id.strip_prefix("tab:") {
-            sessions.iter().any(|session| session.tabs.iter().any(|entry| entry.id == tab))
+    if !history.is_empty() {
+        let sessions = crate::store::index::stored()?;
+        let tab_ids: HashSet<&str> = if history.iter().any(|pane| pane.id.starts_with("tab:")) {
+            sessions.iter().flat_map(|session| session.tabs.iter().map(|entry| entry.id.as_str())).collect()
         } else {
-            crate::pty::shell_session(&pane.id).is_some_and(|id| sessions.iter().any(|session| session.id == id))
-        }
-    });
+            HashSet::new()
+        };
+        history.retain(|pane| {
+            if let Some(tab) = pane.id.strip_prefix("tab:") {
+                tab_ids.contains(tab)
+            } else {
+                crate::pty::shell_session(&pane.id).is_some_and(|id| sessions.by_id(id).is_some())
+            }
+        });
+    }
     terminals.restore_history(history);
     std::fs::remove_file(path)?;
     Ok(())
@@ -278,5 +285,40 @@ mod corruption_tests {
                 "{label}: quarantined backup must preserve exact bytes"
             );
         }
+    }
+
+    #[test]
+    fn restore_prunes_orphaned_panes_using_stored_index_without_copying_sessions() {
+        let _home = crate::store::temp_home();
+        let root = crate::store::root().unwrap();
+        let run_dir = root.join("run");
+        crate::store::ensure_dir(run_dir).unwrap();
+        let sessions: Vec<crate::store::index::SessionEntry> = serde_json::from_value(serde_json::json!([
+            {
+                "id": "sess-live", "projectPath": "/repo", "cwd": "/repo", "title": "Live",
+                "created": "2026-01-01T00:00:00Z", "modified": "2026-01-01T00:00:00Z",
+                "tabs": [{ "id": "tab-live", "harness": "claude", "created": "2026-01-01T00:00:00Z" }]
+            }
+        ])).unwrap();
+        crate::store::index::save(&sessions).unwrap();
+
+        let history = vec![
+            History { id: "tab:tab-live".into(), cwd: "/repo".into(), created: "now".into(), title: None, renamed: false, docked: None, data: b"keep-tab".to_vec() },
+            History { id: "tab:tab-gone".into(), cwd: "/repo".into(), created: "now".into(), title: None, renamed: false, docked: None, data: b"drop-tab".to_vec() },
+            History { id: "sess-live:1".into(), cwd: "/repo".into(), created: "now".into(), title: Some("shell".into()), renamed: false, docked: None, data: b"keep-shell".to_vec() },
+            History { id: "sess-gone:1".into(), cwd: "/repo".into(), created: "now".into(), title: Some("gone".into()), renamed: false, docked: None, data: b"drop-shell".to_vec() },
+        ];
+        crate::store::write_atomic(&path(&root), &serde_json::to_vec(&history).unwrap()).unwrap();
+
+        crate::store::index::TEST_COPIES.with(|copies| copies.set(0));
+        let terminals = crate::pty::Terminals::new();
+        restore(&root, &terminals).unwrap();
+        assert_eq!(crate::store::index::TEST_COPIES.with(std::cell::Cell::get), 0, "restore should read stored index without cloning sessions");
+        assert!(!path(&root).exists());
+        let restored: Vec<String> = terminals.history(TOTAL_BYTES).into_iter().map(|pane| pane.id).collect();
+        assert!(restored.contains(&"tab:tab-live".to_string()));
+        assert!(restored.contains(&"sess-live:1".to_string()));
+        assert!(!restored.contains(&"tab:tab-gone".to_string()));
+        assert!(!restored.contains(&"sess-gone:1".to_string()));
     }
 }

@@ -345,16 +345,30 @@ export function AppShell() {
   const [navigationShown, setNavigationShown] = useState(false);
   const compactDrawerOpen = compactNavigation && navigationShown && !prefs.zenMode;
   const wasCompactDrawerOpen = useRef(false);
+  const restoreSidebarFocusRef = useRef(false);
+  const dismissCompactDrawer = useCallback(() => {
+    restoreSidebarFocusRef.current = true;
+    setNavigationShown(false);
+  }, []);
   useEffect(() => {
+    restoreSidebarFocusRef.current = false;
     setNavigationShown(false);
   }, [compactNavigation, store.view, store.selectedSessionId, settingsOpen]);
   useEffect(() => {
     if (!compactDrawerOpen) {
       if (wasCompactDrawerOpen.current) {
         wasCompactDrawerOpen.current = false;
-        requestAnimationFrame(() => {
-          document.querySelector<HTMLElement>("[data-inset-sheet-frame] [aria-label='Show sidebar']")?.focus();
-        });
+        const shouldRestore = restoreSidebarFocusRef.current;
+        restoreSidebarFocusRef.current = false;
+        if (shouldRestore) {
+          requestAnimationFrame(() => {
+            const button = document.querySelector<HTMLElement>("[data-inset-sheet-frame] [aria-label='Show sidebar']");
+            if (!button) return;
+            button.dataset.suppressFocusTooltip = "1";
+            button.focus();
+            delete button.dataset.suppressFocusTooltip;
+          });
+        }
       }
       return;
     }
@@ -362,7 +376,7 @@ export function AppShell() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
-      setNavigationShown(false);
+      dismissCompactDrawer();
     };
     window.addEventListener("keydown", onKeyDown);
     const frame = requestAnimationFrame(() => {
@@ -374,10 +388,14 @@ export function AppShell() {
       window.removeEventListener("keydown", onKeyDown);
       cancelAnimationFrame(frame);
     };
-  }, [compactDrawerOpen]);
+  }, [compactDrawerOpen, dismissCompactDrawer]);
   const toggleSidebar = useCallback(() => {
-    if (compactNavigation) setNavigationShown((shown) => !shown);
-    else setPrefs({ sidebarOpen: !prefs.sidebarOpen });
+    if (compactNavigation) {
+      setNavigationShown((shown) => {
+        if (shown) restoreSidebarFocusRef.current = true;
+        return !shown;
+      });
+    } else setPrefs({ sidebarOpen: !prefs.sidebarOpen });
   }, [compactNavigation, prefs.sidebarOpen]);
   const openPalette = useCallback(() => setPaletteOpen(true), []);
   // The general way in (the Settings button, the shortcut) names no section and opens Account,
@@ -644,6 +662,7 @@ export function AppShell() {
           close undo, errors, and status notices) club together into the bottom-right deck and expand upward
           on hover. Update notices come first so newer transient/urgent toasts stack in front of them; the
           clean-up indicator is last, so the toasts stack with it. */}
+      <div data-testid="notice-column-inert" inert={compactDrawerOpen || undefined} className="contents">
       <NoticeColumn>
         <UpdateNotice />
         <UnsavedSessionsNotice />
@@ -662,6 +681,7 @@ export function AppShell() {
         <MentionNotices />
         <CleanupIndicator onOpenStorage={openStorageSettings} />
       </NoticeColumn>
+      </div>
       <AgentUpdateDialogHost />
       <AppShellDialogHosts />
       {/* PRO-175: opened only by a click (the invitation notice, Settings → Review), as a layer: what is under it stays mounted. */}
@@ -706,7 +726,7 @@ export function AppShell() {
               <div
                 aria-hidden="true"
                 data-testid="compact-navigation-backdrop"
-                onClick={() => setNavigationShown(false)}
+                onClick={dismissCompactDrawer}
                 className="absolute inset-0 z-15 bg-black/25"
               />
             )}
@@ -841,13 +861,16 @@ export function AppShell() {
       </div>
 
       {/* The star reminder's notice when no card fits beside the conversation and the view has no slot of its own. */}
-      <StarReminderSlot fallback />
+      <div data-testid="star-reminder-slot-inert" inert={compactDrawerOpen || undefined} className="contents">
+        <StarReminderSlot fallback />
+      </div>
 
       {/* Notifications-off prompt (PRO-327): docked in-flow right above the status bar so it never overlaps
           centered approval cards (e.g. SecretRequestCard) or the composer's Send/Stop controls at any viewport.
           Collapses to display:none via empty:hidden whenever NotificationsOffCard returns null. */}
       <div
         data-testid="notifications-off-dock"
+        inert={compactDrawerOpen || undefined}
         className="flex shrink-0 justify-end px-3 py-1.5 empty:hidden [&>[data-notifications-off]]:w-full [&>[data-notifications-off]]:max-w-[420px]"
       >
         <NotificationsOffCard />
@@ -997,6 +1020,12 @@ function UnselectedWorkspace({
                 variant="ghost"
                 size="icon-sm"
                 aria-label="Show sidebar"
+                onFocus={(event) => {
+                  if (event.currentTarget.dataset.suppressFocusTooltip) {
+                    delete event.currentTarget.dataset.suppressFocusTooltip;
+                    event.preventDefault();
+                  }
+                }}
                 onClick={(event) => {
                   if (event.detail > 0) event.currentTarget.blur();
                   onToggleSidebar();

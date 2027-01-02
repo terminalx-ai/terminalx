@@ -46,6 +46,7 @@ mod binpath;
 mod graphite;
 mod chat_link;
 mod cleanup;
+mod clock;
 #[cfg(feature = "desktop")]
 mod cloud_catalog;
 mod cloud_activity;
@@ -1429,6 +1430,7 @@ pub fn run() {
             commands::changes_between,
             commands::review_range,
             commands::file_contents_at,
+            commands::file_contents_batch,
             commands::review_comments,
             commands::review_answers_allowed,
             commands::diff_media_content,
@@ -1659,6 +1661,7 @@ pub fn run() {
             commands::set_project_logo,
             commands::detect_project_favicons,
             commands::list_workspaces,
+            commands::get_workspace,
             commands::repo_mirror_status,
             commands::repo_mirror_start,
             commands::repo_mirror_stop,

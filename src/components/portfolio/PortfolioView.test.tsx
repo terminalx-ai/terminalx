@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IssuePipeline } from "@/types/issuePipeline";
 import type { SessionEntry } from "@/types/session";
@@ -16,6 +16,7 @@ import {
   runPortfolioManagerAction,
   selectWorkstreamRows,
   sendPromptToPortfolioManager,
+  usePortfolioQuotaPace,
   type ChangelogEntry,
   type QuotaPaceSnapshot,
   type WorkstreamReportsState,
@@ -61,8 +62,20 @@ vi.mock("@/lib/api", () => ({
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
 }));
 
+const eventListeners = new Map<string, Set<(event: { payload: unknown }) => void>>();
+
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async () => () => {}),
+  listen: vi.fn(async (eventName: string, cb: (event: { payload: unknown }) => void) => {
+    let set = eventListeners.get(eventName);
+    if (!set) {
+      set = new Set();
+      eventListeners.set(eventName, set);
+    }
+    set.add(cb);
+    return () => {
+      eventListeners.get(eventName)?.delete(cb);
+    };
+  }),
 }));
 
 vi.mock("@/lib/localSections", () => ({
@@ -733,6 +746,74 @@ describe("PortfolioView", () => {
     const afterStale = await staleReq;
     expect(afterStale?.windows).toHaveLength(0);
     expect(afterStale?.overBudgetCount).toBe(0);
+  });
+
+  it("coalesces a 6-event usage burst into one trailing quota_pace_get while keeping explicit refresh immediate", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.invoke.mockReset();
+      mocks.invoke
+        .mockResolvedValueOnce({ ...SAMPLE_QUOTA, overBudgetCount: 1 })
+        .mockResolvedValueOnce({ ...SAMPLE_QUOTA, overBudgetCount: 2 })
+        .mockResolvedValueOnce({ ...SAMPLE_QUOTA, overBudgetCount: 3 });
+
+      const { result } = renderHook(() => usePortfolioQuotaPace("6h"));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(result.current.snapshot?.overBudgetCount).toBe(1);
+      expect(mocks.invoke).toHaveBeenCalledTimes(1);
+
+      const emit = (name: string, payload: unknown) => {
+        for (const cb of eventListeners.get(name) ?? []) {
+          cb({ payload });
+        }
+      };
+
+      // Simulate one backend refresh_usage burst: 3x (status_usage + quota_pace_updated).
+      act(() => {
+        emit("status_usage", {});
+        emit("quota_pace_updated", { revision: 1 });
+        vi.advanceTimersByTime(50);
+        emit("status_usage", {});
+        emit("quota_pace_updated", { revision: 2 });
+        vi.advanceTimersByTime(50);
+        emit("status_usage", {});
+        emit("quota_pace_updated", { revision: 3 });
+      });
+
+      expect(mocks.invoke).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        vi.advanceTimersByTime(250);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mocks.invoke).toHaveBeenCalledTimes(2);
+      expect(result.current.snapshot?.overBudgetCount).toBe(2);
+
+      // Explicit refresh runs immediately even when an event debounce is pending, and cancels the duplicate timer.
+      act(() => {
+        emit("status_usage", {});
+        emit("quota_pace_updated", { revision: 4 });
+      });
+      expect(mocks.invoke).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        await result.current.refresh();
+      });
+      expect(mocks.invoke).toHaveBeenCalledTimes(3);
+      expect(result.current.snapshot?.overBudgetCount).toBe(3);
+
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+        await Promise.resolve();
+      });
+      expect(mocks.invoke).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("excludes canceled sessions (local, machine, cloud; open or archived) from done status and shipped counts", () => {

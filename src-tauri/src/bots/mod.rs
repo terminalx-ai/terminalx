@@ -579,7 +579,7 @@ pub fn spent_today(id: &str) -> Result<f64> {
     require_enabled()?;
     get(id)?;
     let day = crate::stats::today();
-    let sessions = crate::store::index::load()?;
+    let sessions = crate::store::index::stored()?;
     Ok(sessions
         .iter()
         .filter(|entry| chat::acting_bot(entry).as_deref() == Some(id))

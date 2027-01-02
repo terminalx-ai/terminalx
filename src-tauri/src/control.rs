@@ -1122,10 +1122,10 @@ impl ControlService {
             "projects.remove" => {
                 let selector = required_string(&params, "project")?;
                 let project = resolve_project_exactly(&selector)?;
-                let open: Vec<String> = index::load().map_err(ControlError::internal)?
-                    .into_iter()
+                let open: Vec<String> = index::stored().map_err(ControlError::internal)?
+                    .iter()
                     .filter(|session| !session.archived && session.project() == Some(project.path.as_str()))
-                    .map(|session| session.id)
+                    .map(|session| session.id.clone())
                     .collect();
                 // An agent removing a project archives as an agent, and never its own session.
                 let by = archive_actor(sender.agent(), &open, true)?;
@@ -2765,9 +2765,7 @@ impl ControlService {
     }
 
     fn sessions_list(&self, params: Value) -> Result<Value, ControlError> {
-        let mut sessions = index::load().map_err(ControlError::internal)?;
-        // Read once: which session on a branch carries its PR is chosen among all of them.
-        let stored = sessions.clone();
+        let stored = index::stored().map_err(ControlError::internal)?;
         let quick = params.get("quick").and_then(Value::as_bool).unwrap_or(false);
         // What the sidebar lists, or with `archived` what it lists under Show archived (#718).
         let archived = params.get("archived").and_then(Value::as_bool).unwrap_or(false);
@@ -2779,25 +2777,41 @@ impl ControlService {
                 return Err(ControlError::invalid("--worktree lists every session in the worktree, quick chats and archived ones included; it cannot be combined with --quick or --archived."));
             }
             let (project, worktree) = resolve_worktree(&params)?;
-            let mut held = crate::worktree_control::sessions_in(&sessions, &worktree.path).map_err(ControlError::internal)?;
-            self.manager.annotate_row_statuses_among(&mut held, &stored);
+            let held_ids: std::collections::HashSet<String> = crate::worktree_control::sessions_in(&stored, &worktree.path)
+                .map_err(ControlError::internal)?
+                .into_iter()
+                .map(|session| session.id)
+                .collect();
+            let mut held = stored.pick(|session| held_ids.contains(&session.id)).map_err(ControlError::internal)?;
+            self.manager.annotate_row_statuses(&mut held);
             let held: Vec<Value> = held.iter().map(crate::session_usage::with_cost).collect();
             return Ok(json!({"project": project.path, "worktree": worktree.path, "sessions": held}));
         }
-        if let Some(selector) = optional_string(&params, "project") {
-            if quick {
-                return Err(ControlError::invalid("--quick and --project are mutually exclusive: a quick chat has no project."));
+        let project = match optional_string(&params, "project") {
+            Some(selector) => {
+                if quick {
+                    return Err(ControlError::invalid("--quick and --project are mutually exclusive: a quick chat has no project."));
+                }
+                Some(resolve_project(&selector)?)
             }
-            let project = resolve_project(&selector)?;
-            // A session may name its project through a symlink or another
-            // spelling of the same folder.
-            sessions.retain(|s| s.project().is_some_and(|path| crate::worktree_control::same_folder(path, &project.path)));
-        }
-        if quick {
-            sessions.retain(SessionEntry::is_quick);
-        }
-        sessions.retain(|session| session.archived == archived);
-        self.manager.annotate_row_statuses_among(&mut sessions, &stored);
+            None => None,
+        };
+        let mut sessions = stored
+            .pick(|session| {
+                if let Some(project) = &project {
+                    // A session may name its project through a symlink or another
+                    // spelling of the same folder.
+                    if !session.project().is_some_and(|path| crate::worktree_control::same_folder(path, &project.path)) {
+                        return false;
+                    }
+                }
+                if quick && !session.is_quick() {
+                    return false;
+                }
+                session.archived == archived
+            })
+            .map_err(ControlError::internal)?;
+        self.manager.annotate_row_statuses(&mut sessions);
         let sessions: Vec<Value> = sessions.iter().map(crate::session_usage::with_cost).collect();
         if params.get("allMachines").and_then(Value::as_bool) == Some(true) {
             return Ok(self.with_machine_sessions(sessions, archived));
@@ -2856,7 +2870,7 @@ impl ControlService {
             let session = resolve_session(&required_string(&params, "session")?)?;
             return Ok(session_json(&refresh(&session.id)?));
         };
-        let sessions = index::load().map_err(ControlError::internal)?;
+        let sessions = index::stored().map_err(ControlError::internal)?;
         let lead = resolve_lead(&sessions, &selector)?;
         let own = if lead.exists { Some(refresh(&lead.session_id)?) } else { None };
         let workers = sessions
@@ -2879,9 +2893,9 @@ impl ControlService {
     /// `sessions list --children-of`: the sessions a lead started (PRO-270),
     /// in every project and worktree, quick chats and archived ones included.
     fn sessions_children(&self, params: Value) -> Result<Value, ControlError> {
-        let sessions = index::load().map_err(ControlError::internal)?;
+        let sessions = index::stored().map_err(ControlError::internal)?;
         let lead = resolve_lead(&sessions, &required_string(&params, "childrenOf")?)?;
-        let children: Vec<_> = sessions.into_iter().filter(|session| session.started_by(&lead.session_id)).collect();
+        let children = sessions.pick(|session| session.started_by(&lead.session_id)).map_err(ControlError::internal)?;
         let workers: Vec<_> = children.iter().map(|session| self.worker(session)).collect();
         Ok(json!({"parent": lead, "workers": workers, "sessions": children}))
     }
@@ -2908,7 +2922,7 @@ impl ControlService {
     /// terminal, and an agent a person started by hand in one, are theirs
     /// and are left running. The lead itself is not touched.
     fn sessions_stop(&self, params: Value, sender: Sender<'_>) -> Result<Value, ControlError> {
-        let sessions = index::load().map_err(ControlError::internal)?;
+        let sessions = index::stored().map_err(ControlError::internal)?;
         let lead = resolve_lead(&sessions, &required_string(&params, "childrenOf")?)?;
         let stopping: Vec<String> = sessions
             .iter()
@@ -3292,7 +3306,7 @@ impl ControlService {
     /// the one `--report` holds to a report. One worker that cannot be read
     /// does not hide the others: its row is `missing` and says why.
     fn sessions_reports(&self, params: Value) -> Result<Value, ControlError> {
-        let sessions = index::load().map_err(ControlError::internal)?;
+        let sessions = index::stored().map_err(ControlError::internal)?;
         let lead = resolve_lead(&sessions, &required_string(&params, "childrenOf")?)?;
         let reports: Vec<Value> = sessions.iter().filter(|session| session.started_by(&lead.session_id)).map(|session| {
             let tab = session.tabs.iter().filter(|tab| !tab.is_terminal()).min_by(|a, b| a.created.cmp(&b.created));
@@ -3643,7 +3657,7 @@ impl ControlService {
     /// itself.
     fn worktrees_list(&self, params: Value) -> Result<Value, ControlError> {
         let projects = selected_projects(optional_string(&params, "project"))?;
-        let sessions = index::load().map_err(ControlError::internal)?;
+        let sessions = index::stored().map_err(ControlError::internal)?;
         let mut groups = Vec::new();
         for project in projects {
             let worktrees = crate::workspaces::list(Path::new(&project.path))
@@ -3802,7 +3816,7 @@ impl ControlService {
         if runs.is_empty() {
             return Ok(Vec::new());
         }
-        let sessions = index::load().map_err(ControlError::internal)?;
+        let sessions = index::stored().map_err(ControlError::internal)?;
         let host = ManagerHost::new(self.sink.clone(), self.manager.clone());
         let mut orphans = Vec::new();
         let mut seen: Vec<String> = Vec::new();
@@ -4069,7 +4083,7 @@ fn issue_project(params: &Value, caller: &crate::issue_control::Caller) -> Resul
     if let Some(cwd) = caller.cwd.as_deref() {
         let here = canonical_or_original(cwd);
         // A worktree lives outside its project's folder: its sessions say whose it is.
-        let sessions = index::load().map_err(ControlError::internal)?;
+        let sessions = index::stored().map_err(ControlError::internal)?;
         let mut best: Option<(usize, Project)> = None;
         let candidates = projects.iter().map(|project| (project.path.clone(), project.clone()))
             .chain(sessions.iter().filter(|session| !session.worktree_removed).filter_map(|session| own(&session.project_path).map(|project| (canonical_or_original(&session.cwd), project))));
@@ -5807,9 +5821,9 @@ impl Caller {
                 // stopping, renaming, pinning, manual status) scoped to the bot's own org.
                 "sessions.stop" => {
                     let lead_selector = required_string(params, "childrenOf")?;
-                    let sessions = index::load().map_err(ControlError::internal)?;
+                    let sessions = index::stored().map_err(ControlError::internal)?;
                     if let Ok(lead) = resolve_lead(&sessions, &lead_selector) {
-                        if let Some(lead_entry) = sessions.iter().find(|s| s.id == lead.session_id) {
+                        if let Some(lead_entry) = sessions.by_id(&lead.session_id) {
                             if !same_org_for_session(lead_entry) {
                                 return Err(self.forbidden("stop sessions belonging to another organization"));
                             }

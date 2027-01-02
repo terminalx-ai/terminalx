@@ -500,8 +500,8 @@ pub fn expect(session_id: &str, tab_id: &str) -> Result<()> {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let path = file_path()?;
     let mut owed = crate::store::read_json::<Owed>(&path)?.unwrap_or_default();
-    if let Ok(sessions) = crate::store::index::load() {
-        owed.tabs.retain(|tab| sessions.iter().any(|session| session.id == tab.session_id));
+    if let Ok(sessions) = crate::store::index::stored() {
+        owed.tabs.retain(|tab| sessions.by_id(&tab.session_id).is_some());
     }
     owed.tabs.retain(|tab| !(tab.session_id == session_id && tab.tab_id == tab_id));
     owed.tabs.push(crate::issue_pipeline::SessionRef { session_id: session_id.into(), tab_id: tab_id.into() });

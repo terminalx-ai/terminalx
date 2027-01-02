@@ -54,8 +54,12 @@ vi.mock("@/lib/cloudConnections", () => ({
   retainCloudConnection: mocks.retain,
   wakeCloudConnection: mocks.wake,
 }));
-vi.mock("@terminalx/portable/workspaceMirror", () => ({ readMirrorManifest: mocks.readMirrorManifest }));
+vi.mock("@terminalx/portable/workspaceMirror", async () => {
+  const actual = await vi.importActual<typeof import("@terminalx/portable/workspaceMirror")>("@terminalx/portable/workspaceMirror");
+  return { ...actual, readMirrorManifest: mocks.readMirrorManifest };
+});
 vi.mock("@terminalx/portable/workspaceFiles", () => ({
+  FS_PART_BYTES: 384 * 1024,
   readRemoteFile: mocks.readRemoteFile,
   writeRemoteFile: mocks.writeRemoteFile,
   statRemote: mocks.statRemote,
@@ -750,5 +754,175 @@ describe("the local mirror's sync loop", () => {
     mocks.readRemoteFile.mockRejectedValueOnce(Object.assign(new Error("not found"), { code: "not_found" }));
     mocks.api.cloudSyncReadConflictLocal.mockResolvedValueOnce({ path: "src/gone.ts", exists: true, binary: false, text: "local", size: 5, etag: "e-local" });
     await expect(mirror.applyCloudConflictChoices(target, { "src/gone.ts": "keep-both" })).rejects.toThrow(/Keep both requires both/);
+  });
+
+  it("sends knownManifestId on steady-state 30s polls and short-circuits notModified: true without planning or fetching", async () => {
+    mocks.api.cloudMirrorStatus.mockResolvedValue(status(true));
+    mocks.readMirrorManifest.mockImplementation(async (_client: unknown, options?: { knownManifestId?: string }) => {
+      if (options?.knownManifestId === "m1") {
+        return { manifestId: "m1", notModified: true };
+      }
+      return manifest("m1", ["a.ts", "b.ts"]);
+    });
+
+    connect();
+    await settle();
+    expect(mocks.readMirrorManifest).toHaveBeenCalledTimes(1);
+    expect(mocks.readMirrorManifest.mock.calls[0][1]?.knownManifestId).toBeUndefined();
+    expect(mocks.api.cloudMirrorPlan).toHaveBeenCalledTimes(1);
+    expect(mocks.readRemoteFile).toHaveBeenCalledTimes(2);
+    expect(mirror.cloudMirrorState(KEY).phase).toBe("synced");
+
+    // 30s steady-state poll passes knownManifestId and short-circuits on notModified: true.
+    await vi.advanceTimersByTimeAsync(mirror.MIRROR_SCAN_MS);
+    expect(mocks.readMirrorManifest).toHaveBeenCalledTimes(2);
+    expect(mocks.readMirrorManifest.mock.calls[1][1]?.knownManifestId).toBe("m1");
+    expect(mocks.api.cloudMirrorCheck).toHaveBeenCalledTimes(1);
+    expect(mocks.api.cloudMirrorPlan).toHaveBeenCalledTimes(1);
+    expect(mocks.readRemoteFile).toHaveBeenCalledTimes(2);
+    expect(mirror.cloudMirrorState(KEY).phase).toBe("synced");
+    expect(mirror.cloudMirrorState(KEY).skipped?.secret).toBe(1);
+  });
+
+  it("does not advance or trust knownManifestId after a mid-sync failure so retry fetches missing files cleanly", async () => {
+    mocks.api.cloudMirrorStatus.mockResolvedValue(status(true, "m0"));
+    mocks.readMirrorManifest.mockResolvedValue(manifest("m1", ["a.ts", "b.ts"]));
+    mocks.api.cloudMirrorPlan.mockResolvedValue(plan(["a.ts", "b.ts"]));
+    // Drop connection mid-fetch on the second file.
+    mocks.readRemoteFile
+      .mockResolvedValueOnce({ path: "a.ts", etag: "etag-a.ts", bytes: new Uint8Array([1, 2, 3]) })
+      .mockRejectedValueOnce(new Error("connection dropped mid-sync"));
+
+    connect();
+    await settle();
+    expect(mocks.readMirrorManifest.mock.calls[0][1]?.knownManifestId).toBe("m0");
+    expect(mirror.cloudMirrorState(KEY).phase).toBe("failed");
+    expect(mirror.cloudMirrorState(KEY).revision?.manifestId).toBe("m0");
+    expect(mocks.api.cloudMirrorPublish).not.toHaveBeenCalled();
+
+    // Retry must NOT pass knownManifestId because the previous sync failed mid-way.
+    mocks.readRemoteFile.mockImplementation(async (_client: unknown, path: string) => ({
+      path,
+      etag: `etag-${path}`,
+      bytes: new Uint8Array([1, 2, 3]),
+    }));
+    await vi.advanceTimersByTimeAsync(mirror.MIRROR_SCAN_MS);
+    expect(mocks.readMirrorManifest).toHaveBeenCalledTimes(2);
+    expect(mocks.readMirrorManifest.mock.calls[1][1]?.knownManifestId).toBeUndefined();
+    expect(mocks.api.cloudMirrorPublish).toHaveBeenCalledTimes(1);
+    expect(mirror.cloudMirrorState(KEY).phase).toBe("synced");
+    expect(mirror.cloudMirrorState(KEY).revision?.manifestId).toBe("m1");
+
+    // Once retry succeeded completely, the next poll resumes sending knownManifestId: "m1".
+    mocks.readMirrorManifest.mockResolvedValueOnce({ manifestId: "m1", notModified: true });
+    await vi.advanceTimersByTimeAsync(mirror.MIRROR_SCAN_MS);
+    expect(mocks.readMirrorManifest.mock.calls[2][1]?.knownManifestId).toBe("m1");
+    expect(mirror.cloudMirrorState(KEY).phase).toBe("synced");
+  });
+
+  it("downloads plan.fetch files with bounded concurrency (max 8 in flight) and publishes all files", async () => {
+    const files = Array.from({ length: 24 }, (_, index) => `src/file-${index}.ts`);
+    mocks.api.cloudMirrorStatus.mockResolvedValue(status(true));
+    mocks.readMirrorManifest.mockResolvedValue(manifest("m-batch", files));
+    mocks.api.cloudMirrorPlan.mockResolvedValue(plan(files));
+    mocks.api.cloudMirrorPublish.mockResolvedValue({ status: status(true, "m-batch"), diverged: [], divergedTotal: 0, written: files.length, removed: 0, takenBack: 0 });
+
+    let inFlight = 0;
+    let peak = 0;
+    const resolvers: (() => void)[] = [];
+    mocks.readRemoteFile.mockImplementation(async (_client: unknown, path: string) => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise<void>((resolve) => resolvers.push(resolve));
+      inFlight -= 1;
+      return { path, etag: `etag-${path}`, bytes: new Uint8Array([1, 2, 3]) };
+    });
+
+    connect();
+    await settle();
+    // Exactly 8 files should be in flight simultaneously.
+    expect(peak).toBe(8);
+    expect(inFlight).toBe(8);
+
+    // Drain all waves.
+    while (resolvers.length > 0) {
+      const batch = resolvers.splice(0, resolvers.length);
+      for (const resolve of batch) resolve();
+      await settle();
+    }
+
+    expect(peak).toBe(8);
+    expect(mocks.readRemoteFile).toHaveBeenCalledTimes(24);
+    expect(mocks.api.cloudMirrorStage).toHaveBeenCalledTimes(24);
+    expect(mocks.api.cloudMirrorPublish).toHaveBeenCalledTimes(1);
+    expect(mirror.cloudMirrorState(KEY).phase).toBe("synced");
+  });
+
+  it("memoizes ensureRemoteParents (100 files in 5 dirs -> 5 mkdir RPCs) and pipelines flushUploads with bounded concurrency", async () => {
+    const mkdirPaths: string[] = [];
+    const mutate = vi.fn(async (method: string, params: { path?: string }) => {
+      if (method === "fs.mkdir" && params.path) mkdirPaths.push(params.path);
+      return {};
+    });
+    const writableClient = {
+      hasCapability: (capability: string) => ["fs/1", "mirror/1"].includes(capability),
+      connection: { state: "connected", authority: "manage", you: { role: "manager" } },
+      mutate,
+    };
+    mocks.api.cloudMirrorStatus.mockResolvedValue(status(true, "m1"));
+    mocks.readMirrorManifest.mockResolvedValue({ manifestId: "m1", notModified: true });
+    connect(writableClient);
+    await settle();
+
+    const fileCount = 100;
+    const ops = Array.from({ length: fileCount }, (_, index) => ({
+      kind: "write" as const,
+      path: `dir-${index % 5}/file-${index}.ts`,
+      expectedEtag: null,
+      localEtag: `etag-${index}`,
+      size: 5,
+      queuedAtMs: index + 1,
+    }));
+    mocks.api.cloudSyncQueue.mockResolvedValueOnce(ops);
+    mocks.api.cloudSyncReadUpload.mockImplementation(async (_org: string, _ws: string, path: string) => ({
+      path,
+      dataB64: btoa("hello"),
+      size: 5,
+      etag: `etag-${path}`,
+      expectedEtag: null,
+    }));
+
+    let inFlightWrites = 0;
+    let peakWrites = 0;
+    const writeResolvers: (() => void)[] = [];
+    mocks.writeRemoteFile.mockImplementation(async (_client: unknown, path: string) => {
+      inFlightWrites += 1;
+      peakWrites = Math.max(peakWrites, inFlightWrites);
+      await new Promise<void>((resolve) => writeResolvers.push(resolve));
+      inFlightWrites -= 1;
+      return { path, etag: `etag-${path}`, size: 5, version: "v1" };
+    });
+
+    let remaining = fileCount;
+    mocks.api.cloudSyncAck.mockImplementation(async () => {
+      remaining -= 1;
+      return remaining;
+    });
+
+    mirror.handleCloudSyncQueueChanged({ organizationId: "org-1", workspaceId: "ws-1", pending: fileCount });
+    await settle();
+
+    while (writeResolvers.length > 0) {
+      const batch = writeResolvers.splice(0, writeResolvers.length);
+      for (const resolve of batch) resolve();
+      await settle();
+    }
+
+    expect(mkdirPaths).toHaveLength(5);
+    expect([...mkdirPaths].sort()).toEqual(["dir-0", "dir-1", "dir-2", "dir-3", "dir-4"]);
+    expect(peakWrites).toBe(8);
+    expect(mocks.writeRemoteFile).toHaveBeenCalledTimes(fileCount);
+    expect(mocks.api.cloudSyncAck).toHaveBeenCalledTimes(fileCount);
+    expect(mirror.cloudMirrorState(KEY).pendingUploads).toBe(0);
   });
 });

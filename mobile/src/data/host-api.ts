@@ -559,6 +559,8 @@ export interface NewSessionProject {
   id: string;
   name: string;
   git: boolean;
+  /** Which repository it is a copy of, the same on every computer and opaque. Absent without a hosted remote, and from an older computer. */
+  repository?: string;
   lastUsed: boolean;
   repositorySettings?: { filesToCopy: string[] };
   icon?: MobileProjectIcon;

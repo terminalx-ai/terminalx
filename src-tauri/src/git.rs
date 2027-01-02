@@ -168,6 +168,47 @@ thread_local! {
     static TEST_STARTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Cross-thread git invocation recorder scoped by directory prefix for tests
+/// that inspect multi-threaded callers such as `workspaces::list`.
+#[cfg(test)]
+static TEST_RECORDED_CALLS: std::sync::Mutex<Vec<(PathBuf, Vec<String>)>> = std::sync::Mutex::new(Vec::new());
+#[cfg(test)]
+static TEST_RECORDING_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) struct TestCallRecorder {
+    prefix: PathBuf,
+    start_len: usize,
+}
+
+#[cfg(test)]
+impl TestCallRecorder {
+    pub(crate) fn new(prefix: &Path) -> Self {
+        let prefix = crate::paths::canonicalize(prefix).unwrap_or_else(|_| prefix.to_path_buf());
+        TEST_RECORDING_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let start_len = TEST_RECORDED_CALLS.lock().unwrap_or_else(|e| e.into_inner()).len();
+        Self { prefix, start_len }
+    }
+
+    pub(crate) fn calls(&self) -> Vec<(PathBuf, Vec<String>)> {
+        let guard = TEST_RECORDED_CALLS.lock().unwrap_or_else(|e| e.into_inner());
+        guard[self.start_len..]
+            .iter()
+            .filter(|(cwd, _)| cwd.starts_with(&self.prefix))
+            .cloned()
+            .collect()
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestCallRecorder {
+    fn drop(&mut self) {
+        if TEST_RECORDING_COUNT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            TEST_RECORDED_CALLS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+    }
+}
+
 /// What this thread has set out to ask Git since the last call, in order.
 #[cfg(test)]
 pub(crate) fn take_starts_for_test() -> Vec<String> {
@@ -326,9 +367,18 @@ fn bound_at(cwd: &Path) -> Option<(std::os::unix::io::RawFd, PathBuf)> {
 pub(crate) fn git_in(cwd: &Path, args: &[&str]) -> Command {
     let mut command = git();
     #[cfg(test)]
-    TEST_STARTS.with(|starts| {
-        if let Some(start) = starts.borrow_mut().last_mut() { *start = subcommand(args).unwrap_or_default().to_string(); }
-    });
+    {
+        TEST_STARTS.with(|starts| {
+            if let Some(start) = starts.borrow_mut().last_mut() { *start = subcommand(args).unwrap_or_default().to_string(); }
+        });
+        if TEST_RECORDING_COUNT.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            let canon = crate::paths::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+            TEST_RECORDED_CALLS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((canon, args.iter().map(|a| (*a).to_string()).collect()));
+        }
+    }
     command.args(hooks_for(cwd, args));
     if subcommand(args).is_some_and(is_lfs_smudge_subcommand) {
         command.args(NO_LFS_SMUDGE_ARGS);
@@ -1712,10 +1762,12 @@ pub(crate) fn blob_bytes_at(cwd: &Path, tree: &str, path: &str, limit: usize) ->
 
 /// Batch read multiple blobs from one tree using `ls-tree -l` + `cat-file --batch`.
 /// Preserves the same local-only and size-limit guarantees as [`blob_bytes_at`].
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn blob_bytes_batch(cwd: &Path, tree: &str, paths: &[&str], limit: usize) -> Result<Vec<Option<BlobContents>>> {
+    use std::collections::{HashMap, HashSet};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::process::Stdio;
+    // Keep each `ls-tree` argv comfortably under Windows' 32 KiB CreateProcess limit.
+    const MAX_LS_TREE_ARG_BYTES: usize = 16 * 1024;
     if !is_tree_id(tree) {
         bail!("bad tree id");
     }
@@ -1727,31 +1779,53 @@ pub(crate) fn blob_bytes_batch(cwd: &Path, tree: &str, paths: &[&str], limit: us
     if paths.is_empty() || tree == EMPTY_TREE {
         return Ok((0..paths.len()).map(|_| None).collect());
     }
-    let mut args = vec!["ls-tree", "--full-tree", "-l", "-z", tree, "--"];
-    args.extend_from_slice(paths);
-    let listing = git_in(cwd, &["ls-tree"]).env("GIT_LITERAL_PATHSPECS", "1").args(&args).output()?;
-    if !listing.status.success() {
-        bail!("Revision objects are unavailable locally. Fetch the missing objects in the workspace before comparing this revision.");
-    }
-    let mut entries: std::collections::HashMap<&str, (&str, usize)> = std::collections::HashMap::new();
-    let text = std::str::from_utf8(&listing.stdout)?;
-    for record in text.split('\0').filter(|r| !r.is_empty()) {
-        let (header, found) = record.split_once('\t').context("Invalid revision tree entry")?;
-        let fields: Vec<_> = header.split_whitespace().collect();
-        if fields.len() != 4 || fields[1] != "blob" {
-            bail!("Not a regular revision blob");
+    let mut seen_paths = HashSet::with_capacity(paths.len());
+    let mut unique_paths: Vec<&str> = Vec::with_capacity(paths.len());
+    for &path in paths {
+        if seen_paths.insert(path) {
+            unique_paths.push(path);
         }
-        let size: usize = fields[3].parse().context("Invalid revision blob size")?;
-        entries.insert(found, (fields[2], size));
+    }
+    let mut entries: HashMap<String, (String, usize)> = HashMap::with_capacity(unique_paths.len());
+    let mut start = 0;
+    while start < unique_paths.len() {
+        let mut end = start;
+        let mut arg_bytes = 0usize;
+        while end < unique_paths.len() {
+            let next_bytes = unique_paths[end].len() + 1;
+            if end > start && arg_bytes + next_bytes > MAX_LS_TREE_ARG_BYTES {
+                break;
+            }
+            arg_bytes += next_bytes;
+            end += 1;
+        }
+        let chunk = &unique_paths[start..end];
+        let mut args = vec!["ls-tree", "--full-tree", "-l", "-z", tree, "--"];
+        args.extend_from_slice(chunk);
+        let listing = git_in(cwd, &["ls-tree"]).env("GIT_LITERAL_PATHSPECS", "1").args(&args).output()?;
+        if !listing.status.success() {
+            bail!("Revision objects are unavailable locally. Fetch the missing objects in the workspace before comparing this revision.");
+        }
+        let text = std::str::from_utf8(&listing.stdout)?;
+        for record in text.split('\0').filter(|r| !r.is_empty()) {
+            let (header, found) = record.split_once('\t').context("Invalid revision tree entry")?;
+            let fields: Vec<_> = header.split_whitespace().collect();
+            if !seen_paths.contains(found) || fields.len() != 4 || fields[1] != "blob" {
+                bail!("Not a regular revision blob");
+            }
+            let size: usize = fields[3].parse().context("Invalid revision blob size")?;
+            entries.insert(found.to_string(), (fields[2].to_string(), size));
+        }
+        start = end;
     }
     let mut results: Vec<Option<BlobContents>> = (0..paths.len()).map(|_| None).collect();
     let mut to_fetch: Vec<(usize, &str)> = Vec::new();
     for (idx, path) in paths.iter().enumerate() {
-        if let Some(&(oid, size)) = entries.get(path) {
-            if size > limit {
-                results[idx] = Some(BlobContents::TooLarge(size));
+        if let Some((oid, size)) = entries.get(*path) {
+            if *size > limit {
+                results[idx] = Some(BlobContents::TooLarge(*size));
             } else {
-                to_fetch.push((idx, oid));
+                to_fetch.push((idx, oid.as_str()));
             }
         }
     }
@@ -1762,45 +1836,82 @@ pub(crate) fn blob_bytes_batch(cwd: &Path, tree: &str, paths: &[&str], limit: us
         .args(["cat-file", "--batch"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()?;
     let input: String = to_fetch.iter().map(|(_, oid)| format!("{oid}\n")).collect();
     let mut stdin = child.stdin.take().context("Missing git cat-file stdin")?;
     let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
     let mut reader = BufReader::new(child.stdout.take().context("Missing git cat-file stdout")?);
+    let mut read_result: Result<()> = Ok(());
     for (idx, _) in &to_fetch {
         let mut header = String::new();
-        if reader.read_line(&mut header)? == 0 {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("Unexpected EOF from git cat-file --batch");
+        match reader.read_line(&mut header) {
+            Ok(0) => {
+                read_result = Err(anyhow!("Unexpected EOF from git cat-file --batch"));
+                break;
+            }
+            Err(e) => {
+                read_result = Err(e.into());
+                break;
+            }
+            Ok(_) => {}
         }
         let parts: Vec<_> = header.split_whitespace().collect();
         if parts.len() != 3 || parts[1] != "blob" {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("Revision blob is unavailable locally.");
+            read_result = Err(anyhow!("Revision blob is unavailable locally. Fetch the missing objects in the workspace before comparing this revision."));
+            break;
         }
-        let size: usize = parts[2].parse().context("Invalid cat-file blob size")?;
+        let size: usize = match parts[2].parse().context("Invalid cat-file blob size") {
+            Ok(size) => size,
+            Err(e) => {
+                read_result = Err(e);
+                break;
+            }
+        };
         if size > limit {
             let mut sink = std::io::sink();
-            std::io::copy(&mut reader.by_ref().take(size as u64 + 1), &mut sink)?;
+            if let Err(e) = std::io::copy(&mut reader.by_ref().take(size as u64 + 1), &mut sink) {
+                read_result = Err(e.into());
+                break;
+            }
             results[*idx] = Some(BlobContents::TooLarge(size));
             continue;
         }
         let mut bytes = vec![0u8; size];
-        reader.read_exact(&mut bytes)?;
+        if let Err(e) = reader.read_exact(&mut bytes) {
+            read_result = Err(e.into());
+            break;
+        }
         let mut nl = [0u8; 1];
-        reader.read_exact(&mut nl)?;
+        if let Err(e) = reader.read_exact(&mut nl) {
+            read_result = Err(e.into());
+            break;
+        }
         results[*idx] = Some(BlobContents::Bytes(bytes));
     }
     drop(reader);
+    if read_result.is_err() {
+        let _ = child.kill();
+    }
     let _ = writer.join();
     let status = child.wait()?;
+    read_result?;
     if !status.success() {
         bail!("git cat-file --batch failed");
     }
     Ok(results)
+}
+
+fn blob_contents_to_text(contents: Option<BlobContents>, limit: usize) -> (Option<String>, Option<u64>) {
+    match contents {
+        None => (None, None),
+        Some(BlobContents::TooLarge(size)) => (Some("<file too large to show>".into()), Some(size as u64)),
+        Some(BlobContents::Bytes(bytes)) => {
+            let size = bytes.len() as u64;
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            (Some(if text.len() > limit { "<file too large to show>".into() } else { text }), Some(size))
+        }
+    }
 }
 
 /// Contents of `path` at `tree`, or `None` only if the local tree proves absence.
@@ -1810,15 +1921,15 @@ pub fn blob_at(cwd: &Path, tree: &str, path: &str) -> Result<Option<String>> {
 
 /// Keep the byte count even when the preview is replaced with a marker.
 pub fn blob_text_at(cwd: &Path, tree: &str, path: &str, limit: usize) -> Result<(Option<String>, Option<u64>)> {
-    Ok(match blob_bytes_at(cwd, tree, path, limit)? {
-        None => (None, None),
-        Some(BlobContents::TooLarge(size)) => (Some("<file too large to show>".into()), Some(size as u64)),
-        Some(BlobContents::Bytes(bytes)) => {
-            let size = bytes.len() as u64;
-            let text = String::from_utf8_lossy(&bytes).into_owned();
-            (Some(if text.len() > limit { "<file too large to show>".into() } else { text }), Some(size))
-        }
-    })
+    Ok(blob_contents_to_text(blob_bytes_at(cwd, tree, path, limit)?, limit))
+}
+
+/// Batch counterpart of [`blob_text_at`], preserving identical size-limit and UTF-8 handling.
+pub fn blob_text_batch(cwd: &Path, tree: &str, paths: &[&str], limit: usize) -> Result<Vec<(Option<String>, Option<u64>)>> {
+    Ok(blob_bytes_batch(cwd, tree, paths, limit)?
+        .into_iter()
+        .map(|entry| blob_contents_to_text(entry, limit))
+        .collect())
 }
 
 pub fn working_file_with_size(cwd: &Path, path: &str) -> (Option<String>, Option<u64>) {
@@ -1926,7 +2037,9 @@ pub(crate) fn comparison_ref(cwd: &Path) -> Option<String> {
 /// `"origin"` when unset or not configured in this checkout.
 pub fn preferred_remote(cwd: &Path) -> String {
     let target = crate::paths::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    let target_common = common_dir(&target);
+    // Resolve `--git-common-dir` lazily so repos without a custom per-project
+    // remote override do not spawn an extra `git rev-parse` on every check.
+    let target_common: std::cell::OnceCell<Option<PathBuf>> = std::cell::OnceCell::new();
     if let Ok((projects, _)) = crate::store::projects::list() {
         for project in projects {
             let Some(configured) = project.repository_settings.remote.as_deref().map(str::trim).filter(|r| !r.is_empty()) else {
@@ -1936,7 +2049,10 @@ pub fn preferred_remote(cwd: &Path) -> String {
             let proj_canon = crate::paths::canonicalize(proj_path).unwrap_or_else(|_| proj_path.to_path_buf());
             let same_repo = proj_canon == target
                 || target.starts_with(&proj_canon)
-                || target_common.as_ref().is_some_and(|c| common_dir(&proj_canon).as_ref() == Some(c));
+                || target_common
+                    .get_or_init(|| common_dir(&target))
+                    .as_ref()
+                    .is_some_and(|c| common_dir(&proj_canon).as_ref() == Some(c));
             if same_repo
                 && reject_dash_arg("remote", configured).is_ok()
                 && run(cwd, &["remote", "get-url", "--", configured]).is_ok()
@@ -1971,6 +2087,8 @@ pub(crate) struct PorcelainV2Status {
     pub upstream: Option<String>,
     pub ab: Option<(u32, u32)>,
     pub changed: u32,
+    /// Modified, added, deleted, renamed, or conflicted tracked entries (excluding untracked `?` files).
+    pub tracked_changed: u32,
     pub conflicted: Vec<String>,
 }
 
@@ -2001,16 +2119,21 @@ pub(crate) fn parse_status_v2(output: &str) -> PorcelainV2Status {
             continue;
         } else if entry.starts_with("2 ") {
             parsed.changed += 1;
+            parsed.tracked_changed += 1;
             // Renamed/copied records carry an extra NUL-terminated original path.
             records.next();
         } else if entry.starts_with("u ") {
             parsed.changed += 1;
+            parsed.tracked_changed += 1;
             // `u <xy> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>`
             let mut parts = entry.splitn(11, ' ');
             if let Some(path) = parts.nth(10) {
                 parsed.conflicted.push(path.to_string());
             }
-        } else if entry.starts_with("1 ") || entry.starts_with("? ") {
+        } else if entry.starts_with("1 ") {
+            parsed.changed += 1;
+            parsed.tracked_changed += 1;
+        } else if entry.starts_with("? ") {
             parsed.changed += 1;
         }
     }
@@ -3917,6 +4040,42 @@ pub fn remote_url(cwd: &Path) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// The repository a remote URL names, as every machine spells it:
+/// `github.com/acme/widgets` for `git@github.com:Acme/Widgets.git` and
+/// `https://user@github.com/acme/widgets` alike. `None` for a local path or
+/// anything that is not a hosted repository.
+pub fn normalize_remote(url: &str) -> Option<String> {
+    let url = url.trim();
+    let (host, path) = if let Some((scheme, rest)) = url.split_once("://") {
+        if !matches!(scheme.to_ascii_lowercase().as_str(), "https" | "http" | "ssh" | "git" | "git+ssh" | "ssh+git") {
+            return None;
+        }
+        let (authority, path) = rest.split_once('/')?;
+        (authority.rsplit('@').next()?.split(':').next()?, path)
+    } else {
+        // `[user@]host:path`, as scp writes it. A local path has no colon
+        // before its first slash.
+        let (left, path) = url.split_once(':')?;
+        if left.contains('/') || left.contains('\\') {
+            return None;
+        }
+        (left.rsplit('@').next()?, path)
+    };
+    let host = host.to_ascii_lowercase();
+    if host.is_empty() || host.len() > 253 || !host.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '-') || !host.contains('.') {
+        return None;
+    }
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let segments: Vec<String> = path.split('/').filter(|part| !part.is_empty()).map(str::to_ascii_lowercase).collect();
+    let valid = |part: &String| part.len() <= 100 && part != "." && part != ".." && part.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '~' | '-'));
+    if segments.is_empty() || segments.len() > 8 || !segments.iter().all(valid) {
+        return None;
+    }
+    let normalized = format!("{host}/{}", segments.join("/"));
+    (normalized.len() <= 300).then_some(normalized)
+}
+
 /// The URL `branch` is pushed to, as `git push` picks the remote: the branch's
 /// `pushRemote`, else `remote.pushDefault`, else the branch's `remote`, else
 /// `"origin"` (matching how untracked branches are pushed). Uses `--push` so a
@@ -5196,6 +5355,49 @@ mod tests {
         assert_eq!(detailed.len(), 1);
         assert_eq!(detailed[0].head, ws.head);
         assert_eq!(detailed[0].branch.as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn blob_text_batch_matches_blob_text_at_across_edge_cases() {
+        let _home = crate::store::temp_home();
+        let dir = repo();
+        let p = dir.path();
+        std::fs::create_dir_all(p.join("sub")).unwrap();
+        std::fs::write(p.join("empty.txt"), b"").unwrap();
+        // Invalid UTF-8 expands 1 byte -> 3 bytes (\u{FFFD}), testing post-UTF8 limit check.
+        std::fs::write(p.join("binary.bin"), [0x00, 0xff, 0xfe, 0x80, b'x', 0xff]).unwrap();
+        std::fs::write(p.join("sub/nested.txt"), "nested content\n").unwrap();
+        std::fs::write(p.join("big.txt"), "0123456789abcdef").unwrap();
+        run(p, &["add", "."]).unwrap();
+        run(p, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "edge cases"]).unwrap();
+        let tree = head_tree(p).unwrap();
+
+        let paths = [
+            "a.txt",
+            "empty.txt",
+            "binary.bin",
+            "sub/nested.txt",
+            "big.txt",
+            "missing.txt",
+            "a.txt",
+        ];
+        // Limit 10: binary.bin (6 raw bytes -> 14 UTF-8 bytes) exceeds limit after lossy decode;
+        // big.txt (16 bytes) exceeds raw byte limit; a.txt (6 bytes) fits.
+        for limit in [10, 1024] {
+            let batched = blob_text_batch(p, &tree, &paths, limit).unwrap();
+            let singles: Vec<_> = paths.iter().map(|path| blob_text_at(p, &tree, path, limit).unwrap()).collect();
+            assert_eq!(batched, singles, "parity mismatch at limit={limit}");
+        }
+
+        // Empty tree proves absence for all paths without touching git objects.
+        let empty_tree_batch = blob_text_batch(p, EMPTY_TREE, &paths, 1024).unwrap();
+        assert!(empty_tree_batch.iter().all(|pair| pair == &(None, None)));
+
+        // Invalid tree id, traversal paths, and non-blob tree entries fail identically.
+        assert!(blob_text_batch(p, "not-a-tree", &["a.txt"], 1024).is_err());
+        assert!(blob_text_batch(p, &tree, &["../escape.txt"], 1024).is_err());
+        assert!(blob_text_batch(p, &tree, &["sub"], 1024).is_err());
+        assert!(blob_text_at(p, &tree, "sub", 1024).is_err());
     }
 
     #[test]

@@ -1907,14 +1907,30 @@ pub(super) fn recovery_on_open(tab: &TabEntry, log: &Path, kind: RecoveryKind) -
     // A later pending follow-up must not hide an acknowledged turn that
     // crashed. Legacy native logs without acknowledgement still use the
     // unsent-prompt check below.
-    let events: Vec<AgentEvent> = store::read_lines(log).unwrap_or_default();
-    for event in events.iter().rev().filter(|event| event.subagent.is_none()) {
-        match &event.payload {
-            Payload::PromptAbsorbed { .. } | Payload::TurnStarted { .. } => return kind,
-            Payload::TurnCompleted { .. } | Payload::Conversation { .. }
-            | Payload::UserMessage { queued: false, .. } => break,
-            Payload::Status { text, .. } if text == recovery::SESSION_CLOSED_MESSAGE => break,
-            _ => {}
+    if let Ok(mut tail) = crate::summaries::TailLines::open_unbounded(log) {
+        while let Ok(Some(line)) = tail.next_line() {
+            let relevant = line.contains("\"prompt_absorbed\"")
+                || line.contains("\"turn_started\"")
+                || line.contains("\"turn_completed\"")
+                || line.contains("\"conversation\"")
+                || line.contains("\"user_message\"")
+                || line.contains("\"status\"");
+            if !relevant {
+                continue;
+            }
+            let Ok(event) = serde_json::from_str::<AgentEvent>(&line) else {
+                continue;
+            };
+            if event.subagent.is_some() {
+                continue;
+            }
+            match &event.payload {
+                Payload::PromptAbsorbed { .. } | Payload::TurnStarted { .. } => return kind,
+                Payload::TurnCompleted { .. } | Payload::Conversation { .. }
+                | Payload::UserMessage { queued: false, .. } => break,
+                Payload::Status { text, .. } if text == recovery::SESSION_CLOSED_MESSAGE => break,
+                _ => {}
+            }
         }
     }
     if unsent::said_in(log, tab.follow.conversation.as_deref()).since.is_empty() { kind } else { RecoveryKind::DeliveryUnconfirmed }
@@ -2180,3 +2196,158 @@ pub(super) fn with_server(args: &mut Vec<String>, server: Vec<String>) {
 #[cfg(test)]
 #[path = "session_codex_stdio_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod recovery_on_open_tail_tests {
+    use super::*;
+    use crate::events::{SubagentRef, ToolResult};
+
+    fn reference_recovery_on_open(tab: &TabEntry, log: &Path, kind: RecoveryKind) -> RecoveryKind {
+        if kind != RecoveryKind::Disconnected {
+            return kind;
+        }
+        let events: Vec<AgentEvent> = store::read_lines(log).unwrap_or_default();
+        for event in events.iter().rev().filter(|event| event.subagent.is_none()) {
+            match &event.payload {
+                Payload::PromptAbsorbed { .. } | Payload::TurnStarted { .. } => return kind,
+                Payload::TurnCompleted { .. }
+                | Payload::Conversation { .. }
+                | Payload::UserMessage { queued: false, .. } => break,
+                Payload::Status { text, .. } if text == recovery::SESSION_CLOSED_MESSAGE => break,
+                _ => {}
+            }
+        }
+        if unsent::said_in(log, tab.follow.conversation.as_deref()).since.is_empty() {
+            kind
+        } else {
+            RecoveryKind::DeliveryUnconfirmed
+        }
+    }
+
+    fn event_line(seq: u64, subagent: Option<SubagentRef>, payload: Payload) -> String {
+        serde_json::to_string(&AgentEvent {
+            id: format!("ev-{seq}"),
+            session_id: "s1".into(),
+            tab_id: "t1".into(),
+            harness: "codex".into(),
+            seq,
+            ts: "2027-01-01T00:00:00Z".into(),
+            message_ts: None,
+            prompt_request_id: None,
+            subagent,
+            payload,
+        })
+        .unwrap()
+    }
+
+    fn dummy_tab() -> TabEntry {
+        serde_json::from_value(serde_json::json!({
+            "id": "t1",
+            "harness": "codex",
+            "created": "2027-01-01T00:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn recovery_on_open_tail_scan_matches_forward_scan_across_edge_cases() {
+        let dir = tempfile::tempdir().unwrap();
+        let tab = dummy_tab();
+        let sub = || Some(SubagentRef { id: "sub-1".into(), label: None });
+        let user_msg = |text: &str, queued: bool| Payload::UserMessage {
+            text: text.into(),
+            author: None,
+            bot: None,
+            images: Vec::new(),
+            files: Vec::new(),
+            baseline: None,
+            queued,
+            cwd: None,
+        };
+
+        let cases: Vec<(&str, Vec<String>)> = vec![
+            ("empty", vec![]),
+            ("unacknowledged_prompt", vec![event_line(1, None, user_msg("hello", false))]),
+            (
+                "turn_started_with_trailing_queued_followup",
+                vec![
+                    event_line(1, None, user_msg("first", false)),
+                    event_line(2, None, Payload::TurnStarted { model: None, provider_session_id: None, prompt_seq: Some(1), started_by: None, initiating_prompt: None }),
+                    event_line(3, None, user_msg("queued followup", true)),
+                    event_line(4, None, Payload::Status { text: "unrelated status".into(), handoff: None }),
+                ],
+            ),
+            (
+                "prompt_absorbed_after_unacked_user_message",
+                vec![
+                    event_line(1, None, user_msg("first", false)),
+                    event_line(2, None, Payload::PromptAbsorbed { prompt_seq: 1 }),
+                ],
+            ),
+            (
+                "subagent_turn_started_must_not_mask_unacked_main_prompt",
+                vec![
+                    event_line(1, None, user_msg("unacked", false)),
+                    event_line(2, sub(), Payload::TurnStarted { model: None, provider_session_id: None, prompt_seq: None, started_by: None, initiating_prompt: None }),
+                ],
+            ),
+            (
+                "session_closed_status_stops_before_earlier_turn_started",
+                vec![
+                    event_line(1, None, user_msg("first", false)),
+                    event_line(2, None, Payload::TurnStarted { model: None, provider_session_id: None, prompt_seq: Some(1), started_by: None, initiating_prompt: None }),
+                    event_line(3, None, Payload::Status { text: recovery::SESSION_CLOSED_MESSAGE.into(), handoff: None }),
+                    event_line(4, None, user_msg("second", true)),
+                ],
+            ),
+            (
+                "turn_completed_with_malformed_and_truncated_lines",
+                vec![
+                    event_line(1, None, user_msg("first", false)),
+                    event_line(2, None, Payload::TurnStarted { model: None, provider_session_id: None, prompt_seq: Some(1), started_by: None, initiating_prompt: None }),
+                    event_line(3, None, Payload::TurnCompleted { status: TurnStatus::Ok, final_text: Some("done".into()), usage: None, duration_ms: None, head: None, auth_failed: false, detail: None }),
+                    "{bad json".into(),
+                    event_line(4, None, user_msg("queued after complete", true)),
+                    "{\"truncated\":".into(),
+                ],
+            ),
+        ];
+
+        for (name, lines) in cases {
+            let log = dir.path().join(format!("{name}.jsonl"));
+            std::fs::write(&log, lines.join("\r\n")).unwrap();
+            for kind in [RecoveryKind::Disconnected, RecoveryKind::Failed] {
+                assert_eq!(
+                    recovery_on_open(&tab, &log, kind),
+                    reference_recovery_on_open(&tab, &log, kind),
+                    "case {name} ({kind:?})"
+                );
+            }
+        }
+
+        // Multi-MB log with terminal TurnStarted near EOF.
+        let big = dir.path().join("big.jsonl");
+        let mut content = String::new();
+        let pad = "a".repeat(4096);
+        for seq in 1..=600u64 {
+            content.push_str(&event_line(
+                seq,
+                None,
+                Payload::ToolCallCompleted {
+                    call_id: format!("c-{seq}"),
+                    result: ToolResult { text: pad.clone(), ..Default::default() },
+                },
+            ));
+            content.push('\n');
+        }
+        content.push_str(&event_line(601, None, user_msg("latest", false)));
+        content.push('\n');
+        content.push_str(&event_line(602, None, Payload::TurnStarted { model: None, provider_session_id: None, prompt_seq: Some(601), started_by: None, initiating_prompt: None }));
+        content.push('\n');
+        std::fs::write(&big, content).unwrap();
+        assert_eq!(
+            recovery_on_open(&tab, &big, RecoveryKind::Disconnected),
+            reference_recovery_on_open(&tab, &big, RecoveryKind::Disconnected),
+        );
+    }
+}

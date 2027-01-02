@@ -16,6 +16,16 @@ export const MAX_AUTO_RESUME_WAIT_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_AUTO_RESUME_SNOOZE_MS = 15 * 60 * 1000;
 /** Maximum automatic resumes per turn/window. */
 export const MAX_AUTO_RESUME_ATTEMPTS = 3;
+/** How long after a reset a chat on a cloud VM is sent on from here: its own runtime, where it does so, is first. */
+const REMOTE_RESET_BUFFER_MS = 30_000;
+/** Two resets this close are the same one. */
+const SAME_RESET_MS = 60_000;
+/** A timer this late was held up by a computer that slept. */
+const LATE_MS = 5_000;
+/** The longest a browser's timer can wait; a longer one would fire at once. */
+const LONGEST_TIMEOUT_MS = 2 ** 31 - 1;
+/** Since when this window can have seen a limit. */
+const WINDOW_OPENED_AT = Date.now();
 
 export type AutoResumeStatus =
   | "armed"
@@ -384,6 +394,11 @@ interface RemoteAutoResumeRecord {
   timer: ReturnType<typeof setTimeout> | null;
   onFire: (prompt: string) => Promise<void> | void;
   canFire?: () => boolean;
+  /** The turn that was refused, and when the limit resets, where that was told. */
+  turn?: string;
+  resetKnownMs?: number | null;
+  /** It was late once already, and waited for the chat's news. */
+  waitedForNews?: boolean;
 }
 
 const remoteAutoResumes = new Map<string, RemoteAutoResumeRecord>();
@@ -406,12 +421,20 @@ function clearRemoteTimer(rec: RemoteAutoResumeRecord) {
 
 function scheduleRemoteTimer(key: string, rec: RemoteAutoResumeRecord, nowMs = Date.now()) {
   clearRemoteTimer(rec);
-  const delay = Math.max(0, rec.entry.resumeAtMs - nowMs);
+  const delay = Math.min(Math.max(0, rec.entry.resumeAtMs - nowMs), LONGEST_TIMEOUT_MS);
   rec.timer = setTimeout(() => {
     rec.timer = null;
     const latest = remoteAutoResumes.get(key);
     if (!latest || latest !== rec) return;
     if (!isAutoResumePending(rec.entry)) return;
+    const late = Date.now() - rec.entry.resumeAtMs;
+    if (late < 0) return scheduleRemoteTimer(key, rec);
+    // The computer slept over the time: what the chat did meanwhile is not here yet.
+    if (late > LATE_MS && !rec.waitedForNews) {
+      rec.waitedForNews = true;
+      rec.timer = setTimeout(() => scheduleRemoteTimer(key, rec), REMOTE_RESET_BUFFER_MS);
+      return;
+    }
     if (rec.canFire && !rec.canFire()) {
       rec.entry = {
         ...rec.entry,
@@ -463,6 +486,8 @@ export function armRemoteSessionAutoResume(params: {
   onFire: (prompt: string) => Promise<void> | void;
   canFire?: () => boolean;
   nowMs?: number;
+  /** Wait for the time given, however far it is. */
+  uncapped?: boolean;
 }): AutoResumeEntry {
   const key = remoteKey(params.sessionId, params.tabId);
   const now = params.nowMs ?? Date.now();
@@ -470,7 +495,7 @@ export function armRemoteSessionAutoResume(params: {
   if (prev) clearRemoteTimer(prev);
   const attemptsUsed = prev?.entry.attemptsUsed ?? 0;
   const maxAttempts = MAX_AUTO_RESUME_ATTEMPTS;
-  const maxResumeAt = now + MAX_AUTO_RESUME_WAIT_MS;
+  const maxResumeAt = params.uncapped ? Infinity : now + MAX_AUTO_RESUME_WAIT_MS;
   const capped = params.resetsAtMs > maxResumeAt;
   const resumeAtMs = Math.min(Math.max(params.resetsAtMs, now), maxResumeAt);
   const exhausted = attemptsUsed >= maxAttempts;
@@ -533,7 +558,8 @@ export function snoozeRemoteSessionAutoResume(
   const key = remoteKey(sessionId, tabId);
   const rec = remoteAutoResumes.get(key);
   if (!rec || !isAutoResumePending(rec.entry)) return null;
-  const maxResumeAt = rec.entry.armedAtMs + MAX_AUTO_RESUME_WAIT_MS;
+  // Never before the time it waits for.
+  const maxResumeAt = Math.max(rec.entry.armedAtMs + MAX_AUTO_RESUME_WAIT_MS, rec.entry.resumeAtMs + snoozeMs);
   const nextResumeAt = Math.min(Math.max(rec.entry.resumeAtMs, nowMs) + snoozeMs, maxResumeAt);
   rec.entry = {
     ...rec.entry,
@@ -546,6 +572,62 @@ export function snoozeRemoteSessionAutoResume(
   scheduleRemoteTimer(key, rec, nowMs);
   notifyRemoteAutoResume();
   return rec.entry;
+}
+
+/**
+ * A chat on a cloud VM stands at its usage limit: go on by itself once the limit has reset. Told again and again while
+ * it stands there, so what is decided for a limit holds: its timer, the time it was put off to, and "Not now".
+ */
+export function followRemoteUsageLimit(params: {
+  sessionId: string;
+  tabId: string;
+  /** The turn that was refused. */
+  turn: string;
+  hitAtMs: number;
+  /** Null where the provider did not say. */
+  resetsAtMs: number | null;
+  window?: string | null;
+  onFire: (prompt: string) => Promise<void> | void;
+  canFire?: () => boolean;
+}): void {
+  const { sessionId, tabId, turn, hitAtMs } = params;
+  const resetsAtMs = params.resetsAtMs !== null && Number.isFinite(params.resetsAtMs) ? params.resetsAtMs : null;
+  const now = Date.now();
+  const prev = remoteAutoResumes.get(remoteKey(sessionId, tabId));
+  if (prev) {
+    const known = prev.resetKnownMs ?? null;
+    const sameReset = known === null || resetsAtMs === null ? known === resetsAtMs : Math.abs(known - resetsAtMs) < SAME_RESET_MS;
+    if (prev.turn === turn && (sameReset || prev.entry.status !== "armed")) return;
+    if (prev.entry.cancelReason === "user_cancelled" && sameReset) return;
+  }
+  // Not known: one try after a while, and only for a limit that was met while this window was open.
+  const tried = (prev?.entry.attemptsUsed ?? 0) > 0;
+  const at = resetsAtMs !== null ? resetsAtMs + REMOTE_RESET_BUFFER_MS
+    : !tried && hitAtMs >= WINDOW_OPENED_AT ? hitAtMs + DEFAULT_AUTO_RESUME_SNOOZE_MS : 0;
+  // Reset already: the card offers to go on, and the person decides.
+  if ((resetsAtMs ?? at) <= now) {
+    if (prev && isAutoResumePending(prev.entry)) cancelRemoteSessionAutoResume(sessionId, tabId, "not_applicable");
+    return;
+  }
+  armRemoteSessionAutoResume({ ...params, resetsAtMs: at, nowMs: now, uncapped: true });
+  const rec = remoteAutoResumes.get(remoteKey(sessionId, tabId))!;
+  rec.turn = turn;
+  rec.resetKnownMs = resetsAtMs;
+}
+
+/** The chat goes on well, or is gone: its timer ends, and its tries count anew. */
+export function endRemoteSessionAutoResume(sessionId: string, tabId: string): void {
+  const key = remoteKey(sessionId, tabId);
+  const rec = remoteAutoResumes.get(key);
+  if (!rec) return;
+  clearRemoteTimer(rec);
+  remoteAutoResumes.delete(key);
+  notifyRemoteAutoResume();
+}
+
+/** A tab was closed: nothing is sent into it any more. */
+export function endRemoteAutoResumesOfTab(tabId: string): void {
+  for (const { entry } of [...remoteAutoResumes.values()]) if (entry.tabId === tabId) endRemoteSessionAutoResume(entry.sessionId, tabId);
 }
 
 export function getRemoteSessionAutoResume(
@@ -563,7 +645,7 @@ export function resetRemoteSessionAutoResumes(): void {
 
 /**
  * Live client-side auto-resume state and controls for a cloud/remote `(sessionId, tabId)` pair (D5).
- * Returns the same `{ entry, busy, cancel, snooze }` shape as `useSessionAutoResume`, plus `arm`.
+ * Returns the same `{ entry, busy, cancel, snooze }` shape as `useSessionAutoResume`, plus `follow` and `end`.
  */
 export function useRemoteSessionAutoResume(
   sessionId: string | null | undefined,
@@ -585,11 +667,14 @@ export function useRemoteSessionAutoResume(
       setEntry(null);
       return;
     }
+    const fire = (prompt: string) => optionsRef.current?.onFire?.(prompt);
+    const may = () => optionsRef.current?.canFire?.() ?? true;
     const sync = () => {
       const rec = remoteAutoResumes.get(remoteKey(sessionId, tabId));
+      // A view that was closed and opened again answers for the timer from now on.
       if (rec && optionsRef.current?.onFire) {
-        rec.onFire = optionsRef.current.onFire;
-        rec.canFire = optionsRef.current.canFire;
+        rec.onFire = fire;
+        rec.canFire = may;
       }
       setEntry(rec?.entry ?? null);
     };
@@ -600,20 +685,23 @@ export function useRemoteSessionAutoResume(
     };
   }, [enabled, sessionId, tabId]);
 
-  const arm = useCallback(
-    (resetsAtMs: number, window?: string | null) => {
-      if (!enabled || !sessionId || !tabId || !optionsRef.current?.onFire) return null;
-      return armRemoteSessionAutoResume({
+  const follow = useCallback(
+    (limit: { turn: string; hitAtMs: number; resetsAtMs: number | null; window?: string | null }) => {
+      if (!enabled || !sessionId || !tabId || !optionsRef.current?.onFire) return;
+      followRemoteUsageLimit({
         sessionId,
         tabId,
-        resetsAtMs,
-        window,
+        ...limit,
         onFire: (prompt) => optionsRef.current?.onFire?.(prompt),
         canFire: () => optionsRef.current?.canFire?.() ?? true,
       });
     },
     [enabled, sessionId, tabId],
   );
+
+  const end = useCallback(() => {
+    if (enabled && sessionId && tabId) endRemoteSessionAutoResume(sessionId, tabId);
+  }, [enabled, sessionId, tabId]);
 
   const cancel = useCallback(async () => {
     if (!sessionId || !tabId) return;
@@ -628,5 +716,5 @@ export function useRemoteSessionAutoResume(
     [sessionId, tabId],
   );
 
-  return { entry, busy: entry?.status === "dispatching", arm, cancel, snooze };
+  return { entry, busy: entry?.status === "dispatching", follow, end, cancel, snooze };
 }

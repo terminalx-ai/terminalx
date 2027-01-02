@@ -4,6 +4,7 @@ import { keepMessageTime, newestMessageTime } from "@/lib/messageActivity";
 import { useCallback, useSyncExternalStore } from "react";
 import { WorkspaceRpcError, type RuntimeIssuePipeline, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { applyEvent, clearStream, dropTabLog, getTabLog, holdPiece, holdPieces, lastSeq, mergeTabEvents, replaceTabEvents, setFeedContinuity, showLiveText, tabLogShown } from "@/lib/agentEvents";
+import { endRemoteAutoResumesOfTab } from "@/lib/sessionAutoResume";
 import type { FileInput, ImageInput } from "@/lib/api";
 import { CLOUD_FILES_NEED_CONNECTION, CLOUD_FILES_OLD_RUNTIME, CLOUD_IMAGES_NEED_CONNECTION, CloudImageError, cloudFilesBlocked, cloudImagesBlocked, uploadAgentFiles, uploadCloudImages } from "@/lib/cloudComposer";
 import type { CloudFileRef, CloudImageRef } from "@/lib/cloudAgentApi";
@@ -262,6 +263,7 @@ export function getCloudAgents(scope: CloudAgentScope): CloudAgentsSnapshot {
 
 /** Every conversation of this store, a closed one still shown included. */
 function dropLogs(s: Store) {
+  for (const tabId of s.tabs.keys()) endRemoteAutoResumesOfTab(tabId);
   for (const tab of s.tabs.values()) if (tab.info.sessionId) dropTabLog(tab.info.sessionId, tab.tabId);
   for (const [tabId, sessionId] of s.continued) dropTabLog(sessionId, tabId);
   s.continued.clear();
@@ -465,6 +467,15 @@ function newer(a: { epoch: number; version: number }, b: { epoch: number; versio
  */
 function knownSeq(tab: CloudAgentTab): number {
   return Math.max(tab.info.lastSeq, tab.info.sessionId ? lastSeq(tab.info.sessionId, tab.tabId) : 0);
+}
+
+/** Whether more has happened in a tab than its transcript here holds. A tab nobody looks at is not read into. */
+export function cloudTabMovedOn(tabId: string): boolean {
+  for (const s of stores.values()) {
+    const tab = s.tabs.get(tabId);
+    if (tab?.info.sessionId) return tab.info.status === "in_progress" || tab.info.lastSeq > lastSeq(tab.info.sessionId, tabId);
+  }
+  return false;
 }
 
 /** A status change: a finished turn is unread until someone looks at it. */
@@ -938,6 +949,7 @@ export function applyLiveTabs(scope: CloudAgentScope, tabs: AgentTabInfo[], clie
 
 function forgetTab(s: Store, tab: CloudAgentTab) {
   s.tabs.delete(tab.tabId);
+  endRemoteAutoResumesOfTab(tab.tabId);
   s.pendingReads.delete(tab.tabId);
   const pending = s.saves.get(tab.tabId);
   if (pending) clearTimeout(pending);

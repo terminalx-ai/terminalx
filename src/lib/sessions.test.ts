@@ -303,6 +303,148 @@ describe("workspace lists asked for while one is being read", () => {
   });
 });
 
+describe("scoped single-workspace refresh", () => {
+  const lists = () => mocks.invoke.mock.calls.filter(([command]) => command === "list_workspaces").length;
+  const singles = () => mocks.invoke.mock.calls.filter(([command]) => command === "get_workspace");
+
+  it("patches only the targeted worktree without calling full list_workspaces when already loaded", async () => {
+    const updatedWorktree: Workspace = { ...worktree, branch: "feat/new-branch", uncommitted: 2, additions: 5, deletions: 1, unpushed: 1 };
+    mocks.invoke.mockClear();
+    mocks.invoke.mockImplementation(async (command: string, args?: { projectPath?: string; path?: string }) => {
+      if (command === "get_workspace" && args?.projectPath === projectPath && args?.path === worktreePath) return updatedWorktree;
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    await sessions.refreshWorkspace(projectPath, worktreePath);
+
+    expect(lists()).toBe(0);
+    expect(singles()).toEqual([["get_workspace", { projectPath, path: worktreePath }]]);
+    expect(sessions.getSessionStore().workspaces[projectPath]).toEqual([main, updatedWorktree]);
+  });
+
+  it("falls back to full list_workspaces when the project is unloaded or the worktree path is unknown", async () => {
+    const otherProject = "/repos/unloaded";
+    const otherMain: Workspace = { ...main, path: otherProject, name: "unloaded" };
+    const extraWorktree: Workspace = { ...worktree, path: `${projectPath}/.raccoon/worktrees/brand-new`, name: "brand-new" };
+    mocks.invoke.mockClear();
+    mocks.invoke.mockImplementation(async (command: string, args?: { projectPath?: string }) => {
+      if (command === "list_workspaces" && args?.projectPath === otherProject) return [otherMain];
+      if (command === "list_workspaces" && args?.projectPath === projectPath) return [main, worktree, extraWorktree];
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    await sessions.refreshWorkspace(otherProject, otherProject);
+    await sessions.refreshWorkspace(projectPath, extraWorktree.path);
+
+    expect(singles()).toEqual([]);
+    expect(lists()).toBe(2);
+    expect(sessions.getSessionStore().workspaces[otherProject]).toEqual([otherMain]);
+    expect(sessions.getSessionStore().workspaces[projectPath]).toEqual([main, worktree, extraWorktree]);
+  });
+
+  it("falls back to full list_workspaces when get_workspace returns null or fails", async () => {
+    mocks.invoke.mockClear();
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "get_workspace") return null;
+      if (command === "list_workspaces") return [main];
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    await sessions.refreshWorkspace(projectPath, worktreePath);
+    expect(singles()).toHaveLength(1);
+    expect(lists()).toBe(1);
+    expect(sessions.getSessionStore().workspaces[projectPath]).toEqual([main]);
+
+    // Also fall back gracefully if an older runtime rejects unknown command `get_workspace`.
+    mocks.invoke.mockClear();
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "get_workspace") throw new Error("Command get_workspace not found");
+      if (command === "list_workspaces") return [{ ...main, uncommitted: 3 }];
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    await sessions.refreshWorkspace(projectPath, projectPath);
+    expect(singles()).toHaveLength(1);
+    expect(lists()).toBe(1);
+    expect(sessions.getSessionStore().workspaces[projectPath]).toEqual([{ ...main, uncommitted: 3 }]);
+  });
+
+  it("coalesces overlapping refreshes of the same worktree and lets a newer full refresh win", async () => {
+    let resolveFirst!: (ws: Workspace | null) => void;
+    const first = new Promise<Workspace | null>((resolve) => { resolveFirst = resolve; });
+    const latest: Workspace = { ...worktree, uncommitted: 4 };
+    mocks.invoke.mockClear();
+    mocks.invoke
+      .mockImplementationOnce(() => first)
+      .mockImplementation(async (command: string) => {
+        if (command === "get_workspace") return latest;
+        if (command === "list_workspaces") return [main];
+        throw new Error(`Unexpected command: ${command}`);
+      });
+
+    const running = sessions.refreshWorkspace(projectPath, worktreePath);
+    const queued = Array.from({ length: 4 }, () => sessions.refreshWorkspace(projectPath, worktreePath));
+    expect(singles()).toHaveLength(1);
+    resolveFirst({ ...worktree, uncommitted: 1 });
+    await running;
+    await Promise.all(queued);
+    expect(singles()).toHaveLength(2);
+    expect(lists()).toBe(0);
+    expect(sessions.getSessionStore().workspaces[projectPath]).toEqual([main, latest]);
+
+    // A full workspaces_changed arriving while get_workspace is in flight supersedes it.
+    let resolveStaleSingle!: (ws: Workspace | null) => void;
+    const staleSingle = new Promise<Workspace | null>((resolve) => { resolveStaleSingle = resolve; });
+    mocks.invoke.mockClear();
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "get_workspace") return staleSingle;
+      if (command === "list_workspaces") return [main];
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    const pendingSingle = sessions.refreshWorkspace(projectPath, worktreePath);
+    mocks.listeners.get("workspaces_changed")?.({ payload: projectPath });
+    await vi.waitFor(() => expect(sessions.getSessionStore().workspaces[projectPath]).toEqual([main]));
+
+    resolveStaleSingle({ ...worktree, uncommitted: 9 });
+    await pendingSingle;
+    expect(sessions.getSessionStore().workspaces[projectPath]).toEqual([main]);
+  });
+
+  it("applies concurrent single-worktree refreshes for different worktrees without clobbering each other", async () => {
+    const wtA = { ...worktree, path: `${projectPath}/.raccoon/worktrees/a`, name: "a" };
+    const wtB = { ...worktree, path: `${projectPath}/.raccoon/worktrees/b`, name: "b" };
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "list_workspaces") return [main, wtA, wtB];
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    await sessions.refreshWorkspaces(projectPath);
+
+    let resolveA!: (ws: Workspace | null) => void;
+    let resolveB!: (ws: Workspace | null) => void;
+    const pA = new Promise<Workspace | null>((resolve) => { resolveA = resolve; });
+    const pB = new Promise<Workspace | null>((resolve) => { resolveB = resolve; });
+    mocks.invoke.mockClear();
+    mocks.invoke.mockImplementation(async (command: string, args?: { path?: string }) => {
+      if (command === "get_workspace" && args?.path === wtA.path) return pA;
+      if (command === "get_workspace" && args?.path === wtB.path) return pB;
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    const rA = sessions.refreshWorkspace(projectPath, wtA.path);
+    const rB = sessions.refreshWorkspace(projectPath, wtB.path);
+    const nextA = { ...wtA, uncommitted: 2 };
+    const nextB = { ...wtB, unpushed: 3 };
+    resolveB(nextB);
+    await rB;
+    resolveA(nextA);
+    await rA;
+
+    expect(lists()).toBe(0);
+    expect(sessions.getSessionStore().workspaces[projectPath]).toEqual([main, nextA, nextB]);
+  });
+});
+
 describe("cloud workspace selection (PRO-58)", () => {
   it("shows a cloud workspace until another session or view is chosen", () => {
     sessions.selectCloudWorkspace("cloud:org-a:ws-1");
@@ -743,6 +885,185 @@ describe("a new live connection", () => {
     // And it hears of later changes from then on.
     mocks.listeners.get("session_deleted")!({ payload: attached.id });
     expect(fresh.getSessionStore().sessions).toEqual([]);
+  });
+
+  it("skips redundant project, harness and collapsed-workspace scans on initial cold-boot attach (generation 1)", async () => {
+    vi.resetModules();
+    mocks.listeners.clear();
+    const manyProjects = Array.from({ length: 50 }, (_, i) => ({
+      path: `/repos/project-${String(i).padStart(2, "0")}`,
+      name: `Project ${i}`,
+    }));
+    const runningOnBoot: SessionEntry = {
+      ...attached,
+      projectPath: manyProjects[0].path,
+      cwd: manyProjects[0].path,
+      tabs: [{ ...attached.tabs[0], status: "in_progress" }],
+    };
+    const resetAfterBoot: SessionEntry = {
+      ...runningOnBoot,
+      tabs: [{ ...attached.tabs[0], status: "idle" }],
+    };
+    let sessionsCalls = 0;
+    mocks.invoke.mockReset();
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "list_projects") return { projects: manyProjects, lastSelected: manyProjects[0].path };
+      if (command === "list_sessions") return ++sessionsCalls === 1 ? [runningOnBoot] : [resetAfterBoot];
+      if (command === "list_harnesses") return [];
+      if (command === "chats_dir") return "/chats";
+      if (command === "list_workspaces") return [main];
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const fresh = await import("./sessions");
+    await fresh.bootSessions();
+    expect(fresh.getSessionStore().loaded).toBe(true);
+    expect(fresh.getSessionStore().sessions[0].tabs[0].status).toBe("in_progress");
+
+    mocks.invoke.mockClear();
+    mocks.listeners.get("local_runtime_reattached")!({ payload: { generation: 1 } });
+    await vi.waitFor(() => expect(fresh.getSessionStore().sessions[0].tabs[0].status).toBe("idle"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const invoked = mocks.invoke.mock.calls.map(([command]) => command);
+    expect(invoked).toEqual(["list_sessions"]);
+    expect(Object.keys(fresh.getSessionStore().workspaces)).toEqual([]);
+  });
+
+  it("keeps an already-opened project intact and scans no collapsed projects when generation 1 arrives after selection", async () => {
+    vi.resetModules();
+    mocks.listeners.clear();
+    const manyProjects = Array.from({ length: 10 }, (_, i) => ({
+      path: `/repos/project-${i}`,
+      name: `Project ${i}`,
+    }));
+    mocks.invoke.mockReset();
+    mocks.invoke.mockImplementation(async (command: string, args?: { projectPath?: string }) => {
+      if (command === "list_projects") return { projects: manyProjects, lastSelected: manyProjects[0].path };
+      if (command === "list_sessions") return [];
+      if (command === "list_harnesses") return [];
+      if (command === "chats_dir") return "/chats";
+      if (command === "list_workspaces") return [{ ...main, path: args?.projectPath ?? main.path }];
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const fresh = await import("./sessions");
+    await fresh.bootSessions();
+    fresh.selectProjectInSidebar(manyProjects[0].path);
+    await vi.waitFor(() => expect(fresh.getSessionStore().workspaces[manyProjects[0].path]).toHaveLength(1));
+
+    mocks.invoke.mockClear();
+    mocks.listeners.get("local_runtime_reattached")!({ payload: { generation: 1 } });
+    await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("list_sessions"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(mocks.invoke.mock.calls.map(([command]) => command)).toEqual(["list_sessions"]);
+    expect(Object.keys(fresh.getSessionStore().workspaces)).toEqual([manyProjects[0].path]);
+  });
+
+  it("scopes workspace refreshes on reconnect (generation >= 2) to loaded and selected projects only", async () => {
+    vi.resetModules();
+    mocks.listeners.clear();
+    const manyProjects = Array.from({ length: 50 }, (_, i) => ({
+      path: `/repos/project-${String(i).padStart(2, "0")}`,
+      name: `Project ${i}`,
+    }));
+    mocks.invoke.mockReset();
+    mocks.invoke.mockImplementation(async (command: string, args?: { projectPath?: string }) => {
+      if (command === "list_projects") return { projects: manyProjects, lastSelected: manyProjects[0].path };
+      if (command === "list_sessions") return [];
+      if (command === "list_harnesses") return [];
+      if (command === "chats_dir") return "/chats";
+      if (command === "list_workspaces") return [{ ...main, path: args?.projectPath ?? main.path }];
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const fresh = await import("./sessions");
+    await fresh.bootSessions();
+    await fresh.refreshWorkspaces(manyProjects[0].path);
+
+    mocks.invoke.mockClear();
+    mocks.listeners.get("local_runtime_reattached")!({ payload: { generation: 2 } });
+    await vi.waitFor(() =>
+      expect(mocks.invoke.mock.calls.some(([command]) => command === "list_workspaces")).toBe(true),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const workspaceCalls = mocks.invoke.mock.calls
+      .filter(([command]) => command === "list_workspaces")
+      .map(([, args]) => (args as { projectPath: string }).projectPath);
+    expect(workspaceCalls).toEqual([manyProjects[0].path]);
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "list_sessions")).toBe(true);
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "list_projects")).toBe(true);
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "list_harnesses")).toBe(true);
+    expect(Object.keys(fresh.getSessionStore().workspaces)).toEqual([manyProjects[0].path]);
+  });
+
+  it("refreshes loaded and selected session projects on missedEvents or empty payload while skipping removed and collapsed projects", async () => {
+    vi.resetModules();
+    mocks.listeners.clear();
+    const kept0 = { path: "/repos/kept-0", name: "Kept 0" };
+    const removed1 = { path: "/repos/removed-1", name: "Removed 1" };
+    const selectedSessionProject = { path: "/repos/selected-2", name: "Selected 2" };
+    const collapsed = Array.from({ length: 20 }, (_, i) => ({
+      path: `/repos/collapsed-${i}`,
+      name: `Collapsed ${i}`,
+    }));
+    const initialProjects = [kept0, removed1, selectedSessionProject, ...collapsed];
+    const afterReconnectProjects = [kept0, selectedSessionProject, ...collapsed];
+    const sessionInSelected: SessionEntry = {
+      ...attached,
+      id: "session-selected-2",
+      projectPath: selectedSessionProject.path,
+      cwd: selectedSessionProject.path,
+    };
+    let failSelectedOnce = true;
+    let projectsList = initialProjects;
+    mocks.invoke.mockReset();
+    mocks.invoke.mockImplementation(async (command: string, args?: { projectPath?: string }) => {
+      if (command === "list_projects") return { projects: projectsList, lastSelected: kept0.path };
+      if (command === "list_sessions") return [sessionInSelected];
+      if (command === "list_harnesses") return [];
+      if (command === "chats_dir") return "/chats";
+      if (command === "set_shown_session") return undefined;
+      if (command === "list_workspaces") {
+        if (args?.projectPath === selectedSessionProject.path && failSelectedOnce) {
+          failSelectedOnce = false;
+          throw new Error("transient git error");
+        }
+        return [{ ...main, path: args?.projectPath ?? main.path }];
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const fresh = await import("./sessions");
+    await fresh.bootSessions();
+    await fresh.refreshWorkspaces(kept0.path);
+    await fresh.refreshWorkspaces(removed1.path);
+    // Select the session whose initial workspace read fails, leaving workspaces[selectedSessionProject] absent.
+    fresh.selectSession(sessionInSelected.id);
+    await vi.waitFor(() => expect(fresh.getSessionStore().workspacesLoading[selectedSessionProject.path]).toBe(false));
+    expect(fresh.getSessionStore().workspaces[selectedSessionProject.path]).toBeUndefined();
+
+    // Now removed1 is deleted outside the window, and a missedEvents reattach arrives (no generation field).
+    projectsList = afterReconnectProjects;
+    mocks.invoke.mockClear();
+    mocks.listeners.get("local_runtime_reattached")!({ payload: { missedEvents: 5 } });
+    await vi.waitFor(() => expect(fresh.getSessionStore().workspaces[selectedSessionProject.path]).toHaveLength(1));
+
+    const missedWorkspaceCalls = mocks.invoke.mock.calls
+      .filter(([command]) => command === "list_workspaces")
+      .map(([, args]) => (args as { projectPath: string }).projectPath)
+      .sort();
+    expect(missedWorkspaceCalls).toEqual([kept0.path, selectedSessionProject.path].sort());
+
+    // A null/missing payload also runs the scoped reconnect path safely.
+    mocks.invoke.mockClear();
+    mocks.listeners.get("local_runtime_reattached")!({ payload: null });
+    await vi.waitFor(() =>
+      expect(mocks.invoke.mock.calls.filter(([command]) => command === "list_workspaces")).toHaveLength(2),
+    );
+    const nullPayloadCalls = mocks.invoke.mock.calls
+      .filter(([command]) => command === "list_workspaces")
+      .map(([, args]) => (args as { projectPath: string }).projectPath)
+      .sort();
+    expect(nullPayloadCalls).toEqual([kept0.path, selectedSessionProject.path].sort());
   });
 });
 
@@ -1187,5 +1508,236 @@ describe("harness list refresh semantics", () => {
     mocks.invoke.mockClear();
     await sessions.refreshHarnesses(false);
     expect(mocks.invoke).toHaveBeenCalledWith("list_harnesses");
+  });
+});
+
+describe("O(1) session lookup helpers and incremental activity sync parity", () => {
+  it("keeps getSessionById and hasLiveTab in sync across active, archived, updated, and removed sessions", async () => {
+    const s1: SessionEntry = {
+      ...attached,
+      id: "lookup/1",
+      archived: false,
+      tabs: [
+        { ...attached.tabs[0], id: "tab-a", status: "idle" },
+        { ...attached.tabs[0], id: "tab-b", status: "in_progress" },
+      ],
+    };
+    const s2: SessionEntry = {
+      ...attached,
+      id: "lookup/2",
+      archived: true,
+      tabs: [{ ...attached.tabs[0], id: "tab-archived", status: "idle" }],
+    };
+
+    sessions.upsertSession(s1);
+    sessions.upsertSession(s2);
+
+    expect(sessions.getSessionById("lookup/1")).toMatchObject({ id: "lookup/1" });
+    expect(sessions.getSessionById("lookup/2")).toMatchObject({ id: "lookup/2", archived: true });
+    expect(sessions.getSessionById("missing")).toBeUndefined();
+
+    // Active and archived sessions both report their existing tabs as live, matching liveTab semantics.
+    expect(sessions.hasLiveTab("lookup/1", "tab-a")).toBe(true);
+    expect(sessions.hasLiveTab("lookup/1", "tab-b")).toBe(true);
+    expect(sessions.hasLiveTab("lookup/1", "tab-missing")).toBe(false);
+    expect(sessions.hasLiveTab("lookup/2", "tab-archived")).toBe(true);
+    expect(sessions.hasLiveTab("lookup", "1/tab-a")).toBe(false);
+    expect(sessions.hasLiveTab("missing", "tab-a")).toBe(false);
+
+    // patchTab updates tab fields while keeping lookup parity.
+    sessions.patchTab("lookup/1", "tab-a", { status: "waiting" });
+    expect(sessions.getSessionById("lookup/1")?.tabs.find((t) => t.id === "tab-a")?.status).toBe("waiting");
+    expect(sessions.hasLiveTab("lookup/1", "tab-a")).toBe(true);
+
+    // patchSession removing a tab immediately reflects in hasLiveTab.
+    sessions.patchSession("lookup/1", { tabs: [s1.tabs[0]] });
+    expect(sessions.hasLiveTab("lookup/1", "tab-a")).toBe(true);
+    expect(sessions.hasLiveTab("lookup/1", "tab-b")).toBe(false);
+
+    // upsertSessions batch updates and removeSessions maintain exact index parity.
+    sessions.upsertSessions([{ ...s2, archived: false, tabs: [...s2.tabs, { ...attached.tabs[0], id: "tab-added" }] }]);
+    expect(sessions.getSessionById("lookup/2")?.archived).toBe(false);
+    expect(sessions.hasLiveTab("lookup/2", "tab-added")).toBe(true);
+
+    sessions.removeSessions(["lookup/1"]);
+    expect(sessions.getSessionById("lookup/1")).toBeUndefined();
+    expect(sessions.hasLiveTab("lookup/1", "tab-a")).toBe(false);
+    expect(sessions.getSessionById("lookup/2")).toBeDefined();
+    expect(sessions.hasLiveTab("lookup/2", "tab-archived")).toBe(true);
+  });
+
+  it("keeps idleUpdate activity identical to full scans across upsertSession, patchTab, patchSession, and removeSessions", async () => {
+    const idleUpdate = await import("./idleUpdate");
+    idleUpdate.clearTabHeldCounts();
+
+    const harnesses = ["claude", "codex", "gemini"] as const;
+    const statuses = ["idle", "in_progress", "waiting", "completed"] as const;
+    let seed = 0x51a7e123;
+    const rand = () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T,>(items: readonly T[]): T => items[Math.floor(rand() * items.length)];
+
+    let tabCounter = 1;
+    let sessionCounter = 1;
+    const seenTabs: string[] = [attached.tabs[0].id];
+
+    const assertMatchesFullScan = () => {
+      const current = sessions.getSessionStore().sessions;
+      const copy = current.slice();
+      expect(idleUpdate.hasWorkingTabs()).toBe(idleUpdate.hasWorkingTabs(copy));
+      expect(idleUpdate.isAppIdleForUpdate()).toBe(idleUpdate.isAppIdleForUpdate(copy));
+      for (const h of harnesses) {
+        expect(idleUpdate.workingTabsOf(h)).toBe(idleUpdate.workingTabsOf(h, copy));
+      }
+      for (const s of current) {
+        expect(sessions.getSessionById(s.id)).toBe(s);
+        expect(idleUpdate.sessionHeldCount(s.id)).toBe(idleUpdate.sessionHeldCount(s.id, copy));
+        for (const tab of s.tabs) {
+          expect(sessions.hasLiveTab(s.id, tab.id)).toBe(true);
+        }
+      }
+    };
+
+    try {
+      for (let step = 0; step < 200; step++) {
+        const list = sessions.getSessionStore().sessions;
+        const op = rand();
+        if (list.length < 3 || (op < 0.18 && list.length < 12)) {
+          const id = `rand-s-${sessionCounter++}`;
+          const tId = `rand-t-${tabCounter++}`;
+          seenTabs.push(tId);
+          sessions.upsertSession({
+            ...attached,
+            id,
+            archived: rand() < 0.2,
+            tabs: [{ ...attached.tabs[0], id: tId, harness: pick(harnesses), status: pick(statuses) }],
+          });
+        } else if (op < 0.5) {
+          const target = pick(list);
+          if (target.tabs.length > 0) {
+            const tab = pick(target.tabs);
+            sessions.patchTab(target.id, tab.id, {
+              status: pick(statuses),
+              harness: rand() < 0.3 ? pick(harnesses) : tab.harness,
+            });
+          }
+        } else if (op < 0.72) {
+          const target = pick(list);
+          const nextTabs = target.tabs.slice();
+          if (rand() < 0.3 && nextTabs.length > 0) {
+            nextTabs.splice(Math.floor(rand() * nextTabs.length), 1);
+          } else if (rand() < 0.4 && nextTabs.length < 3) {
+            const tId = `rand-t-${tabCounter++}`;
+            seenTabs.push(tId);
+            nextTabs.push({ ...attached.tabs[0], id: tId, harness: pick(harnesses), status: pick(statuses) });
+          }
+          if (rand() < 0.5) {
+            sessions.upsertSession({
+              ...target,
+              archived: rand() < 0.3 ? !target.archived : target.archived,
+              tabs: nextTabs,
+            });
+          } else {
+            sessions.patchSession(target.id, {
+              archived: rand() < 0.3 ? !target.archived : target.archived,
+              tabs: nextTabs,
+            });
+          }
+        } else if (op < 0.85) {
+          const tabId = pick(seenTabs);
+          idleUpdate.noteTabHeldCount(tabId, rand() < 0.4 ? 0 : 1 + Math.floor(rand() * 3));
+        } else if (op < 0.92 && list.length > 1) {
+          const target = pick(list);
+          sessions.removeSessions([target.id]);
+        } else {
+          idleUpdate.clearTabHeldCounts();
+        }
+        assertMatchesFullScan();
+      }
+    } finally {
+      idleUpdate.clearTabHeldCounts();
+    }
+  });
+
+  it("wires agentEvents liveTab and reconcileAgentEvents directly against the real sessions index", async () => {
+    const events = await import("./agentEvents");
+    await events.subscribeAgentEvents();
+
+    const active: SessionEntry = {
+      ...attached,
+      id: "e2e-active",
+      archived: false,
+      tabs: [{ ...attached.tabs[0], id: "e2e-t1", status: "idle" }],
+    };
+    const archived: SessionEntry = {
+      ...attached,
+      id: "e2e-archived",
+      archived: true,
+      tabs: [{ ...attached.tabs[0], id: "e2e-t2", status: "idle" }],
+    };
+    sessions.upsertSession(active);
+    sessions.upsertSession(archived);
+
+    const onAgentEvent = mocks.listeners.get("agent_event")!;
+    onAgentEvent({
+      payload: {
+        id: "ev-active",
+        sessionId: "e2e-active",
+        tabId: "e2e-t1",
+        harness: "codex",
+        seq: 1,
+        ts: "2027-01-01T00:00:00.000Z",
+        payload: { type: "assistant_text", text: "from active" },
+      },
+    });
+    onAgentEvent({
+      payload: {
+        id: "ev-archived",
+        sessionId: "e2e-archived",
+        tabId: "e2e-t2",
+        harness: "codex",
+        seq: 1,
+        ts: "2027-01-01T00:00:00.000Z",
+        payload: { type: "assistant_text", text: "from archived" },
+      },
+    });
+    onAgentEvent({
+      payload: {
+        id: "ev-ghost",
+        sessionId: "e2e-active",
+        tabId: "e2e-missing",
+        harness: "codex",
+        seq: 1,
+        ts: "2027-01-01T00:00:00.000Z",
+        payload: { type: "assistant_text", text: "ghost" },
+      },
+    });
+
+    expect(events.getTabLog("e2e-active", "e2e-t1").events.map((e) => e.id)).toEqual(["ev-active"]);
+    expect(events.getTabLog("e2e-archived", "e2e-t2").events.map((e) => e.id)).toEqual(["ev-archived"]);
+    expect(events.getTabLog("e2e-active", "e2e-missing").events).toHaveLength(0);
+
+    // Removing the session immediately stops new events from being admitted.
+    sessions.removeSessions(["e2e-archived"]);
+    onAgentEvent({
+      payload: {
+        id: "ev-after-remove",
+        sessionId: "e2e-archived",
+        tabId: "e2e-t2",
+        harness: "codex",
+        seq: 2,
+        ts: "2027-01-01T00:00:00.000Z",
+        payload: { type: "assistant_text", text: "ignored" },
+      },
+    });
+    expect(events.getTabLog("e2e-archived", "e2e-t2").events.map((e) => e.id)).toEqual(["ev-archived"]);
+
+    events.dropTabLog("e2e-active", "e2e-t1");
+    events.dropTabLog("e2e-archived", "e2e-t2");
+    sessions.removeSessions(["e2e-active"]);
   });
 });

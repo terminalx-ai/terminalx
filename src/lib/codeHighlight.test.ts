@@ -2,7 +2,7 @@ import { renderHook } from "@testing-library/react";
 import { createCodePlugin, type CodeHighlighterPlugin, type HighlightOptions, type HighlightResult } from "@streamdown/code";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { codePlugin } from "@/components/chat/Markdown";
-import { LEAD_LINES, LONG_LINES, MAX_KEPT_CODE, PIECE_CODE, PIECE_LINES, RECOLOUR_MS, stopColouring, StopsColouring, withOwnStore } from "./codeHighlight";
+import { LEAD_LINES, LONG_LINES, MAX_KEPT_BLOCKS, MAX_KEPT_CODE, PIECE_CODE, PIECE_LINES, RECOLOUR_MS, stopColouring, StopsColouring, withOwnStore } from "./codeHighlight";
 
 const themes: HighlightOptions["themes"] = ["github-light", "github-dark"];
 const words = (result: HighlightResult | null | undefined) => result?.tokens.map((line) => line.map((token) => token.content).join("")).join("\n");
@@ -63,6 +63,62 @@ describe("with the library itself", () => {
       expect(painted(again), `stopped at step ${step}`).toEqual(right);
     }
   });
+
+  it("produces both light and dark theme colours and matches custom themes", async () => {
+    const code = "export const count: number = 42;\n/* block\ncomment */\nconst label = `hi ${count}`;";
+    const result = await finished(codePlugin, code);
+    const hasLightAndDark = result.tokens.flat().some((token) => {
+      const light = token.htmlStyle?.color ?? token.color;
+      const dark = token.htmlStyle?.["--shiki-dark"];
+      return Boolean(light && dark && light !== dark);
+    });
+    expect(hasLightAndDark).toBe(true);
+
+    const customThemes: HighlightOptions["themes"] = ["catppuccin-latte", "catppuccin-mocha"];
+    const direct = createCodePlugin({ themes: customThemes });
+    const wrapped = withOwnStore(createCodePlugin({ themes: customThemes }));
+    const askCustom = (plugin: CodeHighlighterPlugin) => new Promise<HighlightResult>((resolve) => {
+      const now = plugin.highlight({ code, language: "typescript", themes: customThemes }, resolve);
+      if (now) resolve(now);
+    });
+    expect(colours(await askCustom(wrapped))).toEqual(colours(await askCustom(direct)));
+  });
+
+  it("falls back to plain text when asked to highlight an unknown language", async () => {
+    const code = "alpha = 1\nbeta = 'two'";
+    const result = await finished(codePlugin, code, "nonexistent-language-xyz");
+    expect(words(result)).toBe(code);
+    expect(result.tokens).toHaveLength(2);
+  });
+
+  it("evicts older entries from the underlying library cache instead of retaining them forever", async () => {
+    const direct = createCodePlugin({ themes: ["github-light", "github-dark"] });
+    const first = "const entry0 = 0;";
+    await finished(direct, first);
+    // Still cached synchronously right after highlighting.
+    expect(direct.highlight({ code: first, language: "typescript", themes })).not.toBeNull();
+    // Highlight more than the 64-entry LRU capacity so the oldest entry must be evicted.
+    for (let i = 1; i <= 70; i++) {
+      await finished(direct, `const entry${i} = ${i};`);
+    }
+    expect(direct.highlight({ code: first, language: "typescript", themes })).toBeNull();
+    expect(direct.highlight({ code: "const entry70 = 70;", language: "typescript", themes })).not.toBeNull();
+  });
+
+  it("keeps cached results bounded across 1,000+ streaming highlight calls", async () => {
+    const plugin = withOwnStore(createCodePlugin({ themes: ["github-light", "github-dark"] }));
+    const total = 1_050;
+    let lastResult: HighlightResult | null = null;
+    for (let i = 0; i < total; i++) {
+      const code = `export const v${i} = ${i}; /* line ${i} */`;
+      lastResult = await finished(plugin, code);
+      expect(lastResult.grammarState).toBeUndefined();
+    }
+    expect(words(lastResult)).toBe(`export const v${total - 1} = ${total - 1}; /* line ${total - 1} */`);
+    // The oldest short block was evicted by the block-count cap even though total characters stayed below MAX_KEPT_CODE.
+    expect(plugin.highlight({ code: "export const v0 = 0; /* line 0 */", language: "typescript", themes })).toBeNull();
+    expect(plugin.highlight({ code: `export const v${total - 1} = ${total - 1}; /* line ${total - 1} */`, language: "typescript", themes })).not.toBeNull();
+  }, 30_000);
 });
 
 describe("a block being written", () => {
@@ -105,7 +161,7 @@ describe("a block being written", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(shown!.tokens.flat().every((token) => token.color === "red")).toBe(true);
     // Nothing of all those states is left where the library keeps it.
-    expect(kept.every((result) => result.tokens.length === 0)).toBe(true);
+    expect(kept.every((result) => result.tokens.length === 0 && result.grammarState === undefined)).toBe(true);
   });
 
   it("colours the written part of a line and leaves the rest of it plain until its turn", async () => {
@@ -273,5 +329,30 @@ describe("a block being written", () => {
     // "b" was drawn longest ago.
     expect(ask(plugin, block("e"))).not.toBeNull();
     expect(ask(plugin, block("b"))).toBeNull();
+  });
+
+  it("evicts older short blocks once more than MAX_KEPT_BLOCKS are cached", async () => {
+    const { plugin } = library();
+    for (let i = 0; i < MAX_KEPT_BLOCKS + 20; i++) {
+      ask(plugin, `const s${i} = ${i};`);
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(ask(plugin, "const s0 = 0;")).toBeNull();
+    expect(ask(plugin, `const s${MAX_KEPT_BLOCKS + 19} = ${MAX_KEPT_BLOCKS + 19};`)).not.toBeNull();
+  });
+
+  it("handles a base highlighter that returns tokens synchronously", async () => {
+    const syncBase: CodeHighlighterPlugin = {
+      ...codePlugin,
+      highlight(options) {
+        return { tokens: options.code.split("\n").map((content) => (content ? [{ content, color: "blue", offset: 0 }] : [])) };
+      },
+    };
+    const plugin = withOwnStore(syncBase);
+    let shown: HighlightResult | null | undefined;
+    ask(plugin, "const a = 1;", (result) => { shown = result; });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(words(shown)).toBe("const a = 1;");
+    expect(shown!.tokens[0][0].color).toBe("blue");
   });
 });

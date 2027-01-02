@@ -1061,6 +1061,69 @@ fn supervised_launch(cmd: &CommandBuilder) -> std::io::Result<supervisor::Launch
 /// bytes, to that terminal only. Returns `false` once nobody is receiving.
 pub type Tap = Box<dyn Fn(&[u8]) -> bool + Send>;
 pub type SizedTap = Box<dyn Fn(&[u8], Option<OutputSize>) -> bool + Send>;
+/// Owned sized-output tap that receives a pre-framed `[cols_le, rows_le, payload...]`
+/// wire buffer directly, avoiding a second allocation and memcpy on large scrollback replays.
+pub type FramedTap = Box<dyn Fn(Vec<u8>) -> bool + Send>;
+
+enum TapKind {
+    Sized(SizedTap),
+    Framed(FramedTap),
+}
+
+/// Serializes replay delivery ahead of live output and ensures a failed tap
+/// is never invoked a second time by a racing emitter delivery.
+struct GuardedTap {
+    kind: TapKind,
+    alive: bool,
+}
+
+impl GuardedTap {
+    fn new_sized(tap: SizedTap) -> Self {
+        Self { kind: TapKind::Sized(tap), alive: true }
+    }
+
+    fn new_framed(tap: FramedTap) -> Self {
+        Self { kind: TapKind::Framed(tap), alive: true }
+    }
+
+    fn send_bytes(&mut self, bytes: &[u8], size: Option<OutputSize>) -> bool {
+        if !self.alive {
+            return false;
+        }
+        let ok = match &self.kind {
+            TapKind::Sized(tap) => tap(bytes, size),
+            TapKind::Framed(tap) => {
+                let size = size.unwrap_or(OutputSize { cols: 0, rows: 0 });
+                let mut frame = Vec::with_capacity(bytes.len() + 4);
+                frame.extend_from_slice(&size.cols.to_le_bytes());
+                frame.extend_from_slice(&size.rows.to_le_bytes());
+                frame.extend_from_slice(bytes);
+                tap(frame)
+            }
+        };
+        if !ok {
+            self.alive = false;
+        }
+        ok
+    }
+
+    fn send_owned_frame(&mut self, frame: Vec<u8>) -> bool {
+        if !self.alive {
+            return false;
+        }
+        let ok = match &self.kind {
+            TapKind::Framed(tap) => tap(frame),
+            TapKind::Sized(tap) => {
+                let payload = if frame.len() >= 4 { &frame[4..] } else { &[] };
+                tap(payload, None)
+            }
+        };
+        if !ok {
+            self.alive = false;
+        }
+        ok
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1171,7 +1234,7 @@ fn resize_with_reader(handles: &ResizeHandles, reader: &mut dyn Read, next: Outp
 /// window and the floating one can show the same terminal at once, and each
 /// is sent, counted and held back for on its own.
 struct Tapped {
-    tap: Arc<Mutex<SizedTap>>,
+    tap: Arc<Mutex<GuardedTap>>,
     /// The window this view is in. A later view from the same window replaces it.
     window: String,
     /// Which attachment this is. A view names its own when it reports or
@@ -1258,6 +1321,289 @@ fn copy_deque_range(sb: &VecDeque<u8>, start: usize, end: usize, out: &mut Vec<u
     }
 }
 
+/// Find the byte offset to start replay from when a scrollback `VecDeque<u8>`
+/// reached `limit` (skipping past the first newline within 4096 bytes so replay
+/// does not begin mid-character or mid-escape sequence) without allocating.
+pub(crate) fn scrollback_replay_start(sb: &VecDeque<u8>, limit: usize) -> usize {
+    if sb.len() < limit {
+        return 0;
+    }
+    let (front, back) = sb.as_slices();
+    let front_scan = front.len().min(4096);
+    if let Some(pos) = front[..front_scan].iter().position(|&b| b == b'\n') {
+        return pos + 1;
+    }
+    let remaining = 4096 - front_scan;
+    if remaining > 0 {
+        let back_scan = back.len().min(remaining);
+        if let Some(pos) = back[..back_scan].iter().position(|&b| b == b'\n') {
+            return front.len() + pos + 1;
+        }
+    }
+    0
+}
+
+fn slice_replay_start(bytes: &[u8], limit: usize) -> usize {
+    if bytes.len() < limit {
+        return 0;
+    }
+    bytes.iter().take(4096).position(|&b| b == b'\n').map_or(0, |at| at + 1)
+}
+
+/// Build a single-allocation sized-PTY wire frame (`[cols_le, rows_le, payload...]`)
+/// directly from a ring-buffered `VecDeque<u8>` starting at `start` via contiguous
+/// `as_slices()` copies.
+pub(crate) fn frame_scrollback_from_deque(
+    sb: &VecDeque<u8>,
+    start: usize,
+    size: Option<OutputSize>,
+) -> Vec<u8> {
+    let size = size.unwrap_or(OutputSize { cols: 0, rows: 0 });
+    let start = start.min(sb.len());
+    let payload_len = sb.len() - start;
+    let mut frame = Vec::with_capacity(payload_len + 4);
+    frame.extend_from_slice(&size.cols.to_le_bytes());
+    frame.extend_from_slice(&size.rows.to_le_bytes());
+    copy_deque_range(sb, start, sb.len(), &mut frame);
+    frame
+}
+
+struct PendingSnapshotJob {
+    store: TerminalSnapshotStore,
+    session_id: String,
+    pane_id: String,
+    fallback_cwd: String,
+    fallback_title: Option<String>,
+    emulator: Arc<Mutex<AlacrittyEmulator>>,
+}
+
+#[derive(Default)]
+struct SnapshotWorkerState {
+    order: VecDeque<String>,
+    pending: HashMap<String, PendingSnapshotJob>,
+    in_flight: Option<String>,
+    writes_executed: u64,
+    closed: bool,
+    #[cfg(test)]
+    paused: bool,
+}
+
+struct SnapshotWorkerShared {
+    state: Mutex<SnapshotWorkerState>,
+    condvar: std::sync::Condvar,
+}
+
+/// Coalescing background worker for shell snapshot persistence triggered on
+/// view detach/eviction so `detach` / `detach_window` never blocks callers on
+/// emulator serialization, encryption, or `fsync`.
+struct ShellSnapshotWorker {
+    shared: Arc<SnapshotWorkerShared>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl Default for ShellSnapshotWorker {
+    fn default() -> Self {
+        Self {
+            shared: Arc::new(SnapshotWorkerShared {
+                state: Mutex::new(SnapshotWorkerState::default()),
+                condvar: std::sync::Condvar::new(),
+            }),
+            thread: Mutex::new(None),
+        }
+    }
+}
+
+impl ShellSnapshotWorker {
+    fn ensure_started(&self) -> bool {
+        let mut handle_guard = self.thread.lock().unwrap_or_else(|e| e.into_inner());
+        if handle_guard.is_some() {
+            return true;
+        }
+        let shared = Arc::clone(&self.shared);
+        match std::thread::Builder::new()
+            .name("pty-shell-snapshot".into())
+            .spawn(move || {
+                loop {
+                    let job = {
+                        let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            #[cfg(test)]
+                            if state.paused && !state.closed {
+                                state = shared.condvar.wait(state).unwrap_or_else(|e| e.into_inner());
+                                continue;
+                            }
+                            if let Some(pane_id) = state.order.pop_front() {
+                                if let Some(job) = state.pending.remove(&pane_id) {
+                                    state.in_flight = Some(pane_id);
+                                    break Some(job);
+                                }
+                                continue;
+                            }
+                            if state.closed {
+                                break None;
+                            }
+                            state = shared.condvar.wait(state).unwrap_or_else(|e| e.into_inner());
+                        }
+                    };
+                    let Some(job) = job else { break };
+                    if save_shell_snapshot_payload(
+                        &job.store,
+                        &job.session_id,
+                        &job.pane_id,
+                        &job.fallback_cwd,
+                        job.fallback_title.clone(),
+                        &job.emulator,
+                    )
+                    .is_err()
+                    {
+                        log::warn!("failed to persist terminal snapshot");
+                    }
+                    let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                    state.in_flight = None;
+                    state.writes_executed = state.writes_executed.saturating_add(1);
+                    shared.condvar.notify_all();
+                }
+            }) {
+            Ok(handle) => {
+                *handle_guard = Some(handle);
+                true
+            }
+            Err(err) => {
+                log::warn!("failed to start terminal snapshot worker thread: {err}");
+                false
+            }
+        }
+    }
+
+    fn enqueue(&self, job: PendingSnapshotJob) {
+        if !self.ensure_started() {
+            if save_shell_snapshot_payload(
+                &job.store,
+                &job.session_id,
+                &job.pane_id,
+                &job.fallback_cwd,
+                job.fallback_title,
+                &job.emulator,
+            )
+            .is_err()
+            {
+                log::warn!("failed to persist terminal snapshot");
+            }
+            return;
+        }
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.closed {
+            drop(state);
+            let _ = save_shell_snapshot_payload(
+                &job.store,
+                &job.session_id,
+                &job.pane_id,
+                &job.fallback_cwd,
+                job.fallback_title,
+                &job.emulator,
+            );
+            return;
+        }
+        let pane_id = job.pane_id.clone();
+        let was_absent = state.pending.insert(pane_id.clone(), job).is_none();
+        if was_absent {
+            state.order.push_back(pane_id);
+        }
+        self.shared.condvar.notify_all();
+    }
+
+    fn wait_for_pane(&self, pane_id: &str) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        while state.pending.contains_key(pane_id) || state.in_flight.as_deref() == Some(pane_id) {
+            state = self.shared.condvar.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn cancel_and_wait_pane(&self, pane_id: &str) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.pending.remove(pane_id);
+        while state.in_flight.as_deref() == Some(pane_id) {
+            state = self.shared.condvar.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        self.shared.condvar.notify_all();
+    }
+
+    fn flush(&self) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        while !state.pending.is_empty() || state.in_flight.is_some() {
+            state = self.shared.condvar.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    #[cfg(test)]
+    fn pause_for_test(&self) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.paused = true;
+    }
+
+    #[cfg(test)]
+    fn resume_for_test(&self) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.paused = false;
+        self.shared.condvar.notify_all();
+    }
+
+    #[cfg(test)]
+    fn writes_executed(&self) -> u64 {
+        self.shared.state.lock().unwrap_or_else(|e| e.into_inner()).writes_executed
+    }
+}
+
+impl Drop for ShellSnapshotWorker {
+    fn drop(&mut self) {
+        {
+            let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.closed = true;
+            #[cfg(test)]
+            {
+                state.paused = false;
+            }
+            self.shared.condvar.notify_all();
+        }
+        if let Some(handle) = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn save_shell_snapshot_payload(
+    store: &TerminalSnapshotStore,
+    session_id: &str,
+    pane_id: &str,
+    fallback_cwd: &str,
+    fallback_title: Option<String>,
+    emulator: &Arc<Mutex<AlacrittyEmulator>>,
+) -> Result<SavedSnapshotReceipt> {
+    let saved_at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let mut payload = {
+        let emu = emulator.lock().unwrap_or_else(|e| e.into_inner());
+        emu.to_snapshot_payload(
+            session_id,
+            pane_id,
+            0,
+            Some(SHELL_SNAPSHOT_SCROLLBACK_LINES),
+            saved_at_ms,
+        )
+    };
+    if payload.cwd.is_none() && !fallback_cwd.is_empty() {
+        payload.cwd = Some(fallback_cwd.to_string());
+    }
+    if payload.title.is_none() {
+        payload.title = fallback_title;
+    }
+    store
+        .save(payload)
+        .map_err(|e| anyhow!("save terminal snapshot for {pane_id}: {e}"))
+}
+
 pub struct Terminals {
     startup: Mutex<Option<Arc<crate::startup::Monitor>>>,
     panes: Mutex<HashMap<String, Pane>>,
@@ -1278,6 +1624,8 @@ pub struct Terminals {
     scrollback_tracker: Arc<ScrollbackTracker>,
     /// Double-buffered AES-256-GCM encrypted snapshot store for shell terminals (PRO-613).
     snapshot_store: Mutex<Option<TerminalSnapshotStore>>,
+    /// Coalescing background snapshot writer for non-blocking detach persistence.
+    snapshot_worker: ShellSnapshotWorker,
     /// What the reader calls each shell tab ("Terminal 2", or a name they
     /// gave it). Kept here so every window lists the same shells under the
     /// same names; a window's own memory would be known to that window only.
@@ -1421,7 +1769,7 @@ struct Emitted {
 
 impl Default for Terminals {
     fn default() -> Self {
-        Self { startup: Mutex::default(), panes: Mutex::new(HashMap::new()), groups: Mutex::default(), retained: Mutex::default(), sink: Mutex::new(None), taps: Mutex::new(HashMap::new()), emitted: Arc::default(), pane_instance_seq: AtomicU64::new(1), local_urls_cache: Mutex::new(HashMap::new()), scrollback_tracker: Arc::default(), snapshot_store: Mutex::default(), titles: Mutex::new(HashMap::new()), renamed: Mutex::default(), docked: Mutex::default(), frozen: Mutex::new(false), secret_handles: Mutex::new(Arc::new(crate::enterprise_secrets::ApprovedSecretHandleStore::new())), #[cfg(target_os = "linux")] bootstrapping: Default::default(), #[cfg(target_os = "linux")] unsupervised: Mutex::default(), #[cfg(all(test, target_os = "linux"))] notices: Mutex::default() }
+        Self { startup: Mutex::default(), panes: Mutex::new(HashMap::new()), groups: Mutex::default(), retained: Mutex::default(), sink: Mutex::new(None), taps: Mutex::new(HashMap::new()), emitted: Arc::default(), pane_instance_seq: AtomicU64::new(1), local_urls_cache: Mutex::new(HashMap::new()), scrollback_tracker: Arc::default(), snapshot_store: Mutex::default(), snapshot_worker: ShellSnapshotWorker::default(), titles: Mutex::new(HashMap::new()), renamed: Mutex::default(), docked: Mutex::default(), frozen: Mutex::new(false), secret_handles: Mutex::new(Arc::new(crate::enterprise_secrets::ApprovedSecretHandleStore::new())), #[cfg(target_os = "linux")] bootstrapping: Default::default(), #[cfg(target_os = "linux")] unsupervised: Mutex::default(), #[cfg(all(test, target_os = "linux"))] notices: Mutex::default() }
     }
 }
 
@@ -2014,7 +2362,7 @@ pub(crate) fn push_scrollback_limited(scrollback: &mut VecDeque<u8>, bytes: &[u8
     if bytes.len() >= limit {
         scrollback.clear();
         if scrollback.capacity() < limit { scrollback.reserve_exact(limit); }
-        scrollback.extend(bytes[bytes.len() - limit..].iter().copied());
+        scrollback.extend(&bytes[bytes.len() - limit..]);
         return (before, scrollback.len());
     }
     let overflow = scrollback.len().saturating_add(bytes.len()).saturating_sub(limit);
@@ -2028,7 +2376,7 @@ pub(crate) fn push_scrollback_limited(scrollback: &mut VecDeque<u8>, bytes: &[u8
         let capacity = needed.max(scrollback.capacity().saturating_mul(2)).min(limit);
         scrollback.reserve_exact(capacity - scrollback.len());
     }
-    scrollback.extend(bytes.iter().copied());
+    scrollback.extend(bytes);
     (before, scrollback.len())
 }
 
@@ -2547,7 +2895,9 @@ impl Terminals {
             let initial_bytes: Vec<u8> = {
                 let sb = scrollback.lock().unwrap();
                 let skip = sb.len().saturating_sub(INITIAL_EMULATOR_REPLAY_BYTES);
-                sb.iter().skip(skip).copied().collect()
+                let mut buf = Vec::with_capacity(sb.len() - skip);
+                copy_deque_range(&sb, skip, sb.len(), &mut buf);
+                buf
             };
             if !initial_bytes.is_empty() {
                 emu.feed(tail_bytes_aligned(&initial_bytes, INITIAL_EMULATOR_REPLAY_BYTES));
@@ -2666,7 +3016,7 @@ impl Terminals {
                 let mut stream_scrubber =
                     crate::enterprise_secrets::StreamingSecretScrubber::from_slice(&emit_pane_secrets);
                 let flush_raw = |acc: &mut Vec<u8>, size: OutputSize| {
-                    type TapDelivery = (String, Arc<Mutex<SizedTap>>);
+                    type TapDelivery = (String, Arc<Mutex<GuardedTap>>);
                     let (track_screen, deliveries): (bool, Vec<TapDelivery>) = {
                         // Held across scrollback update and view snapshotting, so a view
                         // attaching now gets these bytes exactly once: in the scrollback
@@ -2717,7 +3067,7 @@ impl Terminals {
                     }
                     let mut dead = Vec::new();
                     for (token, view_tap) in deliveries {
-                        let received = (view_tap.lock().unwrap())(acc, Some(size));
+                        let received = view_tap.lock().unwrap().send_bytes(acc, Some(size));
                         if !received {
                             dead.push(token);
                         }
@@ -2893,22 +3243,80 @@ impl Terminals {
     }
 
     pub fn attach_sized(&self, window: &str, id: &str, token: &str, tap: SizedTap) {
-        let slot = self.tap_slot(id);
-        let mut views = slot.0.lock().unwrap();
-        let mut sent = 0;
-        if let Some(printed) = self.read_output(id).filter(|bytes| !bytes.is_empty()) {
-            // A full scrollback was cut at an arbitrary byte, perhaps inside
-            // a character or an escape sequence: start at the next line.
-            let cut = printed.len() >= self.scrollback_limit_bytes();
-            let start = cut.then(|| printed.iter().take(4096).position(|byte| *byte == b'\n').map(|at| at + 1)).flatten().unwrap_or(0);
-            if !tap(&printed[start..], None) {
-                return;
+        self.attach_inner(window, id, token, GuardedTap::new_sized(tap), false);
+    }
+
+    /// Like [`Self::attach_sized`], but builds the replay wire frame
+    /// (`[cols_le, rows_le, payload...]`) directly from the ring-buffered
+    /// scrollback via `as_slices()` into a single pre-sized `Vec<u8>` and moves
+    /// it to `tap` without a second copy.
+    pub fn attach_sized_framed(&self, window: &str, id: &str, token: &str, tap: FramedTap) {
+        self.attach_inner(window, id, token, GuardedTap::new_framed(tap), true);
+    }
+
+    fn read_replay_payload(&self, id: &str, framed: bool) -> Option<(Vec<u8>, usize)> {
+        let limit = self.scrollback_limit_bytes();
+        let scrollback = self.panes.lock().unwrap().get(id).map(|pane| pane.scrollback.clone());
+        match scrollback {
+            Some(scrollback) => {
+                let sb = scrollback.lock().unwrap();
+                if sb.is_empty() {
+                    return None;
+                }
+                let start = scrollback_replay_start(&sb, limit);
+                let payload_len = sb.len() - start;
+                if framed {
+                    Some((frame_scrollback_from_deque(&sb, start, None), payload_len))
+                } else {
+                    let mut out = Vec::with_capacity(payload_len);
+                    copy_deque_range(&sb, start, sb.len(), &mut out);
+                    Some((out, payload_len))
+                }
             }
-            sent = printed.len() - start;
+            None => {
+                let retained = self.retained.lock().unwrap();
+                let history = retained.get(id)?;
+                if history.data.is_empty() {
+                    return None;
+                }
+                let start = slice_replay_start(&history.data, limit);
+                let payload = &history.data[start..];
+                if framed {
+                    let mut frame = Vec::with_capacity(payload.len() + 4);
+                    frame.extend_from_slice(&0u16.to_le_bytes());
+                    frame.extend_from_slice(&0u16.to_le_bytes());
+                    frame.extend_from_slice(payload);
+                    Some((frame, payload.len()))
+                } else {
+                    Some((payload.to_vec(), payload.len()))
+                }
+            }
         }
-        views.put(Tapped { tap: Arc::new(Mutex::new(tap)), window: window.to_string(), token: token.to_string(), sent: sent as u64, drawn: 0, forgiven: 0, stalled: false });
-        slot.1.notify_all();
-        drop(views);
+    }
+
+    fn attach_inner(&self, window: &str, id: &str, token: &str, guarded: GuardedTap, framed: bool) {
+        let guarded = Arc::new(Mutex::new(guarded));
+        // Hold the per-view tap lock across slot registration and initial replay
+        // delivery so `slot.0` is released before invoking the tap callback, while
+        // any concurrent live output waits behind the initial replay in strict FIFO order.
+        let mut tap_guard = guarded.lock().unwrap();
+        let slot = self.tap_slot(id);
+        let replay = {
+            let mut views = slot.0.lock().unwrap();
+            let replay = self.read_replay_payload(id, framed);
+            let sent = replay.as_ref().map_or(0, |(_, payload_len)| *payload_len);
+            views.put(Tapped {
+                tap: Arc::clone(&guarded),
+                window: window.to_string(),
+                token: token.to_string(),
+                sent: sent as u64,
+                drawn: 0,
+                forgiven: 0,
+                stalled: false,
+            });
+            slot.1.notify_all();
+            replay
+        };
         // The pane was closed, or closed and opened again, while this was
         // attaching: the view belongs in the slot that is listed now.
         let mut taps = self.taps.lock().unwrap();
@@ -2922,10 +3330,30 @@ impl Terminals {
                 }
             }
             None => {
-                taps.insert(id.to_string(), slot);
+                taps.insert(id.to_string(), slot.clone());
             }
         }
         drop(taps);
+
+        if let Some((bytes, _)) = replay {
+            let ok = if framed {
+                tap_guard.send_owned_frame(bytes)
+            } else {
+                tap_guard.send_bytes(&bytes, None)
+            };
+            if !ok {
+                drop(tap_guard);
+                let current_slot = self.taps.lock().unwrap().get(id).cloned();
+                for target in [Some(slot), current_slot].into_iter().flatten() {
+                    let mut views = target.0.lock().unwrap();
+                    views.0.retain(|view| view.token != token);
+                    target.1.notify_all();
+                }
+                self.drop_slot_if_unused(id);
+                return;
+            }
+        }
+        drop(tap_guard);
         // Queue the current size after pending output for a returning,
         // possibly silent view. A direct snapshot could overtake those bytes.
         let _ = self.publish_size(id);
@@ -2992,7 +3420,7 @@ impl Terminals {
             views.0.is_empty()
         };
         if empty && is_shell_id(id) {
-            self.persist_shell_snapshot_best_effort(id);
+            self.enqueue_shell_snapshot_best_effort(id);
         }
         self.drop_slot_if_unused(id);
     }
@@ -3201,7 +3629,12 @@ impl Terminals {
     pub fn read_output(&self, id: &str) -> Option<Vec<u8>> {
         let scrollback = self.panes.lock().unwrap().get(id).map(|pane| pane.scrollback.clone());
         match scrollback {
-            Some(scrollback) => Some(scrollback.lock().unwrap().iter().copied().collect()),
+            Some(scrollback) => {
+                let sb = scrollback.lock().unwrap();
+                let mut out = Vec::with_capacity(sb.len());
+                copy_deque_range(&sb, 0, sb.len(), &mut out);
+                Some(out)
+            }
             None => self.retained.lock().unwrap().get(id).map(|history| history.data.clone()),
         }
     }
@@ -3217,7 +3650,8 @@ impl Terminals {
                 Some(scrollback) => {
                     let sb = scrollback.lock().unwrap();
                     let skip = sb.len().saturating_sub(budget);
-                    let mut buf: Vec<u8> = sb.iter().skip(skip).copied().collect();
+                    let mut buf = Vec::with_capacity(sb.len() - skip);
+                    copy_deque_range(&sb, skip, sb.len(), &mut buf);
                     if skip > 0 {
                         if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
                             if pos + 1 < buf.len() {
@@ -3248,7 +3682,9 @@ impl Terminals {
         let scrollback = scrollback.lock().unwrap();
         // Counted under this lock (`append_own_output`), so the two agree.
         let own = usize::try_from(printed.load(Ordering::Relaxed)).unwrap_or(usize::MAX).min(scrollback.len());
-        Some(scrollback.iter().skip(scrollback.len() - own).copied().collect())
+        let mut out = Vec::with_capacity(own);
+        copy_deque_range(&scrollback, scrollback.len() - own, scrollback.len(), &mut out);
+        Some(out)
     }
 
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<()> {
@@ -3299,7 +3735,9 @@ impl Terminals {
                 let sb = scrollback.lock().unwrap();
                 screen_active.store(true, Ordering::Release);
                 let skip = sb.len().saturating_sub(MAX_VT100_REPLAY_BYTES);
-                sb.iter().skip(skip).copied().collect()
+                let mut buf = Vec::with_capacity(sb.len() - skip);
+                copy_deque_range(&sb, skip, sb.len(), &mut buf);
+                buf
             };
             fresh.process(&bytes);
             *parser = fresh;
@@ -3391,6 +3829,7 @@ impl Terminals {
         let Some(store) = self.resolve_snapshot_store() else {
             return Ok(None);
         };
+        self.snapshot_worker.cancel_and_wait_pane(id);
         let (emulator, fallback_cwd) = {
             let panes = self.panes.lock().unwrap();
             let Some(pane) = panes.get(id) else {
@@ -3404,6 +3843,12 @@ impl Terminals {
         self.save_shell_snapshot_with(&store, session_id, id, &fallback_cwd, &emulator)
     }
 
+    /// Wait until all background shell snapshots enqueued by `detach` / `detach_window`
+    /// have finished encrypting and fsyncing to disk.
+    pub fn flush_pending_snapshots(&self) {
+        self.snapshot_worker.flush();
+    }
+
     /// Load the latest authenticated encrypted snapshot for a shell pane (`<session>:<n>`).
     pub fn load_shell_snapshot(&self, id: &str) -> Result<Option<LoadedTerminalSnapshot>> {
         let Some(session_id) = shell_session(id) else {
@@ -3412,6 +3857,7 @@ impl Terminals {
         let Some(store) = self.resolve_snapshot_store() else {
             return Ok(None);
         };
+        self.snapshot_worker.wait_for_pane(id);
         store
             .load(session_id, id)
             .map_err(|e| anyhow!("load terminal snapshot for {id}: {e}"))
@@ -3425,6 +3871,7 @@ impl Terminals {
         let Some(store) = self.resolve_snapshot_store() else {
             return Ok(false);
         };
+        self.snapshot_worker.cancel_and_wait_pane(id);
         store
             .delete(session_id, id)
             .map_err(|e| anyhow!("delete terminal snapshot for {id}: {e}"))
@@ -3438,37 +3885,44 @@ impl Terminals {
         fallback_cwd: &str,
         emulator: &Arc<Mutex<AlacrittyEmulator>>,
     ) -> Result<Option<SavedSnapshotReceipt>> {
-        let saved_at_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        let mut payload = {
-            let emu = emulator.lock().unwrap_or_else(|e| e.into_inner());
-            emu.to_snapshot_payload(
-                session_id,
-                pane_id,
-                0,
-                Some(SHELL_SNAPSHOT_SCROLLBACK_LINES),
-                saved_at_ms,
-            )
-        };
-        if payload.cwd.is_none() && !fallback_cwd.is_empty() {
-            payload.cwd = Some(fallback_cwd.to_string());
-        }
-        if payload.title.is_none() {
-            payload.title = self.titles.lock().unwrap().get(pane_id).cloned();
-        }
-        let receipt = store
-            .save(payload)
-            .map_err(|e| anyhow!("save terminal snapshot for {pane_id}: {e}"))?;
+        let fallback_title = self.titles.lock().unwrap().get(pane_id).cloned();
+        let receipt = save_shell_snapshot_payload(
+            store,
+            session_id,
+            pane_id,
+            fallback_cwd,
+            fallback_title,
+            emulator,
+        )?;
         Ok(Some(receipt))
     }
 
-    fn persist_shell_snapshot_best_effort(&self, id: &str) {
-        // Both the pane ID and the wrapped save error can contain the session ID.
-        if self.save_shell_snapshot(id).is_err() {
-            log::warn!("failed to persist terminal snapshot");
-        }
+    fn enqueue_shell_snapshot_best_effort(&self, id: &str) {
+        let Some(session_id) = shell_session(id) else {
+            return;
+        };
+        let Some(store) = self.resolve_snapshot_store() else {
+            return;
+        };
+        let (emulator, fallback_cwd) = {
+            let panes = self.panes.lock().unwrap();
+            let Some(pane) = panes.get(id) else {
+                return;
+            };
+            let Some(emulator) = pane.emulator.clone() else {
+                return;
+            };
+            (emulator, pane.cwd.clone())
+        };
+        let fallback_title = self.titles.lock().unwrap().get(id).cloned();
+        self.snapshot_worker.enqueue(PendingSnapshotJob {
+            store,
+            session_id: session_id.to_string(),
+            pane_id: id.to_string(),
+            fallback_cwd,
+            fallback_title,
+            emulator,
+        });
     }
 
     fn persist_shell_snapshot_from_pane(&self, id: &str, pane: &Pane) {
@@ -3481,6 +3935,7 @@ impl Terminals {
         let Some(store) = self.resolve_snapshot_store() else {
             return;
         };
+        self.snapshot_worker.cancel_and_wait_pane(id);
         if self
             .save_shell_snapshot_with(&store, session_id, id, &pane.cwd, emulator)
             .is_err()
@@ -4070,6 +4525,7 @@ impl Terminals {
         for id in ids {
             self.kill(&id);
         }
+        self.flush_pending_snapshots();
     }
 
     pub fn is_live(&self, id: &str) -> bool {
@@ -4152,9 +4608,12 @@ impl Terminals {
         let renamed = self.renamed.lock().unwrap();
         for (id, pane) in panes.iter() {
             let printed = pane.scrollback.lock().unwrap();
+            let start = printed.len().saturating_sub(each);
+            let mut data = Vec::with_capacity(printed.len() - start);
+            copy_deque_range(&printed, start, printed.len(), &mut data);
             history.insert(id.clone(), History { id: id.clone(), cwd: pane.cwd.clone(), created: pane.created.clone(),
                 title: titles.get(id).cloned(), renamed: renamed.contains(id), docked: self.docked.lock().unwrap().get(id).copied(),
-                data: printed.iter().skip(printed.len().saturating_sub(each)).copied().collect() });
+                data });
         }
         for pane in history.values_mut() {
             pane.title = titles.get(&pane.id).cloned();
@@ -6504,5 +6963,230 @@ time.sleep(60)
 
         terminals.kill("live:0");
         assert!(terminals.local_urls("live:0").is_empty());
+    }
+
+    #[test]
+    fn detach_window_returns_without_blocking_on_snapshot_io_and_persists_exact_payload() {
+        let snap_dir = tempfile::tempdir().unwrap();
+        let cwd_dir = tempfile::tempdir().unwrap();
+        let store = TerminalSnapshotStore::new(
+            snap_dir.path(),
+            crate::terminal_host::snapshots::SnapshotKey::generate(),
+        )
+        .unwrap();
+
+        let terminals = Terminals::new();
+        terminals.set_snapshot_store(store.clone());
+        let sink: Arc<dyn EventSink> = Arc::new(crate::sink::BroadcastSink::new(16));
+
+        let pane_ids = ["sess-async:1", "sess-async:2", "sess-async:3"];
+        for (idx, pane_id) in pane_ids.iter().enumerate() {
+            pane(&terminals, &sink, &cwd_dir, pane_id, "sleep 30");
+            let marker = format!("async-detach-marker-{idx}\r\n");
+            assert!(terminals.feed_emulator(pane_id, marker.as_bytes()));
+            terminals.attach("main", pane_id, &format!("tok-{idx}"), Box::new(|_| true));
+        }
+
+        // Pause the background worker before detaching so any synchronous disk I/O
+        // would show up immediately on disk or block.
+        terminals.snapshot_worker.pause_for_test();
+        terminals.detach_window("main");
+
+        assert_eq!(terminals.snapshot_worker.writes_executed(), 0);
+        for pane_id in pane_ids {
+            assert!(
+                store.load("sess-async", pane_id).unwrap().is_none(),
+                "detach_window must not perform synchronous snapshot disk writes for {pane_id}"
+            );
+        }
+
+        // Resume the worker and flush; every pane's encrypted snapshot must decode identically.
+        terminals.snapshot_worker.resume_for_test();
+        terminals.flush_pending_snapshots();
+        assert_eq!(terminals.snapshot_worker.writes_executed(), pane_ids.len() as u64);
+
+        for (idx, pane_id) in pane_ids.iter().enumerate() {
+            let loaded = store
+                .load("sess-async", pane_id)
+                .unwrap()
+                .expect("persisted snapshot");
+            assert_eq!(loaded.payload.generation, 1);
+            let expected_marker = format!("async-detach-marker-{idx}");
+            assert!(
+                loaded
+                    .payload
+                    .screen_lines
+                    .iter()
+                    .any(|line| line.contains(&expected_marker)),
+                "snapshot for {pane_id} missing {expected_marker}: {:?}",
+                loaded.payload.screen_lines
+            );
+        }
+
+        terminals.kill_all();
+    }
+
+    #[test]
+    fn rapid_repeated_detaches_coalesce_into_single_snapshot_write() {
+        let snap_dir = tempfile::tempdir().unwrap();
+        let cwd_dir = tempfile::tempdir().unwrap();
+        let store = TerminalSnapshotStore::new(
+            snap_dir.path(),
+            crate::terminal_host::snapshots::SnapshotKey::generate(),
+        )
+        .unwrap();
+
+        let terminals = Terminals::new();
+        terminals.set_snapshot_store(store.clone());
+        let sink: Arc<dyn EventSink> = Arc::new(crate::sink::BroadcastSink::new(16));
+        let pane_id = "sess-coalesce:1";
+        pane(&terminals, &sink, &cwd_dir, pane_id, "sleep 30");
+
+        terminals.snapshot_worker.pause_for_test();
+        for round in 0..15 {
+            let token = format!("tok-{round}");
+            terminals.attach("main", pane_id, &token, Box::new(|_| true));
+            let line = format!("coalesce-round-{round}\r\n");
+            assert!(terminals.feed_emulator(pane_id, line.as_bytes()));
+            terminals.detach(pane_id, &token);
+        }
+        assert_eq!(terminals.snapshot_worker.writes_executed(), 0);
+
+        terminals.snapshot_worker.resume_for_test();
+        terminals.flush_pending_snapshots();
+
+        assert_eq!(
+            terminals.snapshot_worker.writes_executed(),
+            1,
+            "rapid repeated detaches of the same pane must coalesce into one write"
+        );
+        let loaded = store
+            .load("sess-coalesce", pane_id)
+            .unwrap()
+            .expect("coalesced snapshot");
+        assert_eq!(loaded.payload.generation, 1);
+        assert!(
+            loaded
+                .payload
+                .screen_lines
+                .iter()
+                .any(|line| line.contains("coalesce-round-14")),
+            "coalesced snapshot must include the latest emulator state: {:?}",
+            loaded.payload.screen_lines
+        );
+
+        terminals.kill_all();
+    }
+
+    #[test]
+    fn single_buffer_scrollback_framing_matches_reference_across_contiguous_and_wrapped_deques() {
+        fn reference_frame(sb: &VecDeque<u8>, limit: usize, size: Option<OutputSize>) -> Vec<u8> {
+            let printed: Vec<u8> = sb.iter().copied().collect();
+            let cut = printed.len() >= limit;
+            let start = cut
+                .then(|| {
+                    printed
+                        .iter()
+                        .take(4096)
+                        .position(|&b| b == b'\n')
+                        .map(|at| at + 1)
+                })
+                .flatten()
+                .unwrap_or(0);
+            let dims = size.unwrap_or(OutputSize { cols: 0, rows: 0 });
+            let mut frame = Vec::with_capacity(printed.len() - start + 4);
+            frame.extend_from_slice(&dims.cols.to_le_bytes());
+            frame.extend_from_slice(&dims.rows.to_le_bytes());
+            frame.extend_from_slice(&printed[start..]);
+            frame
+        }
+
+        // 1. Contiguous deque below limit.
+        let mut contiguous: VecDeque<u8> = VecDeque::with_capacity(4096);
+        contiguous.extend(b"first line\nsecond line\nthird line");
+        assert!(contiguous.as_slices().1.is_empty());
+        let start = scrollback_replay_start(&contiguous, 4096);
+        assert_eq!(
+            frame_scrollback_from_deque(&contiguous, start, None),
+            reference_frame(&contiguous, 4096, None)
+        );
+        assert_eq!(
+            frame_scrollback_from_deque(&contiguous, start, Some(OutputSize { cols: 120, rows: 40 })),
+            reference_frame(&contiguous, 4096, Some(OutputSize { cols: 120, rows: 40 }))
+        );
+
+        // 2. Wrapped deque at limit where the first newline sits in the second slice.
+        let limit = 8192;
+        let mut wrapped: VecDeque<u8> = VecDeque::with_capacity(limit);
+        // Push initial bytes and drain most of them so head sits near the end of capacity.
+        let pad = vec![b'a'; limit - 128];
+        wrapped.extend(&pad);
+        wrapped.drain(..(limit - 256));
+        // Now front slice has 128 bytes without '\n'; push more bytes so buffer wraps and hits `limit`.
+        let mut rest = vec![b'b'; 200];
+        rest.push(b'\n');
+        rest.extend(std::iter::repeat_n(b'c', limit - 128 - rest.len()));
+        push_scrollback_limited(&mut wrapped, &rest, limit);
+        assert_eq!(wrapped.len(), limit);
+        let (front, back) = wrapped.as_slices();
+        assert!(!front.is_empty() && !back.is_empty(), "expected wrapped VecDeque");
+        assert!(!front.contains(&b'\n'), "newline should fall in back slice");
+        let wrapped_start = scrollback_replay_start(&wrapped, limit);
+        assert_eq!(wrapped_start, 128 + 201);
+        assert_eq!(
+            frame_scrollback_from_deque(&wrapped, wrapped_start, None),
+            reference_frame(&wrapped, limit, None)
+        );
+
+        // 3. Wrapped deque at limit where the first newline sits in the front slice.
+        let mut wrapped_front: VecDeque<u8> = VecDeque::with_capacity(limit);
+        wrapped_front.extend(vec![b'z'; limit - 64]);
+        wrapped_front.drain(..(limit - 128));
+        wrapped_front[10] = b'\n';
+        let fill = vec![b'q'; limit - wrapped_front.len()];
+        push_scrollback_limited(&mut wrapped_front, &fill, limit);
+        assert!(!wrapped_front.as_slices().0.is_empty() && !wrapped_front.as_slices().1.is_empty());
+        let front_start = scrollback_replay_start(&wrapped_front, limit);
+        assert_eq!(front_start, 11);
+        assert_eq!(
+            frame_scrollback_from_deque(&wrapped_front, front_start, None),
+            reference_frame(&wrapped_front, limit, None)
+        );
+
+        // 4. End-to-end attach_sized_framed on a live pane with wrapped scrollback.
+        let terminals = Terminals::new();
+        terminals.set_scrollback_limits(1024, 16 * 1024);
+        let sink: Arc<dyn EventSink> = Arc::new(crate::sink::BroadcastSink::new(8));
+        let dir = tempfile::tempdir().unwrap();
+        pane(&terminals, &sink, &dir, "framed:1", "sleep 30");
+        {
+            let sb = terminals.panes.lock().unwrap()["framed:1"].scrollback.clone();
+            let mut guard = sb.lock().unwrap();
+            push_scrollback_limited(&mut guard, &vec![b'x'; 700], 1024);
+            let mut tail = b"cut-prefix\nhello-framed-world\n".to_vec();
+            tail.extend(std::iter::repeat_n(b'y', 600));
+            push_scrollback_limited(&mut guard, &tail, 1024);
+            assert!(
+                !guard.as_slices().0.is_empty() && !guard.as_slices().1.is_empty(),
+                "expected wrapped live scrollback"
+            );
+        }
+        let expected_replay = {
+            let sb = terminals.panes.lock().unwrap()["framed:1"].scrollback.clone();
+            let guard = sb.lock().unwrap();
+            reference_frame(&guard, 1024, None)
+        };
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let tx = Mutex::new(tx);
+        terminals.attach_sized_framed(
+            "main",
+            "framed:1",
+            "tok-framed",
+            Box::new(move |frame| tx.lock().unwrap().send(frame).is_ok()),
+        );
+        let first_frame = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(first_frame, expected_replay);
+        assert_eq!(&first_frame[..4], &[0, 0, 0, 0]);
+        terminals.kill_all();
     }
 }

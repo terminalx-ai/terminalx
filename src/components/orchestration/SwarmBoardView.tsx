@@ -1418,6 +1418,7 @@ const HELD_WORDS: Record<SwarmHeldWake["reason"], string> = {
   noPlace: "Waits for a free place",
   undelivered: "Could not be reached",
   restart: "Cut off when TerminalX closed. Write to it to go on.",
+  signedOut: "Signed out",
 };
 
 /** Where a failed "Add agent" is told: no agent's name can hold a space. */
@@ -2672,7 +2673,7 @@ export function SwarmBoardView({
               )}
               {held && (
                 <span data-testid={`swarm-worker-held-${handle}`} title={`Since ${formatMessageTime(held.since)}`} className="inline-flex items-center gap-1.5">
-                  <StateWord tone={held.reason === "undelivered" ? "failed" : "neutral"}>
+                  <StateWord tone={held.reason === "undelivered" ? "failed" : held.reason === "signedOut" ? "attention" : "neutral"}>
                     {HELD_WORDS[held.reason]}
                   </StateWord>
                   {held.unread > 0 && <span className="tabular-nums">{held.unread} {held.unread === 1 ? "message" : "messages"} unread</span>}

@@ -140,10 +140,18 @@ pub fn total<'a>(rows: impl IntoIterator<Item = &'a ModelUsage>) -> Totals {
 /// spent on its behalf.
 fn claude_files(transcript: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    if transcript.is_file() {
+    let has_main = transcript.is_file();
+    if has_main {
         files.push(transcript.to_path_buf());
     }
-    let subagents = transcript.with_extension("").join("subagents");
+    if !has_main && !transcript.parent().is_some_and(Path::is_dir) {
+        return files;
+    }
+    let side_dir = transcript.with_extension("");
+    if !side_dir.is_dir() {
+        return files;
+    }
+    let subagents = side_dir.join("subagents");
     let mut more: Vec<PathBuf> = std::fs::read_dir(&subagents)
         .into_iter()
         .flatten()
@@ -160,7 +168,7 @@ fn claude_files(transcript: &Path) -> Vec<PathBuf> {
 /// on first (#980), whose `sessions` is shared with the default managed
 /// home, then the default managed home and the person's own.
 fn codex_rollout(tab: &TabEntry, id: &str) -> Option<PathBuf> {
-    [crate::agent_data::codex_account_home_of(tab), codex::home::managed_root().ok(), codex::home::user_root()]
+    [crate::agent_data::codex_account_home_of(tab), crate::agent_data::codex_managed_root(), codex::home::user_root()]
         .into_iter()
         .flatten()
         .find_map(|home| codex::home::find_rollout(&home, id))
@@ -278,33 +286,19 @@ pub fn read_tab_requests_since(
         match harness {
             "claude" => {
                 let Some(transcript) = homes.claude(cwd, id) else { continue };
-                let skip = inherited_fork_uuids(cwd, tab, id, homes);
-                for file in claude_files(&transcript).into_iter().filter(|f| written_since(f)) {
-                    if let Ok(requests) = stats::claude_requests(&file, &skip) {
-                        for req in requests {
-                            if req.timestamp_ms >= since_ms {
-                                out.push(TimedTabRequest {
-                                    harness: "claude".into(),
-                                    timestamp_ms: req.timestamp_ms,
-                                    model: req.model,
-                                    input_tokens: req.input,
-                                    output_tokens: req.output,
-                                    cache_read_tokens: req.cache_read,
-                                    cache_write_tokens: req.cache_write,
-                                    cost_usd: req.cost_usd,
-                                });
-                            }
-                        }
-                    }
+                let files: Vec<PathBuf> = claude_files(&transcript)
+                    .into_iter()
+                    .filter(|f| written_since(f))
+                    .collect();
+                if files.is_empty() {
+                    continue;
                 }
-            }
-            "codex" => {
-                let Some(rollout) = homes.codex(id).filter(|r| written_since(r)) else { continue };
-                if let Ok(requests) = stats::codex_requests(&rollout) {
-                    for req in requests {
-                        if req.timestamp_ms >= since_ms {
+                let skip = inherited_fork_uuids(cwd, tab, id, homes);
+                for file in files {
+                    if let Ok(requests) = stats::claude_requests_since(&file, &skip, since_ms) {
+                        for req in requests {
                             out.push(TimedTabRequest {
-                                harness: "codex".into(),
+                                harness: "claude".into(),
                                 timestamp_ms: req.timestamp_ms,
                                 model: req.model,
                                 input_tokens: req.input,
@@ -314,6 +308,23 @@ pub fn read_tab_requests_since(
                                 cost_usd: req.cost_usd,
                             });
                         }
+                    }
+                }
+            }
+            "codex" => {
+                let Some(rollout) = homes.codex(id).filter(|r| written_since(r)) else { continue };
+                if let Ok(requests) = stats::codex_requests_since(&rollout, since_ms) {
+                    for req in requests {
+                        out.push(TimedTabRequest {
+                            harness: "codex".into(),
+                            timestamp_ms: req.timestamp_ms,
+                            model: req.model,
+                            input_tokens: req.input,
+                            output_tokens: req.output,
+                            cache_read_tokens: req.cache_read,
+                            cache_write_tokens: req.cache_write,
+                            cost_usd: req.cost_usd,
+                        });
                     }
                 }
             }

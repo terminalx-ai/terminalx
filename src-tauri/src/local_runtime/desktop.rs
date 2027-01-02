@@ -670,6 +670,16 @@ impl Desktop {
         windows.bridges[window].1.attach_sized(id, token, tap)
     }
 
+    pub fn attach_sized_framed(&self, window: &str, id: &str, token: &str, tap: crate::pty::FramedTap) -> Result<()> {
+        self.attachment()?;
+        let mut windows = self.windows.lock().unwrap();
+        if !windows.bridges.get(window).is_some_and(|(_, bridge)| bridge.attachment().is_ok()) {
+            let view = self.view(window)?;
+            windows.bridges.insert(window.into(), view);
+        }
+        windows.bridges[window].1.attach_sized_framed(id, token, tap)
+    }
+
     /// Re-establish `window`'s view connection after a loss, and mark it
     /// renewed so the window's page attaches its terminals to it.
     pub fn reopen_view(&self, window: &str) -> Result<u64> {

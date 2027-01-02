@@ -871,10 +871,10 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
     // Recovery is a new-owner operation, never an attachment operation. Do it
     // before either listener can accept a command that starts fresh work.
     let interrupted = if options.runtime_kind == RuntimeKind::Local {
-        crate::store::index::load()?.into_iter().flat_map(|session| {
-            session.tabs.into_iter().filter(|tab| matches!(tab.status,
+        crate::store::index::stored()?.iter().flat_map(|session| {
+            session.tabs.iter().filter(|tab| matches!(tab.status,
                 crate::store::index::TabStatus::InProgress | crate::store::index::TabStatus::Waiting))
-                .map(move |tab| (session.id.clone(), tab.id))
+                .map(move |tab| (session.id.clone(), tab.id.clone()))
         }).filter(|tab| !kept_tabs.contains(tab)).collect()
     } else {
         project_root.as_deref().map(crate::cloud_agents::interrupted_tabs).unwrap_or_default()
@@ -1588,6 +1588,7 @@ fn shutdown(runtime: &mut Runtime, data_dir: &std::path::Path) {
     if let Some(supervisor)=&mut runtime.vm_supervisor {supervisor.shutdown();}
     let panes: Vec<_> = runtime.terminals.panes().into_iter().map(|pane| pane.id).collect();
     runtime.terminals.kill_all_and_wait(&panes, Duration::from_secs(5));
+    runtime.terminals.flush_pending_snapshots();
     runtime.host.kill_all_and_wait(Duration::from_secs(5));
     // No agent is left that could need one, and nobody would take it back if
     // this runtime is never started again. A handover does not come here.

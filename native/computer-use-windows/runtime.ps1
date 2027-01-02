@@ -577,11 +577,14 @@ function Get-TerminalXWin32CachePath([string]$CacheDirectory = "", [string]$Sour
 
 function Get-TerminalXWin32ReferencedAssemblies([string]$Source) {
     if ($Source -match "Windows\.Automation") {
-        return @(
+        $assemblies = @(
             [Windows.Automation.AutomationElement].Assembly.Location,
             [Windows.Automation.ControlType].Assembly.Location,
             [System.Windows.Rect].Assembly.Location
         )
+        # PowerShell 7 finds List<> only when its assembly is named.
+        if ($PSVersionTable.PSEdition -eq "Core") { $assemblies += "System.Collections" }
+        return $assemblies
     }
     return @()
 }
@@ -1309,7 +1312,7 @@ function New-TerminalXElementRecord($Element, [int]$Index, $WindowFrame) {
         isSelected = Test-TerminalXElementSelected $Element
         nativeWindowHandle = $nativeWindowHandle
         frame = Get-TerminalXElementFrame $Element $WindowFrame
-        actions = @(Get-TerminalXActions $Element)
+        actions = Get-TerminalXActions $Element
     }
 }
 
@@ -1382,7 +1385,7 @@ function Render-TerminalXTree($RootElement, $WindowFrame, [bool]$CompactBrowserT
             } else {
                 $Entry.record = New-TerminalXElementRecord $Entry.node 0 $WindowFrame
             }
-            $Entry.meaningfulActions = @(Get-TerminalXMeaningfulActions $Entry.record.actions)
+            $Entry.meaningfulActions = Get-TerminalXMeaningfulActions $Entry.record.actions
         }
         $Entry.record
     }

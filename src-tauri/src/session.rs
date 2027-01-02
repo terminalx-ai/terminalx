@@ -21,83 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// Monotonic clock for turn durations that excludes OS suspend/sleep time on
-/// Windows (`QueryUnbiasedInterruptTime`), matching Linux `CLOCK_MONOTONIC` and
-/// macOS `mach_absolute_time` (which already pause during OS sleep).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct ActiveInstant {
-    #[cfg(windows)]
-    ticks_100ns: u64,
-    #[cfg(not(windows))]
-    inner: Instant,
-}
-
-impl ActiveInstant {
-    pub fn now() -> Self {
-        #[cfg(windows)]
-        {
-            #[link(name = "kernel32")]
-            extern "system" {
-                fn QueryUnbiasedInterruptTime(unbiased_time: *mut u64) -> i32;
-            }
-            let mut ticks_100ns: u64 = 0;
-            // SAFETY: `QueryUnbiasedInterruptTime` writes one `u64` to the valid
-            // out-pointer; available on all Windows 7+ systems.
-            let ok = unsafe { QueryUnbiasedInterruptTime(&mut ticks_100ns) };
-            debug_assert_ne!(ok, 0, "QueryUnbiasedInterruptTime failed");
-            // It counts from boot. A test puts a turn back by more than a build
-            // machine has been up, so theirs has been up for a day already.
-            #[cfg(test)]
-            let ticks_100ns = ticks_100ns + 24 * 60 * 60 * 10_000_000;
-            Self { ticks_100ns }
-        }
-        #[cfg(not(windows))]
-        {
-            Self { inner: Instant::now() }
-        }
-    }
-
-    pub fn elapsed(&self) -> Duration {
-        Self::now().saturating_duration_since(*self)
-    }
-
-    pub fn saturating_duration_since(&self, earlier: Self) -> Duration {
-        #[cfg(windows)]
-        {
-            let diff_100ns = self.ticks_100ns.saturating_sub(earlier.ticks_100ns);
-            Duration::from_nanos(diff_100ns.saturating_mul(100))
-        }
-        #[cfg(not(windows))]
-        {
-            self.inner.saturating_duration_since(earlier.inner)
-        }
-    }
-
-    pub fn checked_sub(&self, duration: Duration) -> Option<Self> {
-        #[cfg(windows)]
-        {
-            let sub_100ns = u64::try_from(duration.as_nanos() / 100).ok()?;
-            self.ticks_100ns.checked_sub(sub_100ns).map(|ticks_100ns| Self { ticks_100ns })
-        }
-        #[cfg(not(windows))]
-        {
-            self.inner.checked_sub(duration).map(|inner| Self { inner })
-        }
-    }
-
-    #[cfg(all(windows, test))]
-    pub(crate) fn from_ticks_100ns(ticks_100ns: u64) -> Self {
-        Self { ticks_100ns }
-    }
-}
-
-impl std::ops::Sub<Duration> for ActiveInstant {
-    type Output = Self;
-
-    fn sub(self, rhs: Duration) -> Self::Output {
-        self.checked_sub(rhs).expect("overflow when subtracting duration from ActiveInstant")
-    }
-}
+pub use crate::clock::ActiveInstant;
 
 /// Format `value` as a single-line TOML basic string (`"..."`) suitable for use
 /// as a TOML table key. Unlike `toml::Value::String`'s `Display`, which emits a
@@ -3692,36 +3616,13 @@ pub fn idle_orphaned_tabs() {
 /// ([`SessionManager::continue_cut_off_turns`]).
 pub fn idle_orphaned_tabs_except(tabs: &std::collections::HashSet<(String, String)>, panes: &std::collections::HashSet<String>) -> Vec<(String, String)> {
     // Before the index is held: this asks other stores.
-    let waiting: std::collections::HashSet<(String, String)> = index::load().unwrap_or_default().iter()
+    let waiting: std::collections::HashSet<(String, String)> = index::stored().iter().flat_map(|sessions| sessions.iter())
         .filter(|entry| entry.tabs.iter().any(|tab| tab.status == TabStatus::Waiting) && !entry.archived && !others_say_how_it_went(entry))
         .flat_map(|entry| entry.tabs.iter().filter(|tab| tab.status == TabStatus::Waiting && !tab.turn_failed() && !tab.is_terminal())
             .map(|tab| (entry.id.clone(), tab.id.clone())))
         .filter(|tab| !tabs.contains(tab))
         .collect();
-    let may_go_on = cut_off::marked();
-    let saved = index::update(|sessions| {
-        let mut ended = Vec::new();
-        for s in sessions.iter_mut() {
-            for t in s.tabs.iter_mut() {
-                let key = (s.id.clone(), t.id.clone());
-                if !tabs.contains(&key) {
-                    // Its timer ended with the runtime.
-                    t.set_goes_on_at(None);
-                    if matches!(t.status, TabStatus::InProgress | TabStatus::Waiting) {
-                        if waiting.contains(&key) || !may_go_on.contains(&key) { ended.push(s.id.clone()); }
-                        // A failed turn nobody has looked at is still news.
-                        if !waiting.contains(&key) { t.status = if t.turn_failed() { TabStatus::Completed } else { TabStatus::Idle }; }
-                    }
-                }
-                // Nor does any pane.
-                if !panes.contains(&t.pane_id()) {
-                    t.lose_pane();
-                }
-            }
-        }
-        for id in ended { index::bring_back(sessions, &id); }
-        Ok(())
-    });
+    let saved = index::idle_orphaned_tabs_except(tabs, panes, &waiting, &cut_off::marked());
     if let Err(error) = saved { log::warn!("put the chats the last runtime left right: {error:#}"); }
     waiting.into_iter().collect()
 }
@@ -4908,15 +4809,15 @@ impl SessionManager {
             cwd,
             &permission_mode,
         );
-        let matched_session = index::load().ok().and_then(|sessions| {
-            sessions.into_iter().find(|entry| {
-                entry.cwd == cwd || entry.tabs.iter().any(|t| t.effective_cwd(&entry.cwd) == cwd)
-            })
+        let project_key_owned = index::stored().ok().and_then(|sessions| {
+            sessions
+                .iter()
+                .find(|entry| {
+                    entry.cwd == cwd || entry.tabs.iter().any(|t| t.effective_cwd(&entry.cwd) == cwd)
+                })
+                .and_then(crate::session_ops::project_key)
+                .map(str::to_owned)
         });
-        let project_key_owned = matched_session
-            .as_ref()
-            .and_then(crate::session_ops::project_key)
-            .map(str::to_owned);
         let project_key = project_key_owned.as_deref();
         let asked_owned = account_key
             .as_deref()
@@ -6127,8 +6028,8 @@ impl SessionManager {
                 if matches!(payload, Payload::Recovery { .. }) && rt.turn_open && rt.queued.is_empty() { continue; }
                 // Providers on this path report no duration. Without one the chat
                 // falls back to wall-clock time from prompt to end, which counts
-                // hours the machine slept. The turn's monotonic clock does not on
-                // Linux, where cloud and local VMs run (on Windows it does).
+                // hours the machine slept. The turn's own clock (`ActiveInstant`)
+                // does not, on any system.
                 if let Payload::TurnCompleted { duration_ms: duration_ms @ None, .. } = &mut payload {
                     *duration_ms = rt.turn_started_at.filter(|_| rt.turn_open).map(|t| t.elapsed().as_millis() as u64);
                 }
@@ -6150,6 +6051,7 @@ impl SessionManager {
                     status,
                     ref detail,
                     ref final_text,
+                    auth_failed,
                     ..
                 } = payload
                 {
@@ -6164,6 +6066,7 @@ impl SessionManager {
                             .unwrap_or_else(|| "turn failed".to_string())
                     };
                     let outcome = match status {
+                        TurnStatus::Ok | TurnStatus::Error if auth_failed => crate::swarm_board::SwarmTurnOutcome::SignedOut(error_text()),
                         // Stopped by a signal from outside (the runtime restarting, a
                         // kill): not the person's choice, so the coordinator hears of a
                         // failure it can recover from, with the exit as its reason.
@@ -14598,8 +14501,13 @@ impl SessionManager {
         rt.stopping = false;
         rt.stopping_process = None;
         rt.stopping_child = None;
+        // An agent that was never asked anything left no command behind. What
+        // is typed into its own terminal may be in its transcript alone.
+        let transcript = rt.left_at.as_ref().map(|(transcript, _)| transcript);
+        let asked = || !unsent::only_started(&rt.log_path, rt.seq, transcript.is_none_or(|path| !path.as_os_str().is_empty()))
+            || transcript.is_some_and(|path| std::fs::metadata(path).is_ok_and(|file| file.len() > 0));
         // It says that nothing is owed any more, which a warning that stays would contradict.
-        if (closes || process.is_some()) && !(rt.recovery.is_some() && self.stands_over_the_end(&rt)) {
+        if (closes || process.is_some()) && !(rt.recovery.is_some() && self.stands_over_the_end(&rt)) && asked() {
             self.publish(&mut rt, Payload::Status { text: recovery::SESSION_CLOSED_MESSAGE.into(), handoff: None }, None);
         }
         Ok(())
@@ -20046,6 +19954,7 @@ impl SessionManager {
         drop(rt);
         let swarm_outcome = match &result {
             Ok(_) => crate::swarm_board::SwarmTurnOutcome::Completed,
+            Err(RecoveryKind::SignedOut) => crate::swarm_board::SwarmTurnOutcome::SignedOut(RecoveryKind::SignedOut.message().to_string()),
             Err(kind) => crate::swarm_board::SwarmTurnOutcome::Failed(kind.message().to_string()),
         };
         match result {
@@ -20191,13 +20100,7 @@ impl SessionManager {
     /// that stands for it ([`held::Item::replaces`]), with its images and
     /// files. `None` for anyone else's (a share author's, a bot's).
     pub(super) fn held_item_of_message(&self, rt: &TabRuntime, seq: u64) -> Option<held::Item> {
-        let events = store::read_lines::<AgentEvent>(&rt.log_path).ok()?;
-        match events.into_iter().find(|event| event.seq == seq)?.payload {
-            Payload::UserMessage { text, images, files, author: None, bot: None, .. } => {
-                Some(held::Item { id: uuid::Uuid::now_v7().to_string(), text, images, files, replaces: Some(seq), by_person: false })
-            }
-            _ => None,
-        }
+        held_item_of_message_in_log(&rt.log_path, seq)
     }
 
     /// Hold the prompt [`Self::refuse_prompt_off_route`] refused: whether it is.
@@ -21078,11 +20981,11 @@ impl SessionManager {
         let swarm_turn_outcome = if main {
             use crate::swarm_board::SwarmTurnOutcome;
             match &payload {
+                Payload::TurnCompleted { auth_failed: true, detail, .. } => {
+                    Some(SwarmTurnOutcome::SignedOut(detail.clone().unwrap_or_else(|| "authentication failed".to_string())))
+                }
                 Payload::TurnCompleted { status: TurnStatus::Error, detail, .. } => {
                     Some(SwarmTurnOutcome::Failed(detail.clone().unwrap_or_else(|| "turn failed".to_string())))
-                }
-                Payload::TurnCompleted { auth_failed: true, detail, .. } => {
-                    Some(SwarmTurnOutcome::Failed(detail.clone().unwrap_or_else(|| "authentication failed".to_string())))
                 }
                 // A stopped turn is the person's choice, not a failure.
                 Payload::TurnCompleted { status: TurnStatus::Aborted, .. } => Some(SwarmTurnOutcome::Stopped { as_error: None }),
@@ -21372,12 +21275,172 @@ mod account_launch_tests;
 #[cfg(test)]
 static BEFORE_OPENCODE_HTTP: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> = std::sync::Mutex::new(None);
 
+/// Scan backwards from EOF for the unique event at `seq` so finding a freshly
+/// sent prompt does not read and parse multi-megabyte tab logs from byte 0.
+fn held_item_of_message_in_log(log_path: &Path, seq: u64) -> Option<held::Item> {
+    let mut tail = crate::summaries::TailLines::open_unbounded(log_path).ok()?;
+    while let Some(line) = tail.next_line().ok()? {
+        let trimmed = line.as_bytes().trim_ascii();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(line_seq) = fast_scan_event_header(trimmed).0 {
+            if line_seq != seq {
+                continue;
+            }
+        }
+        let Ok(event) = serde_json::from_slice::<AgentEvent>(trimmed) else {
+            continue;
+        };
+        if event.seq != seq {
+            continue;
+        }
+        return match event.payload {
+            Payload::UserMessage { text, images, files, author: None, bot: None, .. } => {
+                Some(held::Item { id: uuid::Uuid::now_v7().to_string(), text, images, files, replaces: Some(seq), by_person: false })
+            }
+            _ => None,
+        };
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Barrier;
+
+    #[test]
+    fn held_item_of_message_tail_matches_forward_scan() {
+        use crate::events::{BotMessage, FileRef, ImageRef, ToolResult};
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("tab.jsonl");
+        let make = |seq: u64, payload: Payload| {
+            serde_json::to_string(&AgentEvent {
+                id: format!("ev-{seq}"),
+                session_id: "s1".into(),
+                tab_id: "t1".into(),
+                harness: "claude".into(),
+                seq,
+                ts: "2027-01-01T00:00:00Z".into(),
+                message_ts: None,
+                prompt_request_id: None,
+                subagent: None,
+                payload,
+            })
+            .unwrap()
+        };
+
+        let mut body = String::new();
+        // Host message at BOF with image + file.
+        body.push_str(&make(
+            1,
+            Payload::UserMessage {
+                text: "first prompt".into(),
+                author: None,
+                bot: None,
+                images: vec![ImageRef { url: "img/1.png".into(), media_type: Some("image/png".into()), name: Some("a.png".into()) }],
+                files: vec![FileRef { path: "/tmp/a.txt".into(), name: "a.txt".into(), media_type: None, size: Some(12) }],
+                baseline: None,
+                queued: false,
+                cwd: None,
+            },
+        ));
+        body.push_str("\r\n");
+
+        // Multi-MB padding of bulk tool outputs in the middle.
+        let pad = "d".repeat(4096);
+        for seq in 2..=600u64 {
+            body.push_str(&make(
+                seq,
+                Payload::ToolCallCompleted {
+                    call_id: format!("c-{seq}"),
+                    result: ToolResult { text: pad.clone(), ..Default::default() },
+                },
+            ));
+            body.push('\n');
+        }
+        // Malformed line that mentions seq 601 before the real seq 601.
+        body.push_str("{\"seq\":601,\"payload\":{broken\n");
+        // Shared-author user message (must return None).
+        body.push_str(&make(
+            601,
+            Payload::UserMessage {
+                text: "shared prompt".into(),
+                author: Some(crate::local_sharing::Person {
+                    user_id: "u1".into(),
+                    display_name: "Guest".into(),
+                    email: "guest@example.com".into(),
+                    email_verified: false,
+                    organization_ids: Vec::new(),
+                }),
+                bot: None,
+                images: Vec::new(),
+                files: Vec::new(),
+                baseline: None,
+                queued: false,
+                cwd: None,
+            },
+        ));
+        body.push('\n');
+        // Bot user message (must return None).
+        body.push_str(&make(
+            602,
+            Payload::UserMessage {
+                text: "bot prompt".into(),
+                author: None,
+                bot: Some(Box::new(BotMessage { kind: "tell".into(), ..Default::default() })),
+                images: Vec::new(),
+                files: Vec::new(),
+                baseline: None,
+                queued: false,
+                cwd: None,
+            },
+        ));
+        body.push('\n');
+        // Host message near EOF.
+        body.push_str(&make(
+            603,
+            Payload::UserMessage {
+                text: "latest host prompt".into(),
+                author: None,
+                bot: None,
+                images: Vec::new(),
+                files: Vec::new(),
+                baseline: None,
+                queued: false,
+                cwd: None,
+            },
+        ));
+        body.push('\n');
+        body.push_str("{\"seq\":604,\"truncated\":");
+        std::fs::write(&log, &body).unwrap();
+
+        type ProjectedItem = (String, Vec<ImageRef>, Vec<FileRef>, Option<u64>, bool);
+        let reference = |seq: u64| -> Option<ProjectedItem> {
+            let events = store::read_lines::<AgentEvent>(&log).ok()?;
+            match events.into_iter().find(|event| event.seq == seq)?.payload {
+                Payload::UserMessage { text, images, files, author: None, bot: None, .. } => {
+                    Some((text, images, files, Some(seq), false))
+                }
+                _ => None,
+            }
+        };
+        let project = |item: Option<held::Item>| -> Option<ProjectedItem> {
+            item.map(|i| (i.text, i.images, i.files, i.replaces, i.by_person))
+        };
+
+        for seq in [1, 10, 601, 602, 603, 604, 9999] {
+            assert_eq!(
+                project(held_item_of_message_in_log(&log, seq)),
+                reference(seq),
+                "parity mismatch at seq={seq}"
+            );
+        }
+        assert!(held_item_of_message_in_log(&dir.path().join("missing.jsonl"), 1).is_none());
+    }
 
     #[test]
     fn feedback_on_a_plan_reaches_a_structured_agent_with_the_denial() {

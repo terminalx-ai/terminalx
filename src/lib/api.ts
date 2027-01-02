@@ -244,6 +244,8 @@ export interface UsageDay {
   totalTokens: number;
   claudeTokens: number;
   codexTokens: number;
+  /** What the day cost at list prices; absent from an older runtime. */
+  estimatedCostUsd?: number | null;
 }
 
 export interface ProviderUsage {
@@ -879,6 +881,7 @@ export const api = {
   setProjectLogo: (path: string, source: string | null) => invoke<Project>("set_project_logo", { path, source }),
   detectProjectFavicons: (path: string) => invoke<DetectedFavicon[]>("detect_project_favicons", { path }),
   listWorkspaces: (projectPath: string) => invoke<Workspace[]>("list_workspaces", { projectPath }),
+  getWorkspace: (projectPath: string, path: string) => invoke<Workspace | null>("get_workspace", { projectPath, path }),
   repoMirrorStatus: (sessionId: string) => invoke<RepoMirrorStatus>("repo_mirror_status", { sessionId }),
   repoMirrorStart: (sessionId: string, confirmed: boolean) => invoke<RepoMirrorStatus>("repo_mirror_start", { sessionId, confirmed }),
   repoMirrorStop: (sessionId: string) => invoke<RepoMirrorStatus>("repo_mirror_stop", { sessionId }),
@@ -1209,6 +1212,8 @@ export const api = {
     invoke<{ data: string; mime: string } | null>("diff_media_content", { cwd, path, tree }),
   fileContentsAt: (cwd: string, path: string, base: string, head: string | null) =>
     invoke<{ before: string | null; after: string | null; beforeSize?: number | null; afterSize?: number | null }>("file_contents_at", { cwd, path, base, head }),
+  fileContentsBatch: (cwd: string, items: readonly { path: string; oldPath?: string | null }[], base: string, head: string | null) =>
+    invoke<{ before: string | null; after: string | null; beforeSize?: number | null; afterSize?: number | null }[]>("file_contents_batch", { cwd, items, base, head }),
   logCommits: (cwd: string, range?: string | null, limit?: number) =>
     invoke<CommitInfo[]>("log_commits", { cwd, range: range ?? null, limit: limit ?? 100 }),
   transferPackLocal: (path: string) => invoke<TransferPackResult>("transfer_pack_local", { path }),

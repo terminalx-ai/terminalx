@@ -1703,7 +1703,7 @@ pub(crate) fn carrying(runs: &[AutomationRun]) -> Result<Carriers> {
     let in_turn = |tab: &index::TabEntry| matches!(tab.status, index::TabStatus::InProgress | index::TabStatus::Waiting);
     Ok(Carriers {
         pipelines: crate::issue_pipeline::store::list()?,
-        at_work: index::load()?.iter().flat_map(|session| session.tabs.iter().filter(|tab| in_turn(tab)).map(|tab| (session.id.clone(), tab.id.clone()))).collect(),
+        at_work: index::stored()?.iter().flat_map(|session| session.tabs.iter().filter(|tab| in_turn(tab)).map(|tab| (session.id.clone(), tab.id.clone()))).collect(),
     })
 }
 
@@ -2269,7 +2269,7 @@ fn landed_runs(
         return Ok(Vec::new());
     }
     let pipelines = crate::issue_pipeline::store::list()?;
-    let sessions: BTreeSet<String> = index::load()?.into_iter().map(|session| session.id).collect();
+    let sessions: BTreeSet<String> = index::stored()?.iter().map(|session| session.id.clone()).collect();
     let mut logs: BTreeMap<String, Vec<AutomationRun>> = BTreeMap::new();
     let mut landed = Vec::new();
     for (automation_id, run_id) in carried {
@@ -2661,8 +2661,8 @@ pub(crate) fn cleanup_run_worktree(
     }
     let Some(session_id) = run.session_id.as_deref() else { return false };
     let Some(expected_wt_name) = run.worktree_name.as_deref() else { return false };
-    let Ok(sessions) = index::load() else { return false };
-    let Some(session) = sessions.iter().find(|entry| entry.id == session_id) else { return false };
+    let Ok(sessions) = index::stored() else { return false };
+    let Some(session) = sessions.by_id(session_id) else { return false };
     if session.worktree_removed || session.pinned || session.worktree_name.as_deref() != Some(expected_wt_name) {
         return false;
     }
@@ -2724,12 +2724,12 @@ pub(crate) fn cleanup_run_worktree(
 
     let Some(head) = checked.head.as_deref() else { return false };
     let _removing = admission::fence(admission::Kind::Refuse(admission::WORKSPACE_REMOVED), [admission::Scope::checkout(&wt_path)]);
-    let Ok(sessions) = index::load() else { return false };
+    let Ok(sessions) = index::stored() else { return false };
     // Re-check session pin/worktree identity and latest automation run state
     // after network I/O and admission fencing so a user pinning or messaging
     // the session in the interim prevents removal.
-    let still_eligible_session = |sessions: &[index::SessionEntry]| {
-        sessions.iter().find(|entry| entry.id == session_id).is_some_and(|entry| {
+    let still_eligible_session = |sessions: &index::Stored| {
+        sessions.by_id(session_id).is_some_and(|entry| {
             !entry.worktree_removed
                 && !entry.pinned
                 && entry.worktree_name.as_deref() == Some(expected_wt_name)
@@ -2759,7 +2759,7 @@ pub(crate) fn cleanup_run_worktree(
     }
     let expected: Vec<String> = candidate.sessions.iter().map(|s| s.id.clone()).collect();
     let guard = || -> std::result::Result<(), String> {
-        let sessions = index::load().map_err(|error| format!("{error:#}"))?;
+        let sessions = index::stored().map_err(|error| format!("{error:#}"))?;
         if !still_eligible_session(&sessions) {
             return Err("the session was pinned or changed before removal".into());
         }

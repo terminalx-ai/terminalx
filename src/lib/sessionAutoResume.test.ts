@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { invokeMock, listenMock } = vi.hoisted(() => ({
   invokeMock: vi.fn(),
@@ -235,5 +235,158 @@ describe("which card shows a timer", () => {
     const no = { status: "cancelled", cancelReason: "user_cancelled" } as const;
     expect(timerCard(cutOff("restarted", no), "disconnected")).toBe("notice");
     expect(timerCard(cutOff("disconnected", no), "disconnected")).toBe("warning");
+  });
+});
+
+describe("a usage limit in a chat on a cloud VM", () => {
+  const NOW = 1_700_000_000_000;
+  const MINUTE = 60_000;
+  const HOUR = 60 * MINUTE;
+  const sent = vi.fn(async (_prompt: string) => undefined);
+  let mod: typeof import("./sessionAutoResume");
+  let stillLimited = true;
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    vi.resetModules();
+    mod = await import("./sessionAutoResume");
+    sent.mockClear();
+    stillLimited = true;
+  });
+  afterEach(() => {
+    mod.resetRemoteSessionAutoResumes();
+    vi.useRealTimers();
+  });
+
+  const limit = (turn: string, resetsAtMs: number | null, hitAtMs = Date.now()) =>
+    mod.followRemoteUsageLimit({ sessionId: "cloud:o:w:s", tabId: "t", turn, hitAtMs, resetsAtMs, onFire: sent, canFire: () => stillLimited });
+  const entry = () => mod.getRemoteSessionAutoResume("cloud:o:w:s", "t");
+
+  it("goes on half a minute after the reset, and not after 15 minutes", async () => {
+    limit("1", NOW + 5 * HOUR);
+    await vi.advanceTimersByTimeAsync(5 * HOUR + 29_000);
+    expect(sent).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sent.mock.calls).toEqual([[mod.AUTO_RESUME_PROMPT]]);
+  });
+
+  it("says that it goes on by itself under a card that names the reset", () => {
+    limit("1", NOW + 5 * HOUR);
+    expect(mod.autoResumeText({ entry: entry()! }, NOW, NOW + 5 * HOUR)).toBe("Goes on by itself");
+  });
+
+  it("waits for a weekly reset to the end, and a snooze never brings it forward", async () => {
+    limit("1", NOW + 4 * 24 * HOUR);
+    expect(entry()).toMatchObject({ resumeAtMs: NOW + 4 * 24 * HOUR + 30_000, capped: false });
+    mod.snoozeRemoteSessionAutoResume("cloud:o:w:s", "t");
+    expect(entry()!.resumeAtMs).toBe(NOW + 4 * 24 * HOUR + 30_000 + 15 * MINUTE);
+    await vi.advanceTimersByTimeAsync(4 * 24 * HOUR);
+    expect(sent).not.toHaveBeenCalled();
+  });
+
+  it("does not go on at once for a reset further off than a timer can count", async () => {
+    limit("1", NOW + 40 * 24 * HOUR);
+    await vi.advanceTimersByTimeAsync(39 * 24 * HOUR);
+    expect(sent).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(25 * HOUR);
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, -1])("sends nothing at once for a reset that is no date: %s", async (reset) => {
+    limit("1", reset);
+    await vi.advanceTimersByTimeAsync(14 * MINUTE);
+    expect(sent).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing into a chat that has gone on by then", async () => {
+    limit("1", NOW + HOUR);
+    stillLimited = false;
+    await vi.advanceTimersByTimeAsync(2 * HOUR);
+    expect(sent).not.toHaveBeenCalled();
+  });
+
+  it("sets no timer for a reset that is past, and drops one left from before", async () => {
+    limit("1", NOW - MINUTE);
+    expect(entry()).toBeNull();
+    limit("2", NOW + HOUR);
+    vi.setSystemTime(NOW + HOUR + 10_000);
+    limit("3", NOW + HOUR);
+    expect(mod.isAutoResumePending(entry())).toBe(false);
+  });
+
+  it("tries once after 15 minutes when the reset is not known", async () => {
+    limit("1", null);
+    await vi.advanceTimersByTimeAsync(15 * MINUTE);
+    expect(sent).toHaveBeenCalledTimes(1);
+    limit("2", null);
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+
+  it("sets no timer when the reset is not known and the limit is from before the window", () => {
+    limit("1", null, NOW - MINUTE);
+    expect(entry()).toBeNull();
+  });
+
+  it("takes the reset over when it is told after the limit", () => {
+    limit("1", null);
+    limit("1", NOW + 2 * HOUR);
+    expect(entry()).toMatchObject({ status: "armed", resumeAtMs: NOW + 2 * HOUR + 30_000 });
+  });
+
+  it("keeps its timer, and the time it was put off to, while the same limit lasts", () => {
+    limit("1", NOW + HOUR);
+    const { dispatchId } = entry()!;
+    mod.snoozeRemoteSessionAutoResume("cloud:o:w:s", "t");
+    limit("1", NOW + HOUR);
+    expect(entry()).toMatchObject({ dispatchId, status: "snoozed" });
+  });
+
+  it("goes on after a second limit too, three times at most, and counts anew after a turn that went well", async () => {
+    for (const turn of ["1", "2", "3"]) {
+      limit(turn, Date.now() + HOUR);
+      await vi.advanceTimersByTimeAsync(HOUR + 30_000);
+    }
+    expect(sent).toHaveBeenCalledTimes(3);
+    limit("4", Date.now() + HOUR);
+    expect(entry()).toMatchObject({ status: "exhausted", attemptsUsed: 3 });
+    await vi.advanceTimersByTimeAsync(2 * HOUR);
+    expect(sent).toHaveBeenCalledTimes(3);
+
+    mod.endRemoteSessionAutoResume("cloud:o:w:s", "t");
+    limit("6", Date.now() + HOUR);
+    expect(entry()).toMatchObject({ status: "armed", attemptsUsed: 0 });
+  });
+
+  it("holds \"Not now\" for that limit, also when the person writes and is refused again, and not for the next one", async () => {
+    limit("1", NOW + HOUR);
+    mod.cancelRemoteSessionAutoResume("cloud:o:w:s", "t");
+    limit("1", NOW + HOUR);
+    limit("2", NOW + HOUR + 1_000);
+    expect(entry()!.status).toBe("cancelled");
+    await vi.advanceTimersByTimeAsync(2 * HOUR);
+    expect(sent).not.toHaveBeenCalled();
+    limit("3", Date.now() + 5 * HOUR);
+    expect(entry()!.status).toBe("armed");
+  });
+
+  it("looks again half a minute later when the computer slept over the time", async () => {
+    limit("1", NOW + HOUR);
+    // The timer fires on waking, long after its time, and the connection is not back yet.
+    vi.setSystemTime(NOW + 8 * HOUR);
+    await vi.advanceTimersByTimeAsync(HOUR + 30_000);
+    expect(sent).not.toHaveBeenCalled();
+    stillLimited = false;
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(sent).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing into a tab that was closed", async () => {
+    limit("1", NOW + HOUR);
+    mod.endRemoteAutoResumesOfTab("t");
+    await vi.advanceTimersByTimeAsync(2 * HOUR);
+    expect(sent).not.toHaveBeenCalled();
+    expect(entry()).toBeNull();
   });
 });

@@ -180,7 +180,7 @@ pub(crate) fn execute(manager: &SessionManager, sink: &dyn EventSink, method: &s
             let swarm_removed = if let Ok(root) = crate::store::root() {
                 let swarms_root = root.join("swarms");
                 if swarms_root.is_dir() {
-                    if let Ok(all_sessions) = crate::store::index::load() {
+                    if let Ok(all_sessions) = crate::store::index::stored() {
                         let live_obs = observe_live(manager, &all_sessions);
                         let swarm_host = manager.swarm_host_if_loaded();
                         let swarm_mgr = swarm_host.as_ref().map(|h| h.manager().as_ref());
@@ -244,7 +244,7 @@ fn reclaim_archived_swarms_now(manager: &SessionManager, archived_ids: &[String]
     if !swarms_root.is_dir() {
         return 0;
     }
-    let Ok(all_sessions) = crate::store::index::load() else { return 0 };
+    let Ok(all_sessions) = crate::store::index::stored() else { return 0 };
     let live_obs = observe_live(manager, &all_sessions);
     let swarm_host = manager.swarm_host_if_loaded();
     let swarm_mgr = swarm_host.as_ref().map(|h| h.manager().as_ref());

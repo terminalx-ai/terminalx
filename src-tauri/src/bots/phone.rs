@@ -150,25 +150,35 @@ fn list(manager: &SessionManager, only: Option<&BTreeSet<String>>) -> Result<Val
     listing.bots.retain(|bot| only.is_none_or(|only| only.contains(&bot.id)));
     let needs_you = items::needs_you(manager, only)?;
     let duties = next_checks();
-    let sessions = index::load().unwrap_or_else(|error| {
-        log::warn!("read the sessions to say what each bot is doing: {error:#}");
-        Vec::new()
-    });
+    let sessions = match index::stored() {
+        Ok(stored) => Some(stored),
+        Err(error) => {
+            log::warn!("read the sessions to say what each bot is doing: {error:#}");
+            None
+        }
+    };
+    let empty: &[SessionEntry] = &[];
+    let sessions_slice = sessions.as_deref().unwrap_or(empty);
     let team: Vec<Value> = listing
         .bots
         .iter()
         .map(|bot| {
-            let working = items::read(&bot.id)
+            let working = items::read_cached(&bot.id)
                 .ok()
-                .and_then(|list| list.items.into_iter().filter(|item| item.state == ItemState::InProgress).max_by(|a, b| a.modified.cmp(&b.modified)))
-                .map(|item| (item.title, item.modified))
-                .or_else(|| super::pause::running_now(manager, bot, &sessions));
+                .and_then(|list| {
+                    list.items
+                        .iter()
+                        .filter(|item| item.state == ItemState::InProgress)
+                        .max_by(|a, b| a.modified.cmp(&b.modified))
+                        .map(|item| (item.title.clone(), item.modified.clone()))
+                })
+                .or_else(|| super::pause::running_now(manager, bot, sessions_slice));
             json!({
                 "botId": bot.id,
                 "working": working.as_ref().map(|(what, _)| what.clone()),
                 "workingSince": working.as_ref().map(|(_, since)| since.clone()),
                 "nextCheck": duties.get(&bot.id),
-                "usageLimit": usage_limit(&bot.id, &sessions, chrono::Utc::now().timestamp_millis()),
+                "usageLimit": usage_limit(&bot.id, sessions_slice, chrono::Utc::now().timestamp_millis()),
             })
         })
         .collect();
@@ -291,11 +301,15 @@ fn home(manager: &SessionManager, id: &str) -> Result<Value> {
 
 /// The bot's chats and bot-started sessions that are not archived, the home chat first and then the newest.
 fn chats_of(id: &str) -> Vec<SessionEntry> {
-    let mut chats: Vec<SessionEntry> = index::load()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|entry| !entry.archived && super::chat::acting_bot(entry).as_deref() == Some(id))
-        .collect();
+    let mut chats: Vec<SessionEntry> = index::stored()
+        .map(|sessions| {
+            sessions
+                .iter()
+                .filter(|entry| !entry.archived && super::chat::acting_bot(entry).as_deref() == Some(id))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
     chats.sort_by(|a, b| b.modified.cmp(&a.modified));
     // The newest home chat is the home chat (`chat::home_chat`).
     if let Some(at) = chats.iter().enumerate().filter(|(_, entry)| is_home(entry)).max_by(|a, b| a.1.created.cmp(&b.1.created)).map(|(at, _)| at) {

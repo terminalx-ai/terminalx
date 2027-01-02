@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import SettingsScreen from "../app/(tabs)/settings";
 import PrivacyScreen from "../app/privacy";
 import ConnectionLogScreen from "../app/connection-log";
+import TopOfSessionsScreen from "../app/top-of-sessions";
 import AccountScreen from "../app/account";
 import SupportReportScreen from "../app/support-report";
 import { pairingInstance, endPairingInstance } from "./store/pairing-instance";
@@ -117,6 +118,22 @@ it("puts the machine's own options under its name, with one line on what they do
   expect(container.textContent).toContain("Native CodexExperimental. A more reliable chat for new Codex sessions.");
 });
 
+it("says what the top of Sessions shows, keeps a change on this phone, and opens its page", async () => {
+  await show(<SettingsScreen />);
+  const row = () => container.querySelector("[aria-label^='Top of Sessions, ']") as HTMLButtonElement;
+  expect(row().getAttribute("aria-label")).toBe("Top of Sessions, Usage");
+  await act(async () => { row().click(); });
+  expect(mocks.push).toHaveBeenLastCalledWith("/top-of-sessions");
+  await show(<TopOfSessionsScreen />);
+  const toggle = (label: string) => container.querySelector(`[aria-label='${label}']`) as HTMLInputElement;
+  expect([toggle("Machines").checked, toggle("Usage").checked]).toEqual([false, true]);
+  await act(async () => { toggle("Machines").click(); });
+  await act(async () => { toggle("Usage").click(); });
+  expect(JSON.parse(mocks.storage.get("terminalx:sessions-glance:v1")!)).toEqual({ machines: true, usage: false });
+  await show(<SettingsScreen />);
+  expect(row().getAttribute("aria-label")).toBe("Top of Sessions, Machines");
+});
+
 it("keeps sending recent sessions ahead of time off until the person turns it on, on this phone (#1283)", async () => {
   await show(<SettingsScreen />);
   const toggle = () => container.querySelector("[aria-label='Send recent sessions ahead of time']") as HTMLInputElement;
@@ -186,7 +203,7 @@ it("says Off on the Notifications row while notifications are off, connected or 
 });
 
 // The words the recording found in Settings: none of them is in Settings or behind its links.
-it.each([["Settings", () => <SettingsScreen />], ["the privacy page", () => <PrivacyScreen />], ["the connection log", () => <ConnectionLogScreen />]])("uses no technical words on %s", async (_where, screen) => {
+it.each([["Settings", () => <SettingsScreen />], ["the privacy page", () => <PrivacyScreen />], ["the connection log", () => <ConnectionLogScreen />], ["the top of Sessions", () => <TopOfSessionsScreen />]])("uses no technical words on %s", async (_where, screen) => {
   await show(screen());
   const words = `${container.textContent} ${[...container.querySelectorAll("[aria-label]")].map((node) => node.getAttribute("aria-label")).join(" ")}`;
   expect(words.length).toBeGreaterThan(40);

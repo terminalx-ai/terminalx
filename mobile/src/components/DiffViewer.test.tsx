@@ -237,4 +237,263 @@ describe("DiffViewer component rendering", () => {
     });
     expect(container.querySelector('[aria-label="Split diff"]')).not.toBeNull();
   });
+
+  it("virtualizes SplitDiffSurface on 5,000-line diffs, supports gap expansion, and avoids re-rendering rows on reviewed toggle", async () => {
+    const lines = Array.from({ length: 5000 }, (_, i) => `export const item_${i} = ${i};`);
+    const diff = buildDiffFromContents("src/huge-new.ts", "", lines.join("\n") + "\n");
+    const onToggleReviewed = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <DiffViewer
+          diff={diff}
+          initialMode="split"
+          reviewedPaths={new Set()}
+          canToggleReviewed
+          onToggleReviewed={onToggleReviewed}
+        />,
+      );
+    });
+
+    const splitSurface = container.querySelector('[aria-label="Split diff"]');
+    expect(splitSurface).not.toBeNull();
+    // Virtualized FlatList mounts only the initial viewport window, not all 5,000 rows.
+    expect(container.textContent).toContain("export const item_0 = 0;");
+    expect(container.textContent).not.toContain("export const item_4999 = 4999;");
+    const initialNodes = container.querySelectorAll("*").length;
+    expect(initialNodes).toBeLessThan(3000);
+
+    // Capture a rendered row DOM node to verify toggling reviewedPaths preserves it without remounting or exploding nodes.
+    const firstCodeNode = Array.from(container.querySelectorAll("*")).find(
+      (el) => el.children.length === 0 && el.textContent?.trim() === "item_0",
+    );
+    expect(firstCodeNode).toBeDefined();
+
+    await act(async () => {
+      root.render(
+        <DiffViewer
+          diff={diff}
+          initialMode="split"
+          reviewedPaths={new Set(["src/huge-new.ts"])}
+          canToggleReviewed
+          onToggleReviewed={onToggleReviewed}
+        />,
+      );
+    });
+
+    const afterToggleNodes = container.querySelectorAll("*").length;
+    expect(afterToggleNodes).toBeLessThan(3000);
+    expect(container.contains(firstCodeNode!)).toBe(true);
+    const reviewedBtn = container.querySelector(
+      '[aria-label="Unmark src/huge-new.ts as reviewed"]',
+    ) as HTMLElement | null;
+    expect(reviewedBtn).not.toBeNull();
+    await act(async () => {
+      reviewedBtn!.click();
+    });
+    expect(onToggleReviewed).toHaveBeenCalledWith("src/huge-new.ts", false);
+
+    // Toggle from split back to unified mode cleanly.
+    const unifiedToggle = container.querySelector('[aria-label="Switch to unified diff"]') as HTMLElement | null;
+    expect(unifiedToggle).not.toBeNull();
+    await act(async () => {
+      unifiedToggle!.click();
+    });
+    expect(container.querySelector('[aria-label="Unified diff"]')).not.toBeNull();
+  });
+
+  it("expands collapsed context gaps directly inside virtualized SplitDiffSurface", async () => {
+    const beforeLines = Array.from({ length: 18 }, (_, i) => `const splitRow${i + 1} = ${i + 1};`);
+    const afterLines = [...beforeLines];
+    afterLines[1] = "const splitRow2 = 222;";
+    afterLines[16] = "const splitRow17 = 1777;";
+
+    await act(async () => {
+      root.render(
+        <DiffViewer
+          path="src/split-gap.ts"
+          before={beforeLines.join("\n")}
+          after={afterLines.join("\n")}
+          initialMode="split"
+        />,
+      );
+    });
+
+    expect(container.querySelector('[aria-label="Split diff"]')).not.toBeNull();
+    expect(container.textContent).not.toContain("const splitRow9 = 9;");
+
+    const expandBtn = container.querySelector('[data-testid^="expand-gap-"]') as HTMLElement | null;
+    expect(expandBtn).not.toBeNull();
+    await act(async () => {
+      expandBtn!.click();
+    });
+    expect(container.textContent).toContain("const splitRow9 = 9;");
+  });
+});
+
+function lcsLengthOracle(a: string[], b: string[]): number {
+  const cols = b.length + 1;
+  const dp = new Int32Array((a.length + 1) * cols);
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      dp[i * cols + j] =
+        a[i] === b[j]
+          ? dp[(i + 1) * cols + (j + 1)] + 1
+          : Math.max(dp[(i + 1) * cols + j], dp[i * cols + (j + 1)]);
+    }
+  }
+  return dp[0];
+}
+
+function reconstructFromDiff(diff: ReturnType<typeof buildDiffFromContents>): {
+  before: string[];
+  after: string[];
+} {
+  const rows = buildUnifiedDiffRows(diff, {
+    tones: diffTones(false),
+    expandedGapIds: new Set(
+      buildUnifiedDiffRows(diff, { tones: diffTones(false) })
+        .filter((r) => r.expandable)
+        .map((r) => r.expandable!.gapId),
+    ),
+  });
+  const before: string[] = [];
+  const after: string[] = [];
+  for (const row of rows) {
+    if (row.hunk || row.expandable) continue;
+    if (row.sign === "−") {
+      before.push(row.text);
+    } else if (row.sign === "+") {
+      after.push(row.text);
+    } else {
+      before.push(row.text);
+      after.push(row.text);
+    }
+  }
+  return { before, after };
+}
+
+describe("buildDiffFromContents linear-space Myers diff & edge cases", () => {
+  it("diffs a 5,000-line file with 2 distant edits into +2/-2, 2 hunks, and 21 unified rows without DP bailout", () => {
+    const beforeLines = Array.from(
+      { length: 5000 },
+      (_, i) => `export const compute_${i} = (n: number) => n + ${i};`,
+    );
+    const afterLines = [...beforeLines];
+    afterLines[10] = "export const compute_10 = (n: number) => n * 2 + 10;";
+    afterLines[4990] = "export const compute_4990 = (n: number) => n * 2 + 4990;";
+
+    const diff = buildDiffFromContents(
+      "src/large.ts",
+      beforeLines.join("\n") + "\n",
+      afterLines.join("\n") + "\n",
+    );
+
+    expect(diff.additions).toBe(2);
+    expect(diff.deletions).toBe(2);
+    expect(diff.hunks).toHaveLength(2);
+    expect(diff.hunks[0].header).toBe("@@ -8,7 +8,7 @@");
+    expect(diff.hunks[1].header).toBe("@@ -4988,7 +4988,7 @@");
+
+    const rows = buildUnifiedDiffRows(diff, { tones: diffTones(false), language: "typescript" });
+    expect(rows).toHaveLength(21);
+    // Tokenization is deferred lazily to CodeView instead of running eagerly on buildUnifiedDiffRows.
+    expect(rows.every((r) => r.tokens === undefined)).toBe(true);
+
+    const pairs = buildSplitDiffPairs(diff);
+    expect(pairs).toHaveLength(18);
+  });
+
+  it("handles empty, identical, new, deleted, CRLF, and trailing-newline edge cases", () => {
+    const empty = buildDiffFromContents("empty.ts", "", "");
+    expect(empty.additions).toBe(0);
+    expect(empty.deletions).toBe(0);
+    expect(empty.hunks).toEqual([]);
+
+    const identical = buildDiffFromContents("same.ts", "a\nb\n", "a\nb\n");
+    expect(identical.additions).toBe(0);
+    expect(identical.deletions).toBe(0);
+    expect(identical.hunks).toEqual([]);
+
+    const newFile = buildDiffFromContents("new.ts", null, "one\ntwo\nthree\n", { status: "added" });
+    expect(newFile.additions).toBe(3);
+    expect(newFile.deletions).toBe(0);
+    expect(newFile.hunks).toHaveLength(1);
+    expect(newFile.hunks[0].header).toBe("@@ -1,0 +1,3 @@");
+
+    const deletedFile = buildDiffFromContents("old.ts", "one\ntwo\n", null, { status: "deleted" });
+    expect(deletedFile.additions).toBe(0);
+    expect(deletedFile.deletions).toBe(2);
+    expect(deletedFile.hunks).toHaveLength(1);
+    expect(deletedFile.hunks[0].header).toBe("@@ -1,2 +1,0 @@");
+
+    const crlf = buildDiffFromContents("crlf.ts", "a\r\nb\r\nc\r\n", "a\nb_edit\nc\n");
+    expect(crlf.additions).toBe(1);
+    expect(crlf.deletions).toBe(1);
+    expect(crlf.hunks[0].lines.find((l) => l.kind === "del")?.text).toBe("b");
+    expect(crlf.hunks[0].lines.find((l) => l.kind === "add")?.text).toBe("b_edit");
+
+    // Trailing newline alone does not create a spurious empty-line diff; an extra blank line does.
+    const trailingOnly = buildDiffFromContents("nl.ts", "a\nb\n", "a\nb");
+    expect(trailingOnly.additions).toBe(0);
+    expect(trailingOnly.deletions).toBe(0);
+
+    const extraBlankLine = buildDiffFromContents("nl2.ts", "a\n\n", "a\n");
+    expect(extraBlankLine.additions).toBe(0);
+    expect(extraBlankLine.deletions).toBe(1);
+  });
+
+  it("degrades cleanly to bounded fallback when a large file is completely replaced", () => {
+    const before = Array.from({ length: 3000 }, (_, i) => `old_line_${i}`).join("\n") + "\n";
+    const after = Array.from({ length: 3000 }, (_, i) => `new_line_${i}`).join("\n") + "\n";
+    const diff = buildDiffFromContents("src/rewritten.ts", before, after);
+    expect(diff.additions).toBe(3000);
+    expect(diff.deletions).toBe(3000);
+    expect(diff.hunks).toHaveLength(1);
+  });
+
+  it("matches exact minimal LCS edit distance and reconstructs both files across 400 randomized cases", () => {
+    let seed = 0x12345678;
+    const rand = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    };
+
+    const alphabets = [
+      ["a", "b"],
+      ["a", "b", "c"],
+      ["a", "b", "c", "d", "e"],
+      ["L0", "L1", "L2", "L3", "L4", "L5", "L6", "L7"],
+    ];
+
+    for (let t = 0; t < 400; t++) {
+      const alpha = alphabets[t % alphabets.length];
+      const n = Math.floor(rand() * 18);
+      const m = Math.floor(rand() * 18);
+      const a = Array.from({ length: n }, () => alpha[Math.floor(rand() * alpha.length)]);
+      const b = Array.from({ length: m }, () => alpha[Math.floor(rand() * alpha.length)]);
+
+      const beforeText = a.length > 0 ? a.join("\n") + "\n" : "";
+      const afterText = b.length > 0 ? b.join("\n") + "\n" : "";
+      const diff = buildDiffFromContents("fuzz.txt", beforeText, afterText, { contextLines: 2 });
+
+      const expectedMinEdits = a.length + b.length - 2 * lcsLengthOracle(a, b);
+      expect(diff.additions + diff.deletions).toBe(expectedMinEdits);
+
+      if (expectedMinEdits > 0) {
+        const rebuilt = reconstructFromDiff(diff);
+        expect(rebuilt.before).toEqual(a);
+        expect(rebuilt.after).toEqual(b);
+
+        // Deletions always precede additions within each contiguous change run so split view pairs them.
+        for (const hunk of diff.hunks) {
+          for (let i = 1; i < hunk.lines.length; i++) {
+            const prev = hunk.lines[i - 1].kind;
+            const curr = hunk.lines[i].kind;
+            expect(prev === "add" && curr === "del").toBe(false);
+          }
+        }
+      }
+    }
+  });
 });

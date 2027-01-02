@@ -14,16 +14,21 @@ import type { Bot } from "@/types/bots";
 import type { SessionEntry } from "@/types/session";
 import { DEFAULT_DASHBOARD_PREFERENCES, tableColumns } from "@terminalx/portable/dashboard";
 import { setPrefs, getPrefs } from "@/lib/prefs";
-import { AgentDashboard } from "./AgentDashboard";
+import { AgentDashboard, computeOverviewPeople, hasHiddenWorkingAutomation } from "./AgentDashboard";
+import { automationStaysInSight, bucketSessions, DONE_PAGE } from "@/lib/dashboard";
 import { api, botsApi } from "@/lib/api";
 import { bootBots, resetBotsForTests } from "@/lib/bots";
 import { AppDestinations } from "@/components/layout/ProjectRail";
 
-const state = vi.hoisted(() => ({ sessions: [] as SessionEntry[], select: vi.fn() }));
+const state = vi.hoisted(() => ({
+  sessions: [] as SessionEntry[],
+  select: vi.fn(),
+  summaries: vi.fn((_sessions: SessionEntry[], _enabled: boolean) => ({ get: () => undefined, loading: false })),
+}));
 vi.mock("@/components/layout/SessionSidebar", () => ({ SessionSidebar: () => null }));
 vi.mock("@/components/layout/ChatListSidebar", () => ({ ChatListSidebar: () => null }));
 vi.mock("@/lib/sessions", () => ({ useSessionStore: () => ({ sessions: state.sessions, loaded: true, projects: [], harnesses: [] }), selectSession: state.select, openNewSession: vi.fn(), openCloudVms: vi.fn() }));
-vi.mock("@/lib/summaries", () => ({ useSessionSummaries: () => ({ get: () => undefined, loading: false }) }));
+vi.mock("@/lib/summaries", () => ({ useSessionSummaries: (sessions: SessionEntry[], enabled: boolean) => state.summaries(sessions, enabled) }));
 vi.mock("@/lib/cloudDashboard", () => ({ useCloudDashboard: () => [], isCloudDashboardSession: () => false }));
 vi.mock("@/lib/organizationVisibility", () => ({ useOrganizationVisibility: () => ({ visibleIds: new Set() }) }));
 vi.mock("@/lib/dashboardPrs", () => ({ useDashboardPrs: () => new Map() }));
@@ -37,6 +42,7 @@ beforeEach(() => {
   setPrefs({ dashboard: { ...DEFAULT_DASHBOARD_PREFERENCES, view: "board" } });
   state.sessions = [];
   state.select.mockClear();
+  state.summaries.mockClear();
   Element.prototype.scrollIntoView = vi.fn();
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -466,4 +472,87 @@ it("moves a session with its Autopilot run through the columns, the rail's count
   await showView("Board");
   run({ state: "merged" });
   agree("Done");
+});
+
+it("matches bucketSessions(everywhere).working.some(...) identically for hasHiddenWorkingAutomation across session states", () => {
+  const auto = { id: "auto", name: "Daily", runId: "run", runNumber: 1 };
+  const cases: { name: string; sessions: SessionEntry[] }[] = [
+    { name: "empty", sessions: [] },
+    { name: "non-automation working", sessions: [session("plain")] },
+    { name: "working automation", sessions: [session("auto-work", { automation: auto })] },
+    { name: "waiting automation stays in sight", sessions: [session("auto-wait", { automation: auto, tabs: [{ ...session("x").tabs[0], status: "waiting" }] })] },
+    { name: "working + waiting tab is in needs, not working", sessions: [session("auto-both", { automation: auto, tabs: [{ ...session("x").tabs[0], status: "in_progress" }, { ...session("x").tabs[0], id: "w", status: "waiting" }] })] },
+    { name: "idle automation", sessions: [session("auto-idle", { automation: auto, tabs: [{ ...session("x").tabs[0], status: "idle" }] })] },
+    { name: "completed automation", sessions: [session("auto-done", { automation: auto, tabs: [{ ...session("x").tabs[0], status: "completed" }] })] },
+    { name: "background activity automation is working", sessions: [session("auto-bg", { automation: auto, tabs: [{ ...session("x").tabs[0], status: "completed" }], rowStatus: { tabs: [{ status: "completed", activity: "background" }] } })] },
+    { name: "archived working automation", sessions: [session("auto-arch", { automation: auto, archived: true })] },
+    { name: "tabless automation", sessions: [session("auto-empty", { automation: auto, tabs: [] })] },
+    { name: "working automation with Autopilot pipeline working stays in sight", sessions: [{ ...session("auto-pipe-work", { automation: auto }), pipeline: { group: "working" } } as SessionEntry] },
+    { name: "working automation with Autopilot pipeline needs is hidden while tab runs", sessions: [{ ...session("auto-pipe-needs", { automation: auto }), pipeline: { group: "needs" } } as SessionEntry] },
+    { name: "mixed list with one hidden working automation among many", sessions: [session("plain"), session("auto-idle", { automation: auto, tabs: [{ ...session("x").tabs[0], status: "idle" }] }), session("auto-arch", { automation: auto, archived: true }), session("auto-live", { automation: auto })] },
+  ];
+  for (const { name, sessions: input } of cases) {
+    const expected = bucketSessions(input).working.some((item) => !!item.automation && !automationStaysInSight(item));
+    expect(hasHiddenWorkingAutomation(input), name).toBe(expected);
+  }
+});
+
+it("computes overview people in a single pass with exact parity for archived owners, timestamps, and working flags", () => {
+  const rows = [
+    { ...session("s1", { modified: "2026-11-01T10:00:00Z", lastMessageAt: "2026-11-01T12:00:00Z", tabs: [{ ...session("x").tabs[0], status: "idle" }] }), ownerId: "bob" },
+    { ...session("s2", { modified: "2026-11-02T09:00:00Z", tabs: [{ ...session("x").tabs[0], status: "in_progress" }] }), ownerId: "bob" },
+    { ...session("s3", { modified: "2026-11-05T09:00:00Z", archived: true }), ownerId: "archived-only" },
+    { ...session("s4", { modified: "2026-11-03T09:00:00Z", tabs: [{ ...session("x").tabs[0], status: "idle" }] }), ownerId: "me" },
+    { ...session("s5", { modified: "2026-11-04T09:00:00Z", tabs: [{ ...session("x").tabs[0], status: "idle" }] }), ownerId: "ignored" },
+  ];
+  const cloudOwners = new Map([["s5", { userId: "alice" }]]);
+  const owners = new Map([["me", "You"], ["bob", "Bob"], ["alice", "Alice"], ["archived-only", "Zoe"]]);
+  const result = computeOverviewPeople(rows, cloudOwners, owners, undefined, "me");
+  expect(result).toEqual([
+    { id: "me", name: "You", you: true, activeAt: "2026-11-03T09:00:00Z", working: false },
+    { id: "alice", name: "Alice", you: false, activeAt: "2026-11-04T09:00:00Z", working: false },
+    { id: "bob", name: "Bob", you: false, activeAt: "2026-11-02T09:00:00Z", working: true },
+    { id: "archived-only", name: "Zoe", you: false, activeAt: null, working: false },
+  ]);
+});
+
+it("scopes useSessionSummaries to rendered rows in board, list, and table views and updates on search or pagination", async () => {
+  const old = "2026-01-01T12:00:00Z";
+  const doneSessions = Array.from({ length: DONE_PAGE + 30 }, (_, index) =>
+    session(`done-${String(index).padStart(3, "0")}`, {
+      modified: new Date(Date.parse(old) + index * 60_000).toISOString(),
+      lastMessageAt: new Date(Date.parse(old) + index * 60_000).toISOString(),
+      hasMessages: true,
+      tabs: [{ ...session("x").tabs[0], status: "idle" }],
+    }),
+  );
+  const workingOne = session("working-live");
+  state.sessions = [workingOne, ...doneSessions];
+
+  render(<AgentDashboard />);
+  // Board view paginates Done to DONE_PAGE, so summaries only request working + visible Done page.
+  const boardCall = state.summaries.mock.calls.at(-1)!;
+  expect(boardCall[0]).toHaveLength(1 + DONE_PAGE);
+  expect(boardCall[1]).toBe(true);
+
+  // Clicking "Show 30 more" expands the visible board page and includes the newly visible rows.
+  fireEvent.click(screen.getByRole("button", { name: "Show 30 more" }));
+  expect(state.summaries.mock.calls.at(-1)![0]).toHaveLength(1 + DONE_PAGE + 30);
+
+  // Searching narrows summaries to the matching visible session only.
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search sessions" }), { target: { value: "done-000" } });
+  expect(state.summaries.mock.calls.at(-1)![0].map((item: SessionEntry) => item.id)).toEqual(["done-000"]);
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search sessions" }), { target: { value: "" } });
+
+  // List view excludes quiet Earlier (old idle) rows and requests only active/review rows.
+  await showView("List");
+  const listCall = state.summaries.mock.calls.at(-1)!;
+  expect(listCall[0].map((item: SessionEntry) => item.id)).toEqual(["working-live"]);
+  expect(listCall[1]).toBe(true);
+
+  // Table view displays no summaries at all.
+  await showView("Table");
+  const tableCall = state.summaries.mock.calls.at(-1)!;
+  expect(tableCall[0]).toEqual([]);
+  expect(tableCall[1]).toBe(false);
 });

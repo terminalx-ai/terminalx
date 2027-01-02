@@ -776,7 +776,7 @@ impl Sessions {
                 unique.dedup();
                 for tab in &unique { self.set_tab_unread(&tab.session_id, &tab.tab_id, unread)?; }
                 let ids: std::collections::HashSet<_> = unique.iter().map(|tab| tab.session_id.as_str()).collect();
-                Ok(crate::store::index::load()?.into_iter().filter(|session| ids.contains(session.id.as_str())).collect())
+                crate::store::index::matching(|session| ids.contains(session.id.as_str()))
             }
             Err(error) => Err(error),
         }

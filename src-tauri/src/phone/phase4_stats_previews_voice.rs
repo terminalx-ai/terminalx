@@ -924,7 +924,9 @@ fn sanitize_proc_sample(proc: &ProcSample) -> Value {
     })
 }
 
-fn sanitize_resource_snapshot(snapshot: &ResourceSnapshot) -> Value {
+/// `cpu` is how busy the whole computer is, 0 to 1, or none where it could not be measured. `totalCpuPercent` is another
+/// figure: what TerminalX and its agents use, in percent of one core.
+fn sanitize_resource_snapshot(snapshot: &ResourceSnapshot, cpu: Option<f64>) -> Value {
     let processes: Vec<Value> = snapshot
         .processes
         .iter()
@@ -938,6 +940,7 @@ fn sanitize_resource_snapshot(snapshot: &ResourceSnapshot) -> Value {
             "totalMemoryMb": bytes_to_mb(snapshot.host.total_bytes),
             "availableMemoryMb": bytes_to_mb(snapshot.host.available_bytes),
             "cores": snapshot.host.cores,
+            "cpuPercent": cpu.map(|share| (share * 1000.0).round() / 10.0),
         },
         "app": {
             "mainCpuPercent": snapshot.app.main_cpu_percent,
@@ -1017,17 +1020,18 @@ pub(crate) fn ports_list(connection: &MobileConnection, params: Value) -> Result
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    let sessions: Vec<index::SessionEntry> = if let Some(sid) = filter_sid {
-        let entry = index::get(sid)
-            .map_err(|_| rpc_err(RpcError::not_found("session not found")))?;
+    let stored = index::stored().ok();
+    let sessions: Vec<&index::SessionEntry> = if let Some(sid) = filter_sid {
+        let Some(entry) = stored.as_ref().and_then(|all| all.by_id(sid)) else {
+            return Err(rpc_err(RpcError::not_found("session not found")));
+        };
         connection.remember_active_session(sid);
         vec![entry]
     } else {
-        index::load()
+        stored
+            .as_ref()
+            .map(|all| all.iter().filter(|s| !s.archived).collect())
             .unwrap_or_default()
-            .into_iter()
-            .filter(|s| !s.archived)
-            .collect()
     };
 
     // Map each workspace port block to its owning session.
@@ -1441,7 +1445,7 @@ pub(crate) fn runtime_execute(
             let snapshot = manager
                 .resource_sample()
                 .map_err(|err| tag_err("internal", sanitize_text(&err.to_string())))?;
-            Ok(sanitize_resource_snapshot(&snapshot))
+            Ok(sanitize_resource_snapshot(&snapshot, crate::cloud_resources::processor_use()))
         }
         "killProcess" => {
             grant.driver()?;
@@ -1480,5 +1484,21 @@ pub(crate) fn runtime_execute(
             }))
         }
         other => bail!("Unsupported statsResources operation: {other}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_phone_is_told_how_busy_the_whole_computer_is_beside_what_terminalx_uses() {
+        let snapshot = ResourceSnapshot { total_cpu_percent: Some(140.0), ..ResourceSnapshot::default() };
+        let told = sanitize_resource_snapshot(&snapshot, Some(0.4237));
+        assert_eq!(told["host"]["cpuPercent"], json!(42.4));
+        // The older figure keeps its meaning for the phones that read it.
+        assert_eq!(told["totalCpuPercent"], json!(140.0));
+        // Not measured is said as such, never as an idle computer.
+        assert_eq!(sanitize_resource_snapshot(&snapshot, None)["host"]["cpuPercent"], Value::Null);
     }
 }

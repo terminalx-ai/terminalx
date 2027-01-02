@@ -41,10 +41,11 @@
 //! refreshed token lands in the reader's `auth.json`, a plugin cache in their
 //! `plugins`, exactly as they would if they had run `codex` themselves.
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -259,80 +260,404 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 // ------------------------------------------------------------------- rollouts
 
-const MAX_CACHED_ROLLOUTS: usize = 512;
+/// Maximum number of distinct Codex homes kept indexed simultaneously so
+/// short-lived test or isolated grant homes do not grow memory without bound.
+const MAX_CACHED_HOMES: usize = 64;
+/// Minimum age of a directory's mtime before trusting its cached listing
+/// without re-reading, avoiding coarse-mtime races on freshly created dirs.
+const DIR_STAMP_SETTLE_MS: u64 = 20;
 
-#[derive(Default)]
-struct RolloutCache {
-    tick: u64,
-    found: HashMap<(PathBuf, String), (PathBuf, u64)>,
+#[cfg(test)]
+static TEST_ROLLOUT_READ_DIRS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DirStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    nlink: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
 }
 
-fn rollout_cache() -> &'static Mutex<RolloutCache> {
-    static CACHE: OnceLock<Mutex<RolloutCache>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(RolloutCache::default()))
+fn dir_stamp(path: &Path) -> Option<DirStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_dir() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(DirStamp {
+            modified: meta.modified().ok(),
+            len: meta.len(),
+            ino: meta.ino(),
+            nlink: meta.nlink(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Some(DirStamp {
+            modified: meta.modified().ok(),
+            len: meta.len(),
+        })
+    }
+}
+
+fn dir_stamp_settled(stamp: DirStamp, scan_started: SystemTime) -> bool {
+    stamp
+        .modified
+        .is_some_and(|m| scan_started.duration_since(m).is_ok_and(|age| age >= Duration::from_millis(DIR_STAMP_SETTLE_MS)))
+}
+
+#[derive(Default)]
+struct DayIndex {
+    stamp: Option<DirStamp>,
+    settled: bool,
+    files: Vec<PathBuf>,
+}
+
+#[derive(Default)]
+struct MonthIndex {
+    stamp: Option<DirStamp>,
+    settled: bool,
+    days: BTreeMap<PathBuf, DayIndex>,
+}
+
+#[derive(Default)]
+struct YearIndex {
+    stamp: Option<DirStamp>,
+    settled: bool,
+    months: BTreeMap<PathBuf, MonthIndex>,
+}
+
+struct HomeRolloutIndex {
+    sessions_dir: PathBuf,
+    initialized: bool,
+    sessions_stamp: Option<DirStamp>,
+    sessions_settled: bool,
+    years: BTreeMap<PathBuf, YearIndex>,
+    by_id: HashMap<String, PathBuf>,
+}
+
+impl HomeRolloutIndex {
+    fn new(home: &Path) -> Self {
+        Self {
+            sessions_dir: home.join("sessions"),
+            initialized: false,
+            sessions_stamp: None,
+            sessions_settled: false,
+            years: BTreeMap::new(),
+            by_id: HashMap::new(),
+        }
+    }
+
+    fn invalidate_day(&mut self, day_dir: &Path) {
+        self.sessions_settled = false;
+        let month_dir = day_dir.parent();
+        let year_dir = month_dir.and_then(Path::parent);
+        if let Some(year_dir) = year_dir {
+            if let Some(year) = self.years.get_mut(year_dir) {
+                year.settled = false;
+                if let Some(month_dir) = month_dir {
+                    if let Some(month) = year.months.get_mut(month_dir) {
+                        month.settled = false;
+                        if let Some(day) = month.days.get_mut(day_dir) {
+                            day.stamp = None;
+                            day.settled = false;
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        for year in self.years.values_mut() {
+            year.settled = false;
+            for month in year.months.values_mut() {
+                month.settled = false;
+                if let Some(day) = month.days.get_mut(day_dir) {
+                    day.stamp = None;
+                    day.settled = false;
+                    return;
+                }
+            }
+        }
+    }
+
+    fn sync(&mut self) {
+        let scan_started = SystemTime::now();
+        let mut dirty = !self.initialized;
+
+        let cur_sessions = dir_stamp(&self.sessions_dir);
+        let Some(sessions_stamp) = cur_sessions else {
+            if !self.years.is_empty() || self.sessions_stamp.is_some() {
+                self.years.clear();
+                self.by_id.clear();
+                self.sessions_stamp = None;
+                self.sessions_settled = false;
+            }
+            self.initialized = true;
+            return;
+        };
+
+        if !self.initialized || self.sessions_stamp != Some(sessions_stamp) || !self.sessions_settled {
+            let children: HashSet<PathBuf> = read_dir_entries(&self.sessions_dir).into_iter().collect();
+            let before = self.years.len();
+            self.years.retain(|k, _| children.contains(k));
+            if self.years.len() != before {
+                dirty = true;
+            }
+            for child in children {
+                self.years.entry(child).or_insert_with(|| {
+                    dirty = true;
+                    YearIndex::default()
+                });
+            }
+            self.sessions_stamp = Some(sessions_stamp);
+            self.sessions_settled = dir_stamp_settled(sessions_stamp, scan_started);
+        }
+
+        let mut dead_years = Vec::new();
+        for (year_path, year_idx) in &mut self.years {
+            let cur_year = dir_stamp(year_path);
+            let Some(year_stamp) = cur_year else {
+                dead_years.push(year_path.clone());
+                dirty = true;
+                continue;
+            };
+            if year_idx.stamp != Some(year_stamp) || !year_idx.settled {
+                let children: HashSet<PathBuf> = read_dir_entries(year_path).into_iter().collect();
+                let before = year_idx.months.len();
+                year_idx.months.retain(|k, _| children.contains(k));
+                if year_idx.months.len() != before {
+                    dirty = true;
+                }
+                for child in children {
+                    year_idx.months.entry(child).or_insert_with(|| {
+                        dirty = true;
+                        MonthIndex::default()
+                    });
+                }
+                year_idx.stamp = Some(year_stamp);
+                year_idx.settled = dir_stamp_settled(year_stamp, scan_started);
+            }
+
+            let mut dead_months = Vec::new();
+            for (month_path, month_idx) in &mut year_idx.months {
+                let cur_month = dir_stamp(month_path);
+                let Some(month_stamp) = cur_month else {
+                    dead_months.push(month_path.clone());
+                    dirty = true;
+                    continue;
+                };
+                if month_idx.stamp != Some(month_stamp) || !month_idx.settled {
+                    let children: HashSet<PathBuf> = read_dir_entries(month_path).into_iter().collect();
+                    let before = month_idx.days.len();
+                    month_idx.days.retain(|k, _| children.contains(k));
+                    if month_idx.days.len() != before {
+                        dirty = true;
+                    }
+                    for child in children {
+                        month_idx.days.entry(child).or_insert_with(|| {
+                            dirty = true;
+                            DayIndex::default()
+                        });
+                    }
+                    month_idx.stamp = Some(month_stamp);
+                    month_idx.settled = dir_stamp_settled(month_stamp, scan_started);
+                }
+
+                let mut dead_days = Vec::new();
+                for (day_path, day_idx) in &mut month_idx.days {
+                    let cur_day = dir_stamp(day_path);
+                    let Some(day_stamp) = cur_day else {
+                        dead_days.push(day_path.clone());
+                        dirty = true;
+                        continue;
+                    };
+                    if day_idx.stamp != Some(day_stamp) || !day_idx.settled {
+                        day_idx.files = read_dir_desc(day_path);
+                        day_idx.stamp = Some(day_stamp);
+                        day_idx.settled = dir_stamp_settled(day_stamp, scan_started);
+                        dirty = true;
+                    }
+                }
+                for dead in dead_days {
+                    month_idx.days.remove(&dead);
+                }
+            }
+            for dead in dead_months {
+                year_idx.months.remove(&dead);
+            }
+        }
+        for dead in dead_years {
+            self.years.remove(&dead);
+        }
+
+        self.initialized = true;
+        if dirty {
+            self.rebuild_by_id();
+        }
+    }
+
+    fn rebuild_by_id(&mut self) {
+        self.by_id.clear();
+        for year in self.years.values().rev() {
+            for month in year.months.values().rev() {
+                for day in month.days.values().rev() {
+                    for file in &day.files {
+                        index_rollout_file(&mut self.by_id, file);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn is_codex_timestamp(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 19
+        && b[0].is_ascii_digit()
+        && b[1].is_ascii_digit()
+        && b[2].is_ascii_digit()
+        && b[3].is_ascii_digit()
+        && b[4] == b'-'
+        && b[5].is_ascii_digit()
+        && b[6].is_ascii_digit()
+        && b[7] == b'-'
+        && b[8].is_ascii_digit()
+        && b[9].is_ascii_digit()
+        && b[10] == b'T'
+        && b[11].is_ascii_digit()
+        && b[12].is_ascii_digit()
+        && b[13] == b'-'
+        && b[14].is_ascii_digit()
+        && b[15].is_ascii_digit()
+        && b[16] == b'-'
+        && b[17].is_ascii_digit()
+        && b[18].is_ascii_digit()
+}
+
+fn index_rollout_file(by_id: &mut HashMap<String, PathBuf>, path: &Path) {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let Some(stem) = name.strip_suffix(".jsonl") else {
+        return;
+    };
+    // Standard Codex rollout format: rollout-YYYY-MM-DDTHH-MM-SS-<session_id>.jsonl
+    if stem.len() > 28
+        && stem.starts_with("rollout-")
+        && is_codex_timestamp(&stem[8..27])
+        && stem.as_bytes()[27] == b'-'
+    {
+        by_id
+            .entry(stem[28..].to_string())
+            .or_insert_with(|| path.to_path_buf());
+        return;
+    }
+    // Non-standard rollout names (e.g. rollout-<id>.jsonl or rollout-x-<id>.jsonl):
+    // index every hyphen-delimited suffix so lookup preserves exact `-{session_id}.jsonl` matching.
+    for (idx, ch) in stem.char_indices() {
+        if ch == '-' && idx + 1 < stem.len() {
+            by_id
+                .entry(stem[idx + 1..].to_string())
+                .or_insert_with(|| path.to_path_buf());
+        }
+    }
+}
+
+#[derive(Default)]
+struct RolloutRegistry {
+    tick: u64,
+    homes: HashMap<PathBuf, (Arc<Mutex<HomeRolloutIndex>>, u64)>,
+}
+
+fn rollout_registry() -> &'static Mutex<RolloutRegistry> {
+    static CACHE: OnceLock<Mutex<RolloutRegistry>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(RolloutRegistry::default()))
+}
+
+fn home_index(home: &Path) -> Arc<Mutex<HomeRolloutIndex>> {
+    let mut reg = rollout_registry().lock().unwrap_or_else(|e| e.into_inner());
+    reg.tick = reg.tick.wrapping_add(1);
+    let tick = reg.tick;
+    if let Some((idx, used)) = reg.homes.get_mut(home) {
+        *used = tick;
+        return Arc::clone(idx);
+    }
+    if reg.homes.len() >= MAX_CACHED_HOMES {
+        if let Some(oldest) = reg
+            .homes
+            .iter()
+            .min_by_key(|(_, (_, used))| *used)
+            .map(|(k, _)| k.clone())
+        {
+            reg.homes.remove(&oldest);
+        }
+    }
+    let idx = Arc::new(Mutex::new(HomeRolloutIndex::new(home)));
+    reg.homes.insert(home.to_path_buf(), (Arc::clone(&idx), tick));
+    idx
 }
 
 /// The rollout file for a conversation, under `<home>/sessions/YYYY/MM/DD/`.
 /// The name ends `-<session id>.jsonl`, which is what identifies it; the
 /// timestamp in front only orders the directory.
 ///
-/// Walks date directories in reverse chronological order, short-circuiting on
-/// the first (newest) match, and caches hits with LRU eviction. Misses are not
-/// cached so newly created rollouts are immediately visible to fork, reset,
-/// handoff, and usage readers.
+/// Maintains a per-home directory-mtime-validated rollout index so unchanged
+/// date directories are never re-walked: hits resolve in O(1) via `HashMap`,
+/// misses validate directory stamps without `read_dir` on unchanged dirs, and
+/// newly created rollouts in existing or new `YYYY/MM/DD` dirs are found
+/// immediately.
 pub fn find_rollout(home: &Path, session_id: &str) -> Option<PathBuf> {
-    let key = (home.to_path_buf(), session_id.to_owned());
-    {
-        let mut cache = rollout_cache().lock().unwrap_or_else(|e| e.into_inner());
-        cache.tick = cache.tick.wrapping_add(1);
-        let tick = cache.tick;
-        if let Some((path, used)) = cache.found.get_mut(&key) {
-            let candidate = path.clone();
-            *used = tick;
-            drop(cache);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-            rollout_cache().lock().unwrap_or_else(|e| e.into_inner()).found.remove(&key);
+    let idx_arc = home_index(home);
+    let cached_hit = {
+        let idx = idx_arc.lock().unwrap_or_else(|e| e.into_inner());
+        if idx.initialized {
+            idx.by_id.get(session_id).cloned()
+        } else {
+            None
         }
+    };
+    if let Some(candidate) = cached_hit {
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        // Cached rollout disappeared or is no longer a regular file; re-sync its day and fall back.
+        let mut idx = idx_arc.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(parent) = candidate.parent() {
+            idx.invalidate_day(parent);
+        }
+        idx.by_id.remove(session_id);
+        idx.sync();
+        return idx.by_id.get(session_id).cloned();
     }
 
-    let suffix = format!("-{session_id}.jsonl");
-    let sessions = home.join("sessions");
-    let mut found: Option<PathBuf> = None;
-    'search: for year in read_dir_desc(&sessions) {
-        for month in read_dir_desc(&year) {
-            for day in read_dir_desc(&month) {
-                for file in read_dir_desc(&day) {
-                    if file.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&suffix)) {
-                        found = Some(file);
-                        break 'search;
-                    }
-                }
-            }
-        }
-    }
-    if let Some(ref path) = found {
-        let mut cache = rollout_cache().lock().unwrap_or_else(|e| e.into_inner());
-        cache.tick = cache.tick.wrapping_add(1);
-        let tick = cache.tick;
-        if !cache.found.contains_key(&key) && cache.found.len() >= MAX_CACHED_ROLLOUTS {
-            if let Some(oldest) = cache
-                .found
-                .iter()
-                .min_by_key(|(_, (_, used))| *used)
-                .map(|(k, _)| k.clone())
-            {
-                cache.found.remove(&oldest);
-            }
-        }
-        cache.found.insert(key, (path.clone(), tick));
-    }
-    found
+    let mut idx = idx_arc.lock().unwrap_or_else(|e| e.into_inner());
+    idx.sync();
+    idx.by_id.get(session_id).cloned()
+}
+
+fn read_dir_entries(path: &Path) -> Vec<PathBuf> {
+    #[cfg(test)]
+    TEST_ROLLOUT_READ_DIRS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect()
 }
 
 fn read_dir_desc(path: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    let mut v = read_dir_entries(path);
     v.sort_unstable_by(|a, b| b.cmp(a));
     v
 }
@@ -370,21 +695,20 @@ pub fn copy_rollout(managed: &Path, user: &Path, session_id: &str) -> Result<boo
     })();
     if copied.is_err() { let _ = std::fs::remove_file(&temporary); }
     copied.with_context(|| format!("copy {} into the managed Codex home", source.display()))?;
-    let mut cache = rollout_cache().lock().unwrap_or_else(|e| e.into_inner());
-    cache.tick = cache.tick.wrapping_add(1);
-    let tick = cache.tick;
-    let key = (managed.to_path_buf(), session_id.to_owned());
-    if !cache.found.contains_key(&key) && cache.found.len() >= MAX_CACHED_ROLLOUTS {
-        if let Some(oldest) = cache
-            .found
-            .iter()
-            .min_by_key(|(_, (_, used))| *used)
-            .map(|(k, _)| k.clone())
-        {
-            cache.found.remove(&oldest);
+    let idx_arc = home_index(managed);
+    let mut idx = idx_arc.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(parent) = target.parent() {
+        idx.invalidate_day(parent);
+    }
+    if idx.initialized {
+        let should_insert = idx
+            .by_id
+            .get(session_id)
+            .is_none_or(|existing| target >= *existing);
+        if should_insert {
+            idx.by_id.insert(session_id.to_owned(), target);
         }
     }
-    cache.found.insert(key, (target, tick));
     Ok(true)
 }
 
@@ -1341,7 +1665,65 @@ url = "https://example.test/mcp"
         let file = day.join(format!("rollout-2026-12-30T10-00-00-{sid}.jsonl"));
         std::fs::write(&file, "{}\n").unwrap();
         assert_eq!(find_rollout(&home, &sid).as_deref(), Some(file.as_path()));
-        // Repeated lookup hits LRU cache.
+        // Repeated lookup hits index cache.
         assert_eq!(find_rollout(&home, &sid).as_deref(), Some(file.as_path()));
+
+        // Creating a rollout in a brand-new YYYY/MM/DD date directory is also found immediately.
+        let sid_new_dir = format!("new-day-{}", uuid::Uuid::new_v4());
+        assert!(find_rollout(&home, &sid_new_dir).is_none());
+        let new_day = home.join("sessions/2027/01/02");
+        std::fs::create_dir_all(&new_day).unwrap();
+        let new_file = new_day.join(format!("rollout-2027-01-02T09-15-00-{sid_new_dir}.jsonl"));
+        std::fs::write(&new_file, "{}\n").unwrap();
+        assert_eq!(find_rollout(&home, &sid_new_dir).as_deref(), Some(new_file.as_path()));
+    }
+
+    #[test]
+    fn find_rollout_missing_id_does_not_rescan_unchanged_directories_and_scales_past_600_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("codex-many");
+        let mut expected = Vec::with_capacity(650);
+        for d in 0..20 {
+            let day = home.join(format!("sessions/2026/11/{:02}", d + 1));
+            std::fs::create_dir_all(&day).unwrap();
+            for k in 0..33 {
+                let idx = d * 33 + k;
+                if idx >= 650 {
+                    break;
+                }
+                let sid = format!("019a0000-0000-7000-8000-{idx:012}");
+                let file = day.join(format!("rollout-2026-11-{:02}T10-00-00-{sid}.jsonl", d + 1));
+                std::fs::write(&file, "{}\n").unwrap();
+                expected.push((sid, file));
+            }
+        }
+        // Let directory mtimes settle past DIR_STAMP_SETTLE_MS.
+        std::thread::sleep(Duration::from_millis(DIR_STAMP_SETTLE_MS + 15));
+
+        // Initial lookup builds the per-home rollout index in a single pass.
+        assert_eq!(find_rollout(&home, &expected[0].0).as_deref(), Some(expected[0].1.as_path()));
+
+        let reads_before = TEST_ROLLOUT_READ_DIRS.load(std::sync::atomic::Ordering::Relaxed);
+        // All 650 tabs resolve from the index without thrashing or rescanning any directory.
+        for (sid, path) in &expected {
+            assert_eq!(find_rollout(&home, sid).as_deref(), Some(path.as_path()));
+        }
+        // Repeated misses against unchanged directories perform zero read_dir calls.
+        for m in 0..25 {
+            assert!(find_rollout(&home, &format!("missing-{m:04}")).is_none());
+        }
+        let reads_after = TEST_ROLLOUT_READ_DIRS.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            reads_after, reads_before,
+            "warm hits across 650 tabs and misses on unchanged dirs must perform zero read_dir calls"
+        );
+
+        // Even after settled misses, adding a new rollout in an existing settled day dir is found immediately.
+        let late_sid = "019a0000-0000-7000-8000-999999999999";
+        let late_file = home
+            .join("sessions/2026/11/05")
+            .join(format!("rollout-2026-11-05T12-30-00-{late_sid}.jsonl"));
+        std::fs::write(&late_file, "{}\n").unwrap();
+        assert_eq!(find_rollout(&home, late_sid).as_deref(), Some(late_file.as_path()));
     }
 }

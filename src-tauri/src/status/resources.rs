@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 #[cfg(unix)]
 use std::process::Command;
 use std::sync::Mutex;
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -224,19 +224,19 @@ fn ps_table() -> Result<ProcessTable> {
     Ok(parse_ps(&String::from_utf8_lossy(&output.stdout)))
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 fn sysctl_u64(name: &str) -> Option<u64> {
     let output = Command::new("/usr/sbin/sysctl").args(["-n", name]).output().ok()?;
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().parse().ok()).flatten()
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 fn host_total() -> Option<u64> {
     static TOTAL: OnceLock<Option<u64>> = OnceLock::new();
     *TOTAL.get_or_init(|| sysctl_u64("hw.memsize"))
 }
 
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn parse_vm_available(input: &str) -> Option<u64> {
     let page_size = input.lines().next()?.split("page size of ").nth(1)?.split_whitespace().next()?.parse::<u64>().ok()?;
     let wanted = ["Pages free", "Pages inactive", "Pages speculative"];
@@ -250,15 +250,15 @@ fn parse_vm_available(input: &str) -> Option<u64> {
 /// This Mac's memory as `(total, available)` in bytes, as Activity Monitor
 /// counts what is free (free, inactive and speculative pages), for a
 /// machine's `lifecycle.resources` (PRO-350).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(target_os = "macos")]
 pub(crate) fn host_memory() -> Option<(u64, u64)> {
     let sample = host_sample();
     Some((sample.total_bytes?, sample.available_bytes?))
 }
 
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 fn host_sample() -> HostSample {
-    let memory = crate::win::process::memory();
+    let memory = crate::cloud_resources::machine_memory();
     HostSample {
         total_bytes: memory.map(|(total, _)| total),
         available_bytes: memory.map(|(_, available)| available),
@@ -266,7 +266,7 @@ fn host_sample() -> HostSample {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 fn host_sample() -> HostSample {
     let available_bytes = Command::new("/usr/bin/vm_stat")
         .output()
@@ -601,6 +601,14 @@ mod tests {
     fn vm_stat_available_memory_uses_page_size() {
         let fixture = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 10.\nPages inactive: 20.\nPages speculative: 3.\n";
         assert_eq!(parse_vm_available(fixture), Some(33 * 16_384));
+    }
+
+    #[test]
+    fn the_computers_memory_is_measured_on_every_system() {
+        let host = host_sample();
+        let (total, available) = (host.total_bytes.expect("total"), host.available_bytes.expect("available"));
+        assert!(available > 0 && available <= total, "{host:?}");
+        assert!(host.cores >= 1);
     }
 
     #[test]

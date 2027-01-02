@@ -10,8 +10,8 @@
  * mobile diff UX patterns.
  */
 import { typography } from "@mobile/ui/typography";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View, useColorScheme } from "react-native";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { FlatList, Pressable, ScrollView, StyleSheet, Text, View, useColorScheme } from "react-native";
 import { Check } from "lucide-react-native";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import {
@@ -38,6 +38,7 @@ import {
   tokenizeCodeLine,
   type CodeLineTone,
   type CodeRow,
+  type SyntaxTokenKind,
 } from "./CodeView";
 import { ImageDiffView, isImagePath } from "./ImageDiffView";
 import { InlineCommentBubble } from "./review/InlineCommentBubble";
@@ -191,7 +192,7 @@ export function buildDiffFromContents(
   const beforeLines = splitSourceLines(before);
   const afterLines = splitSourceLines(after);
 
-  // LCS DP over lines (falls back to prefix/suffix diff for very large files to stay O(N)).
+  // Linear-space Myers diff over lines with a bounded fallback for pathological rewrites.
   const ops = computeLineOps(beforeLines, afterLines);
   let additions = 0;
   let deletions = 0;
@@ -271,61 +272,305 @@ export function buildDiffFromContents(
   };
 }
 
-function computeLineOps(a: string[], b: string[]): { kind: DiffLineKind; text: string }[] {
-  const n = a.length;
-  const m = b.length;
+/**
+ * Maximum edit distance explored by linear-space Myers before degrading to
+ * delete-all + add-all on the differing middle region (matches `src/lib/diff.ts`).
+ */
+const MYERS_MAX_D = 2000;
 
-  // Strip common prefix and suffix first for fast O(N) common cases.
-  let prefix = 0;
-  while (prefix < n && prefix < m && a[prefix] === b[prefix]) prefix += 1;
-  let suffix = 0;
-  while (suffix < n - prefix && suffix < m - prefix && a[n - 1 - suffix] === b[m - 1 - suffix]) {
-    suffix += 1;
-  }
+interface LineOp {
+  kind: DiffLineKind;
+  text: string;
+}
 
-  const midA = a.slice(prefix, n - suffix);
-  const midB = b.slice(prefix, m - suffix);
-  const out: { kind: DiffLineKind; text: string }[] = [];
+interface MiddleSnake {
+  xStart: number;
+  yStart: number;
+  xEnd: number;
+  yEnd: number;
+  editBefore: boolean;
+  editKind: "del" | "add";
+  leftBudget: number;
+  rightBudget: number;
+}
 
-  for (let i = 0; i < prefix; i++) out.push({ kind: "context", text: a[i] });
+/**
+ * Finds a middle snake of an optimal edit script between `a[aStart..aEnd]` and
+ * `b[bStart..bEnd]` using Myers' O((N + M) · D) linear-space bidirectional
+ * search (counterpart to desktop `src/lib/diff.ts`). Returns `null` when the
+ * shortest edit distance exceeds `maxD`.
+ *
+ * Precondition: `aEnd > aStart`, `bEnd > bStart`, and common prefix/suffix have
+ * already been stripped (`a[aStart] !== b[bStart]`, `a[aEnd-1] !== b[bEnd-1]`).
+ */
+function findMiddleSnake(
+  a: string[],
+  aStart: number,
+  aEnd: number,
+  b: string[],
+  bStart: number,
+  bEnd: number,
+  maxD: number,
+  vf: Int32Array,
+  vb: Int32Array,
+): MiddleSnake | null {
+  const n = aEnd - aStart;
+  const m = bEnd - bStart;
+  const delta = n - m;
+  const odd = (delta & 1) !== 0;
+  const limit = Math.min(Math.ceil((n + m) / 2), Math.ceil(maxD / 2));
+  const offset = limit + 1;
 
-  if (midA.length * midB.length > 250_000) {
-    // Bounded fallback for gigantic files so mobile UI never stalls.
-    for (const line of midA) out.push({ kind: "del", text: line });
-    for (const line of midB) out.push({ kind: "add", text: line });
-  } else {
-    const rows = midA.length + 1;
-    const cols = midB.length + 1;
-    const dp = new Int32Array(rows * cols);
-    for (let i = midA.length - 1; i >= 0; i--) {
-      for (let j = midB.length - 1; j >= 0; j--) {
-        if (midA[i] === midB[j]) {
-          dp[i * cols + j] = dp[(i + 1) * cols + (j + 1)] + 1;
-        } else {
-          dp[i * cols + j] = Math.max(dp[(i + 1) * cols + j], dp[i * cols + (j + 1)]);
+  // d = 0: prefix/suffix are already stripped so both snakes have length 0.
+  vf[offset] = 0;
+  vb[offset] = 0;
+
+  for (let d = 1; d <= limit; d++) {
+    // Forward step reaches edit distance d (overlap gives total distance 2d - 1).
+    if (2 * d - 1 <= maxD) {
+      for (let k = -d; k <= d; k += 2) {
+        let downValid = false;
+        let downX = -1;
+        if (k !== d) {
+          const prevX = vf[k + 1 + offset];
+          if (prevX >= 0 && prevX <= n && prevX - k <= m) {
+            downValid = true;
+            downX = prevX;
+          }
+        }
+        let rightValid = false;
+        let rightX = -1;
+        if (k !== -d) {
+          const prevX = vf[k - 1 + offset];
+          if (prevX >= 0 && prevX + 1 <= n && prevX + 1 - k <= m) {
+            rightValid = true;
+            rightX = prevX + 1;
+          }
+        }
+        if (!downValid && !rightValid) {
+          vf[k + offset] = -1;
+          continue;
+        }
+        const down = downValid && (!rightValid || downX >= rightX);
+        const xStart = down ? downX : rightX;
+        const yStart = xStart - k;
+        let x = xStart;
+        let y = yStart;
+        while (x < n && y < m && a[aStart + x] === b[bStart + y]) {
+          x += 1;
+          y += 1;
+        }
+        vf[k + offset] = x;
+
+        if (odd) {
+          const c = delta - k;
+          if (c >= -(d - 1) && c <= d - 1) {
+            const bu = vb[c + offset];
+            if (bu >= 0 && x + bu >= n) {
+              return {
+                xStart,
+                yStart,
+                xEnd: x,
+                yEnd: y,
+                editBefore: true,
+                editKind: down ? "add" : "del",
+                leftBudget: d - 1,
+                rightBudget: d - 1,
+              };
+            }
+          }
         }
       }
     }
-    let i = 0;
-    let j = 0;
-    while (i < midA.length && j < midB.length) {
-      if (midA[i] === midB[j]) {
-        out.push({ kind: "context", text: midA[i] });
-        i += 1;
-        j += 1;
-      } else if (dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)]) {
-        out.push({ kind: "del", text: midA[i] });
-        i += 1;
-      } else {
-        out.push({ kind: "add", text: midB[j] });
-        j += 1;
+
+    // Backward step reaches edit distance d (overlap gives total distance 2d).
+    if (2 * d <= maxD) {
+      for (let c = -d; c <= d; c += 2) {
+        let upValid = false;
+        let upU = -1;
+        if (c !== d) {
+          const prevU = vb[c + 1 + offset];
+          if (prevU >= 0 && prevU <= n && prevU - c <= m) {
+            upValid = true;
+            upU = prevU;
+          }
+        }
+        let leftValid = false;
+        let leftU = -1;
+        if (c !== -d) {
+          const prevU = vb[c - 1 + offset];
+          if (prevU >= 0 && prevU + 1 <= n && prevU + 1 - c <= m) {
+            leftValid = true;
+            leftU = prevU + 1;
+          }
+        }
+        if (!upValid && !leftValid) {
+          vb[c + offset] = -1;
+          continue;
+        }
+        const up = upValid && (!leftValid || upU >= leftU);
+        const uStart = up ? upU : leftU;
+        const vStart = uStart - c;
+        let u = uStart;
+        let v = vStart;
+        while (u < n && v < m && a[aEnd - 1 - u] === b[bEnd - 1 - v]) {
+          u += 1;
+          v += 1;
+        }
+        vb[c + offset] = u;
+
+        if (!odd) {
+          const k = delta - c;
+          if (k >= -d && k <= d) {
+            const fx = vf[k + offset];
+            if (fx >= 0 && fx + u >= n) {
+              return {
+                xStart: n - u,
+                yStart: m - v,
+                xEnd: n - uStart,
+                yEnd: m - vStart,
+                editBefore: false,
+                editKind: up ? "add" : "del",
+                leftBudget: d,
+                rightBudget: d - 1,
+              };
+            }
+          }
+        }
       }
     }
-    while (i < midA.length) out.push({ kind: "del", text: midA[i++] });
-    while (j < midB.length) out.push({ kind: "add", text: midB[j++] });
   }
 
-  for (let i = n - suffix; i < n; i++) out.push({ kind: "context", text: a[i] });
+  return null;
+}
+
+function diffSliceMyers(
+  a: string[],
+  aStart: number,
+  aEnd: number,
+  b: string[],
+  bStart: number,
+  bEnd: number,
+  maxD: number,
+  vf: Int32Array,
+  vb: Int32Array,
+  out: LineOp[],
+): void {
+  // Trim common prefix and suffix on every subproblem so large unchanged spans cost O(1) space.
+  let prefix = 0;
+  const maxCommon = Math.min(aEnd - aStart, bEnd - bStart);
+  while (prefix < maxCommon && a[aStart + prefix] === b[bStart + prefix]) {
+    prefix += 1;
+  }
+  for (let i = 0; i < prefix; i++) {
+    out.push({ kind: "context", text: a[aStart + i] });
+  }
+  aStart += prefix;
+  bStart += prefix;
+
+  let suffix = 0;
+  const maxTail = Math.min(aEnd - aStart, bEnd - bStart);
+  while (suffix < maxTail && a[aEnd - 1 - suffix] === b[bEnd - 1 - suffix]) {
+    suffix += 1;
+  }
+  const midAEnd = aEnd - suffix;
+  const midBEnd = bEnd - suffix;
+
+  const n = midAEnd - aStart;
+  const m = midBEnd - bStart;
+
+  if (n === 0) {
+    for (let j = bStart; j < midBEnd; j++) out.push({ kind: "add", text: b[j] });
+  } else if (m === 0) {
+    for (let i = aStart; i < midAEnd; i++) out.push({ kind: "del", text: a[i] });
+  } else {
+    const snake = maxD >= 1 ? findMiddleSnake(a, aStart, midAEnd, b, bStart, midBEnd, maxD, vf, vb) : null;
+    if (!snake) {
+      for (let i = aStart; i < midAEnd; i++) out.push({ kind: "del", text: a[i] });
+      for (let j = bStart; j < midBEnd; j++) out.push({ kind: "add", text: b[j] });
+    } else if (snake.editBefore) {
+      const leftAEnd = aStart + (snake.editKind === "del" ? snake.xStart - 1 : snake.xStart);
+      const leftBEnd = bStart + (snake.editKind === "add" ? snake.yStart - 1 : snake.yStart);
+      diffSliceMyers(a, aStart, leftAEnd, b, bStart, leftBEnd, snake.leftBudget, vf, vb, out);
+      if (snake.editKind === "del") {
+        out.push({ kind: "del", text: a[leftAEnd] });
+      } else {
+        out.push({ kind: "add", text: b[leftBEnd] });
+      }
+      for (let i = snake.xStart; i < snake.xEnd; i++) {
+        out.push({ kind: "context", text: a[aStart + i] });
+      }
+      diffSliceMyers(a, aStart + snake.xEnd, midAEnd, b, bStart + snake.yEnd, midBEnd, snake.rightBudget, vf, vb, out);
+    } else {
+      diffSliceMyers(a, aStart, aStart + snake.xStart, b, bStart, bStart + snake.yStart, snake.leftBudget, vf, vb, out);
+      for (let i = snake.xStart; i < snake.xEnd; i++) {
+        out.push({ kind: "context", text: a[aStart + i] });
+      }
+      if (snake.editKind === "del") {
+        out.push({ kind: "del", text: a[aStart + snake.xEnd] });
+        diffSliceMyers(a, aStart + snake.xEnd + 1, midAEnd, b, bStart + snake.yEnd, midBEnd, snake.rightBudget, vf, vb, out);
+      } else {
+        out.push({ kind: "add", text: b[bStart + snake.yEnd] });
+        diffSliceMyers(a, aStart + snake.xEnd, midAEnd, b, bStart + snake.yEnd + 1, midBEnd, snake.rightBudget, vf, vb, out);
+      }
+    }
+  }
+
+  for (let i = 0; i < suffix; i++) {
+    out.push({ kind: "context", text: a[midAEnd + i] });
+  }
+}
+
+/**
+ * Places deletions before additions inside each contiguous non-context run so
+ * unified hunks match git output and split view aligns replacements side-by-side.
+ */
+function normalizeChangeRuns(ops: LineOp[]): void {
+  let i = 0;
+  while (i < ops.length) {
+    if (ops[i].kind === "context") {
+      i += 1;
+      continue;
+    }
+    const start = i;
+    let seenAdd = false;
+    let needsSort = false;
+    while (i < ops.length && ops[i].kind !== "context") {
+      if (ops[i].kind === "add") seenAdd = true;
+      else if (seenAdd) needsSort = true;
+      i += 1;
+    }
+    if (needsSort) {
+      const dels: LineOp[] = [];
+      const adds: LineOp[] = [];
+      for (let k = start; k < i; k++) {
+        if (ops[k].kind === "del") dels.push(ops[k]);
+        else adds.push(ops[k]);
+      }
+      let pos = start;
+      for (const op of dels) ops[pos++] = op;
+      for (const op of adds) ops[pos++] = op;
+    }
+  }
+}
+
+function computeLineOps(a: string[], b: string[], maxD = MYERS_MAX_D): LineOp[] {
+  const out: LineOp[] = [];
+  if (a.length === 0) {
+    for (let j = 0; j < b.length; j++) out.push({ kind: "add", text: b[j] });
+    return out;
+  }
+  if (b.length === 0) {
+    for (let i = 0; i < a.length; i++) out.push({ kind: "del", text: a[i] });
+    return out;
+  }
+  const budget = Math.min(a.length + b.length, maxD);
+  const halfMax = Math.ceil(budget / 2);
+  const bufSize = 2 * halfMax + 3;
+  const vf = new Int32Array(bufSize);
+  const vb = new Int32Array(bufSize);
+  diffSliceMyers(a, 0, a.length, b, 0, b.length, budget, vf, vb, out);
+  normalizeChangeRuns(out);
   return out;
 }
 
@@ -358,7 +603,6 @@ export function buildUnifiedDiffRows(
     language?: string | null;
   },
 ): CodeRow[] {
-  const language = options.language ?? detectLanguageFromPath(diff.path);
   const expanded = options.expandedGapIds ?? new Set<string>();
   const rows: CodeRow[] = [];
 
@@ -385,7 +629,6 @@ export function buildUnifiedDiffRows(
             oldNumber,
             newNumber,
             text,
-            tokens: tokenizeCodeLine(text, language),
             sign: " ",
             tone: null,
             dim: true,
@@ -415,7 +658,6 @@ export function buildUnifiedDiffRows(
         oldNumber: line.oldNumber,
         newNumber: line.newNumber,
         text: line.text,
-        tokens: tokenizeCodeLine(line.text, language),
         sign: line.kind === "add" ? "+" : line.kind === "del" ? "−" : " ",
         tone: line.kind === "add" ? options.tones.add : line.kind === "del" ? options.tones.del : null,
         dim: line.kind === "context",
@@ -441,7 +683,6 @@ export function buildUnifiedDiffRows(
           oldNumber,
           newNumber,
           text,
-          tokens: tokenizeCodeLine(text, language),
           sign: " ",
           tone: null,
           dim: true,
@@ -605,7 +846,6 @@ export async function loadWorkspaceFileRows(
     id: `${file.path}:${index + 1}`,
     number: index + 1,
     text,
-    tokens: tokenizeCodeLine(text, language),
   }));
   return { file, rows, language };
 }
@@ -802,10 +1042,10 @@ export function DiffViewer({
 
   const unifiedRows = useMemo(
     () =>
-      resolvedDiff
+      resolvedDiff && mode === "unified"
         ? buildUnifiedDiffRows(resolvedDiff, { tones, expandedGapIds: expandedGaps, language })
         : [],
-    [resolvedDiff, tones, expandedGaps, language],
+    [resolvedDiff, mode, tones, expandedGaps, language],
   );
 
   const splitPairs = useMemo(
@@ -813,7 +1053,10 @@ export function DiffViewer({
     [resolvedDiff, mode, expandedGaps],
   );
 
-  const fileTree = useMemo(() => (files ? buildChangedFileTree(files) : []), [files]);
+  const fileTree = useMemo(
+    () => (treeOpen && files ? buildChangedFileTree(files) : []),
+    [treeOpen, files],
+  );
   const activePath = activeFile?.path || resolvedDiff?.path || path || "";
 
   useEffect(() => {
@@ -1195,7 +1438,149 @@ function FileTreeBranch({
   );
 }
 
-function SplitDiffSurface({
+const SPLIT_ROW_HEIGHT = 21;
+const SPLIT_HUNK_HEIGHT = 30;
+const SPLIT_PANE_WIDTH = 296;
+const SPLIT_ROW_WIDTH = SPLIT_PANE_WIDTH * 2;
+
+const splitPairKeyExtractor = (pair: SplitDiffPair) => pair.id;
+
+const SplitDiffRow = memo(function SplitDiffRow({
+  pair,
+  tones,
+  syntaxColors,
+  language,
+  borderColor,
+  raisedColor,
+  mutedColor,
+  accentColor,
+  onExpandGap,
+}: {
+  pair: SplitDiffPair;
+  tones: DiffTones;
+  syntaxColors: Record<SyntaxTokenKind, string>;
+  language: string | null;
+  borderColor: string;
+  raisedColor: string;
+  mutedColor: string;
+  accentColor: string;
+  onExpandGap: (gapId: string) => void;
+}) {
+  const leftTokens = useMemo(
+    () => (pair.left ? tokenizeCodeLine(pair.left.text, language) : null),
+    [pair.left, language],
+  );
+  const rightTokens = useMemo(() => {
+    if (!pair.right) return null;
+    if (pair.right === pair.left) return leftTokens;
+    return tokenizeCodeLine(pair.right.text, language);
+  }, [pair.left, pair.right, leftTokens, language]);
+
+  if (pair.expandable) {
+    const label = `Expand ${pair.expandable.hiddenCount} hidden line${pair.expandable.hiddenCount === 1 ? "" : "s"}`;
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        testID={`expand-gap-${pair.expandable.gapId}`}
+        onPress={() => onExpandGap(pair.expandable!.gapId)}
+        style={[styles.splitHunk, { backgroundColor: raisedColor, borderColor }]}
+      >
+        <Text numberOfLines={1} style={[styles.splitExpandText, { color: accentColor }]}>
+          ⋯ {label}
+        </Text>
+      </Pressable>
+    );
+  }
+  if (pair.hunkHeader) {
+    return (
+      <View style={[styles.splitHunk, { backgroundColor: raisedColor, borderColor }]}>
+        <Text numberOfLines={1} style={[styles.splitHunkText, { color: mutedColor }]}>
+          {pair.hunkHeader}
+        </Text>
+      </View>
+    );
+  }
+
+  const leftTone = pair.left?.kind === "del" ? tones.del : null;
+  const rightTone = pair.right?.kind === "add" ? tones.add : null;
+  const leftEmpty = pair.left === null;
+  const rightEmpty = pair.right === null;
+  return (
+    <View style={styles.splitRow}>
+      <View
+        style={[
+          styles.splitPane,
+          { borderColor },
+          leftTone ? { backgroundColor: leftTone.row } : leftEmpty ? { backgroundColor: raisedColor } : undefined,
+        ]}
+      >
+        <View
+          style={[
+            styles.splitGutter,
+            { borderRightColor: borderColor },
+            leftTone ? { backgroundColor: leftTone.gutter } : undefined,
+          ]}
+        >
+          <Text style={[styles.splitNum, { color: leftTone ? leftTone.fg : mutedColor }]}>
+            {pair.left?.oldNumber ?? ""}
+          </Text>
+          <Text style={[styles.splitSign, { color: leftTone ? leftTone.fg : mutedColor }]}>
+            {pair.left?.kind === "del" ? "−" : " "}
+          </Text>
+        </View>
+        <Text
+          numberOfLines={1}
+          style={[styles.splitCode, pair.left?.kind === "context" ? styles.splitDim : undefined]}
+        >
+          {leftTokens
+            ? leftTokens.map((token, idx) => (
+                <Text key={idx} style={{ color: syntaxColors[token.kind] }}>
+                  {token.text}
+                </Text>
+              ))
+            : " "}
+        </Text>
+      </View>
+      <View
+        style={[
+          styles.splitPane,
+          { borderColor },
+          rightTone ? { backgroundColor: rightTone.row } : rightEmpty ? { backgroundColor: raisedColor } : undefined,
+        ]}
+      >
+        <View
+          style={[
+            styles.splitGutter,
+            { borderRightColor: borderColor },
+            rightTone ? { backgroundColor: rightTone.gutter } : undefined,
+          ]}
+        >
+          <Text style={[styles.splitNum, { color: rightTone ? rightTone.fg : mutedColor }]}>
+            {pair.right?.newNumber ?? ""}
+          </Text>
+          <Text style={[styles.splitSign, { color: rightTone ? rightTone.fg : mutedColor }]}>
+            {pair.right?.kind === "add" ? "+" : " "}
+          </Text>
+        </View>
+        <Text
+          numberOfLines={1}
+          style={[styles.splitCode, pair.right?.kind === "context" ? styles.splitDim : undefined]}
+        >
+          {rightTokens
+            ? rightTokens.map((token, idx) => (
+                <Text key={idx} style={{ color: syntaxColors[token.kind] }}>
+                  {token.text}
+                </Text>
+              ))
+            : " "}
+        </Text>
+      </View>
+    </View>
+  );
+});
+
+const SplitDiffSurface = memo(function SplitDiffSurface({
   pairs,
   tones,
   isLight,
@@ -1210,114 +1595,65 @@ function SplitDiffSurface({
 }) {
   const { palette } = useTheme();
   const syntaxColors = isLight ? LIGHT_SYNTAX : DARK_SYNTAX;
+
+  const offsets = useMemo(() => {
+    const out = new Int32Array(pairs.length + 1);
+    for (let i = 0; i < pairs.length; i++) {
+      const pair = pairs[i];
+      out[i + 1] = out[i] + (pair.hunkHeader || pair.expandable ? SPLIT_HUNK_HEIGHT : SPLIT_ROW_HEIGHT);
+    }
+    return out;
+  }, [pairs]);
+
+  const getItemLayout = useCallback(
+    (_data: ArrayLike<SplitDiffPair> | null | undefined, index: number) => ({
+      length: (offsets[index + 1] ?? offsets[offsets.length - 1]) - (offsets[index] ?? 0),
+      offset: offsets[index] ?? 0,
+      index,
+    }),
+    [offsets],
+  );
+
+  const renderPair = useCallback(
+    ({ item }: { item: SplitDiffPair }) => (
+      <SplitDiffRow
+        pair={item}
+        tones={tones}
+        syntaxColors={syntaxColors}
+        language={language}
+        borderColor={palette.border}
+        raisedColor={palette.raised}
+        mutedColor={palette.muted}
+        accentColor={palette.accent}
+        onExpandGap={onExpandGap}
+      />
+    ),
+    [
+      tones,
+      syntaxColors,
+      language,
+      palette.border,
+      palette.raised,
+      palette.muted,
+      palette.accent,
+      onExpandGap,
+    ],
+  );
+
   return (
-    <ScrollView accessibilityLabel="Split diff" style={styles.splitScroll}>
-      <ScrollView horizontal>
-        <View>
-          {pairs.map((pair) => {
-            if (pair.expandable) {
-              const label = `Expand ${pair.expandable.hiddenCount} hidden line${pair.expandable.hiddenCount === 1 ? "" : "s"}`;
-              return (
-                <Pressable
-                  key={pair.id}
-                  accessibilityRole="button"
-                  accessibilityLabel={label}
-                  onPress={() => onExpandGap(pair.expandable!.gapId)}
-                  style={[styles.splitHunk, { backgroundColor: palette.raised, borderColor: palette.border }]}
-                >
-                  <Text style={[styles.splitExpandText, { color: palette.accent }]}>⋯ {label}</Text>
-                </Pressable>
-              );
-            }
-            if (pair.hunkHeader) {
-              return (
-                <View key={pair.id} style={[styles.splitHunk, { backgroundColor: palette.raised, borderColor: palette.border }]}>
-                  <Text style={[styles.splitHunkText, { color: palette.muted }]}>{pair.hunkHeader}</Text>
-                </View>
-              );
-            }
-            const leftTone = pair.left?.kind === "del" ? tones.del : null;
-            const rightTone = pair.right?.kind === "add" ? tones.add : null;
-            const leftEmpty = pair.left === null;
-            const rightEmpty = pair.right === null;
-            return (
-              <View key={pair.id} style={styles.splitRow}>
-                <View
-                  style={[
-                    styles.splitPane,
-                    { borderColor: palette.border },
-                    leftTone ? { backgroundColor: leftTone.row } : leftEmpty ? { backgroundColor: palette.raised } : undefined,
-                  ]}
-                >
-                  <View
-                    style={[
-                      styles.splitGutter,
-                      { borderRightColor: palette.border },
-                      leftTone ? { backgroundColor: leftTone.gutter } : undefined,
-                    ]}
-                  >
-                    <Text style={[styles.splitNum, { color: leftTone ? leftTone.fg : palette.muted }]}>
-                      {pair.left?.oldNumber ?? ""}
-                    </Text>
-                    <Text style={[styles.splitSign, { color: leftTone ? leftTone.fg : palette.muted }]}>
-                      {pair.left?.kind === "del" ? "−" : " "}
-                    </Text>
-                  </View>
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.splitCode, pair.left?.kind === "context" ? styles.splitDim : undefined]}
-                  >
-                    {pair.left
-                      ? tokenizeCodeLine(pair.left.text, language).map((token, idx) => (
-                          <Text key={idx} style={{ color: syntaxColors[token.kind] }}>
-                            {token.text}
-                          </Text>
-                        ))
-                      : " "}
-                  </Text>
-                </View>
-                <View
-                  style={[
-                    styles.splitPane,
-                    { borderColor: palette.border },
-                    rightTone ? { backgroundColor: rightTone.row } : rightEmpty ? { backgroundColor: palette.raised } : undefined,
-                  ]}
-                >
-                  <View
-                    style={[
-                      styles.splitGutter,
-                      { borderRightColor: palette.border },
-                      rightTone ? { backgroundColor: rightTone.gutter } : undefined,
-                    ]}
-                  >
-                    <Text style={[styles.splitNum, { color: rightTone ? rightTone.fg : palette.muted }]}>
-                      {pair.right?.newNumber ?? ""}
-                    </Text>
-                    <Text style={[styles.splitSign, { color: rightTone ? rightTone.fg : palette.muted }]}>
-                      {pair.right?.kind === "add" ? "+" : " "}
-                    </Text>
-                  </View>
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.splitCode, pair.right?.kind === "context" ? styles.splitDim : undefined]}
-                  >
-                    {pair.right
-                      ? tokenizeCodeLine(pair.right.text, language).map((token, idx) => (
-                          <Text key={idx} style={{ color: syntaxColors[token.kind] }}>
-                            {token.text}
-                          </Text>
-                        ))
-                      : " "}
-                  </Text>
-                </View>
-              </View>
-            );
-          })}
-        </View>
-      </ScrollView>
+    <ScrollView horizontal accessibilityLabel="Split diff" style={styles.splitScroll}>
+      <FlatList
+        data={pairs}
+        keyExtractor={splitPairKeyExtractor}
+        renderItem={renderPair}
+        getItemLayout={getItemLayout}
+        initialNumToRender={40}
+        maxToRenderPerBatch={40}
+        windowSize={11}
+      />
     </ScrollView>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
@@ -1376,9 +1712,9 @@ const styles = StyleSheet.create({
   stateBox: { padding: 24, alignItems: "center" },
   stateText: { ...typography.body },
   splitScroll: { flex: 1 },
-  splitRow: { flexDirection: "row", minHeight: 21 },
+  splitRow: { flexDirection: "row", height: SPLIT_ROW_HEIGHT, width: SPLIT_ROW_WIDTH },
   splitPane: {
-    width: 296,
+    width: SPLIT_PANE_WIDTH,
     flexDirection: "row",
     alignItems: "center",
     borderRightWidth: StyleSheet.hairlineWidth,
@@ -1406,11 +1742,13 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     fontFamily: MONO_FONT,
   },
-  splitCode: { flex: 1, paddingLeft: 8, fontSize: 12, fontFamily: MONO_FONT, lineHeight: 21 },
+  splitCode: { flex: 1, paddingLeft: 8, fontSize: 12, fontFamily: MONO_FONT, lineHeight: SPLIT_ROW_HEIGHT },
   splitDim: { opacity: 0.72 },
   splitHunk: {
+    height: SPLIT_HUNK_HEIGHT,
+    width: SPLIT_ROW_WIDTH,
+    justifyContent: "center",
     paddingHorizontal: 12,
-    paddingVertical: 6,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },

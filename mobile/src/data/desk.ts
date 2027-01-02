@@ -174,11 +174,11 @@ function runThings(host: DeskHost, rows: readonly ChatRow[]): DeskThing[] {
           : `${first!.title}: ${first!.note ?? "blocked"}`;
     const more = blocked.length - (paused || over || plan ? 0 : 1);
     return [{
-      id: `run:${run.id}`, source: "run", hostId: host.id, run, place: host.name, away: isAway(host), title: lead.title, words,
+      id: `host:${host.id}:run:${run.id}`, source: "run", hostId: host.id, run, place: host.name, away: isAway(host), title: lead.title, words,
       detail: plan ? [pieces(run.pieces.length), run.limits && `${run.limits.workers} ${run.limits.workers === 1 ? "agent" : "agents"} at once`, cap !== null && `at most ${dollars(cap)}`].filter(Boolean).join(", ")
         : more > 0 && !paused ? `And ${more} more ${more === 1 ? "piece" : "pieces"} of this run` : null,
       kind: plan ? "plan" : "stopped",
-      about: [`run:${run.id}`],
+      about: [`host:${host.id}:run:${run.id}`],
       holds: plan || paused ? Math.max(1, open) : Math.max(1, ...blocked.map((piece) => 1 + heldBy(run, piece.id))),
       since: time(run.modified),
     }];
@@ -193,15 +193,15 @@ function botThings(host: DeskHost): DeskThing[] {
     const at = { source: "bot" as const, hostId: host.id, place: host.name, away: isAway(host), drives: host.extras.drives, bot, entry, holds: 1, since: time(entry.at), detail: null };
     if (entry.kind !== "item") {
       const words = entry.kind === "permission" ? entry.what : entry.questions[0]?.question ?? `${bot.name} asks a question`;
-      return [{ ...at, id: `bot:${bot.id}:${entry.requestId}`, title: bot.name, words, kind: entry.kind === "permission" ? "allow" : "answer", about: [`session:${entry.sessionId}`] }];
+      return [{ ...at, id: `host:${host.id}:bot:${bot.id}:${entry.requestId}`, title: bot.name, words, kind: entry.kind === "permission" ? "allow" : "answer", about: [`host:${host.id}:session:${entry.sessionId}`] }];
     }
     const { question } = entry.item;
     // Approving a run through its bot is approving that run: the plan is not asked about a second time.
-    const run = question?.run && question.purpose ? [`run:${question.run}`] : [];
+    const run = question?.run && question.purpose ? [`host:${host.id}:run:${question.run}`] : [];
     return [{
-      ...at, id: `bot:${bot.id}#${entry.item.number}:${question ? questionKey(question) : ""}`, title: `${bot.name} · #${entry.item.number}`, words: question?.text ?? entry.item.title,
+      ...at, id: `host:${host.id}:bot:${bot.id}#${entry.item.number}:${question ? questionKey(question) : ""}`, title: `${bot.name} · #${entry.item.number}`, words: question?.text ?? entry.item.title,
       detail: question && question.text !== entry.item.title ? entry.item.title : null,
-      kind: question?.purpose === "startRun" ? "plan" : "answer", about: [`bot:${bot.id}#${entry.item.number}`, ...run],
+      kind: question?.purpose === "startRun" ? "plan" : "answer", about: [`host:${host.id}:bot:${bot.id}#${entry.item.number}`, ...run],
     }];
   });
 }
@@ -297,17 +297,17 @@ export function buildDesk({ hosts, cloud = [], tickets = [], cloudWorking = 0, n
       if (sessionWorks(session)) working += 1;
       // Put aside, its finished work is not offered again before its time. One that waits is never aside (`isSetAside`).
       if (row.aside) continue;
-      if (onlyToMerge(session) || readyToReview(session, now)) { ready.push({ id: session.id, source: "chat", hostId: host.id, place: host.name, away, title: row.title, time: row.time, row, facts: readyFacts(session) }); continue; }
+      if (onlyToMerge(session) || readyToReview(session, now)) { ready.push({ id: `host:${host.id}:session:${session.id}`, source: "chat", hostId: host.id, place: host.name, away, title: row.title, time: row.time, row, facts: readyFacts(session) }); continue; }
       const kind = sessionNeed(session);
       if (!kind) continue;
       const at = onWaitingTab(row);
       const tab = session.tabs.find((candidate) => candidate.id === at.tabId);
       const piece = live.flatMap((run) => run.pieces.filter((candidate) => candidate.worker?.sessionId === session.id).map((candidate) => ({ run, candidate })))[0];
       (waits(session) ? chats : stopped).push({
-        id: session.id, source: "chat", hostId: host.id, place: host.name, away, row: at, title: row.title, kind,
+        id: `host:${host.id}:session:${session.id}`, source: "chat", hostId: host.id, place: host.name, away, row: at, title: row.title, kind,
         words: needWords(session, row.status.words),
         detail: null,
-        about: [`session:${session.id}`],
+        about: [`host:${host.id}:session:${session.id}`],
         holds: piece ? 1 + heldBy(piece.run, piece.candidate.id) : 1,
         since: (waits(session) ? time(tab?.modified) : null) ?? time(session.modified),
       });

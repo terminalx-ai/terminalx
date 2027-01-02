@@ -35,8 +35,17 @@ import {
   type LockScreenShow,
   type NotificationSettings,
 } from "./model";
-import { groupLiveActivities } from "./live-activity-group";
+import { groupLiveActivities, LIVE_ACTIVITY_HOST_KEY } from "./live-activity-group";
 import { loadNotificationSettings } from "./store";
+
+/** Composite key scoping live activity state and cached notification details to a specific computer. */
+const activityKey = (hostId: string | undefined, sessionId: string) => `${hostId ?? ""}\0${sessionId}`;
+
+/** Attaches the host identifier on a non-JSON-serialized symbol so the iOS grouper scopes entries without leaking it to ActivityKit. */
+function withHostTag(payload: AgentLiveActivityPayload, hostId: string | undefined): AgentLiveActivityPayload {
+  if (!hostId) return payload;
+  return { ...payload, [LIVE_ACTIVITY_HOST_KEY]: hostId } as AgentLiveActivityPayload;
+}
 
 /** Canonical turn lifecycle states for Live Activities & Android 16 Live Updates. */
 export type LiveActivityTurnState = "working" | "needs_approval" | "needs_answer" | "needs_look" | "done" | "error";
@@ -77,7 +86,7 @@ export interface LiveActivitiesControllerOptions {
 
 export interface LiveActivitiesController {
   isEnabled(): boolean;
-  getActiveActivityId(sessionId: string): string | null;
+  getActiveActivityId(sessionId: string, hostId?: string): string | null;
   getActiveCount(): number;
   syncSession(input: LiveActivitySessionInput, settingsOverride?: NotificationSettings): Promise<void>;
   syncSessions(params: {
@@ -95,7 +104,7 @@ export interface LiveActivitiesController {
     settingsOverride?: NotificationSettings,
   ): Promise<void>;
   /** A request of this session was answered: what the notice said of it is not shown for the next one. */
-  forgetRequest(sessionId: string): Promise<void>;
+  forgetRequest(hostId: string | undefined, sessionId: string): Promise<void>;
   setActiveTarget(target: ActiveLiveActivityTarget | null): Promise<void>;
   syncSettings(settings: NotificationSettings): Promise<void>;
   clearHost(hostId: string): Promise<void>;
@@ -466,7 +475,7 @@ export function createLiveActivitiesController(
     policy: LiveActivityDismissalPolicy,
     mod: TxLiveActivitiesNativeModule | null,
   ): Promise<void> => {
-    active.delete(record.sessionId);
+    active.delete(activityKey(record.hostId, record.sessionId));
     if (!mod) return;
     try {
       await endAgentLiveActivity(record.activityId, policy, mod);
@@ -489,9 +498,12 @@ export function createLiveActivitiesController(
 
   const clearHostInternal = async (hostId: string): Promise<void> => {
     const mod = resolveNative();
+    const prefix = `${hostId}\0`;
+    for (const key of [...notificationDetails.keys()]) {
+      if (key.startsWith(prefix)) notificationDetails.delete(key);
+    }
     const matching = [...active.values()].filter((record) => record.hostId === hostId);
     for (const record of matching) {
-      notificationDetails.delete(record.sessionId);
       await endRecord(record, "immediate", mod);
     }
   };
@@ -514,29 +526,31 @@ export function createLiveActivitiesController(
       return;
     }
 
-    const existing = active.get(input.sessionId);
+    const key = activityKey(input.hostId, input.sessionId);
+    const existing = active.get(key);
 
     if (!isSessionAllowed(settings, input.hostId, input.sessionId)) {
-      notificationDetails.delete(input.sessionId);
+      notificationDetails.delete(key);
       if (existing) await endRecord(existing, "immediate", mod);
       return;
     }
 
     if (isViewingSession(activeTarget, input.hostId, input.sessionId)) {
-      notificationDetails.delete(input.sessionId);
+      notificationDetails.delete(key);
       if (existing) await endRecord(existing, "immediate", mod);
       return;
     }
 
     const payload = buildLiveActivityPayload(input, settings.lockScreen.show, now());
+    const taggedPayload = withHostTag(payload, input.hostId);
 
     if (input.state === "done" || input.state === "error") {
-      notificationDetails.delete(input.sessionId);
+      notificationDetails.delete(key);
       if (!existing) return;
       const hostChanged = existing.payload.hostName !== payload.hostName;
       if (!hostChanged) {
         try {
-          await updateAgentLiveActivity(existing.activityId, payload, mod);
+          await updateAgentLiveActivity(existing.activityId, taggedPayload, mod);
         } catch {
           // Proceed directly to ending the activity.
         }
@@ -548,9 +562,9 @@ export function createLiveActivitiesController(
     // Active turn states: working, needs_approval, needs_answer
     if (!existing) {
       try {
-        const activityId = await startAgentLiveActivity(payload, mod);
+        const activityId = await startAgentLiveActivity(taggedPayload, mod);
         if (activityId) {
-          active.set(input.sessionId, {
+          active.set(key, {
             activityId,
             sessionId: input.sessionId,
             hostId: input.hostId,
@@ -569,9 +583,9 @@ export function createLiveActivitiesController(
     if (existing.payload.hostName !== payload.hostName) {
       await endRecord(existing, "immediate", mod);
       try {
-        const activityId = await startAgentLiveActivity(payload, mod);
+        const activityId = await startAgentLiveActivity(taggedPayload, mod);
         if (activityId) {
-          active.set(input.sessionId, {
+          active.set(key, {
             activityId,
             sessionId: input.sessionId,
             hostId: input.hostId,
@@ -592,17 +606,17 @@ export function createLiveActivitiesController(
     }
 
     try {
-      const updated = await updateAgentLiveActivity(existing.activityId, payload, mod);
+      const updated = await updateAgentLiveActivity(existing.activityId, taggedPayload, mod);
       if (updated) {
         existing.input = input;
         existing.payload = payload;
         return;
       }
       // Activity was dismissed by the OS: remove stale entry and start a fresh one.
-      active.delete(input.sessionId);
-      const activityId = await startAgentLiveActivity(payload, mod);
+      active.delete(key);
+      const activityId = await startAgentLiveActivity(taggedPayload, mod);
       if (activityId) {
-        active.set(input.sessionId, {
+        active.set(key, {
           activityId,
           sessionId: input.sessionId,
           hostId: input.hostId,
@@ -620,8 +634,14 @@ export function createLiveActivitiesController(
       return isLiveActivitiesEnabled(resolveNative());
     },
 
-    getActiveActivityId(sessionId: string): string | null {
-      return active.get(sessionId)?.activityId ?? null;
+    getActiveActivityId(sessionId: string, hostId?: string): string | null {
+      if (hostId !== undefined) return active.get(activityKey(hostId, sessionId))?.activityId ?? null;
+      const unscoped = active.get(activityKey(undefined, sessionId));
+      if (unscoped) return unscoped.activityId;
+      for (const record of active.values()) {
+        if (record.sessionId === sessionId) return record.activityId;
+      }
+      return null;
     },
 
     getActiveCount(): number {
@@ -658,23 +678,24 @@ export function createLiveActivitiesController(
         const seenIds = new Set<string>();
         for (const summary of params.sessions) {
           seenIds.add(summary.id);
+          const key = activityKey(params.hostId, summary.id);
           const state = mapSessionSummaryToLiveState(summary);
           if (state === null) {
-            notificationDetails.delete(summary.id);
-            const existing = active.get(summary.id);
-            if (existing && (!existing.hostId || existing.hostId === params.hostId)) {
+            notificationDetails.delete(key);
+            const existing = active.get(key);
+            if (existing) {
               await endRecord(existing, "immediate", mod);
             }
             continue;
           }
 
-          const cached = notificationDetails.get(summary.id);
+          const cached = notificationDetails.get(key);
           const detail =
             cached && cached.state === state
               ? cached.detail
               : extractSummaryDetail(summary, state);
           if (cached && cached.state !== state) {
-            notificationDetails.delete(summary.id);
+            notificationDetails.delete(key);
           }
 
           const sessionTitle =
@@ -697,7 +718,7 @@ export function createLiveActivitiesController(
         // End activities for sessions on this host that disappeared from the list.
         for (const record of [...active.values()]) {
           if (record.hostId === params.hostId && !seenIds.has(record.sessionId)) {
-            notificationDetails.delete(record.sessionId);
+            notificationDetails.delete(activityKey(record.hostId, record.sessionId));
             await endRecord(record, "immediate", mod);
           }
         }
@@ -715,10 +736,11 @@ export function createLiveActivitiesController(
         if (!state || !event.sessionId) return;
         const settings = await resolveSettings(settingsOverride);
         const sessionTitle = event.sessionTitle || event.title || null;
+        const key = activityKey(hostId, event.sessionId);
         if (state === "done" || state === "error") {
-          notificationDetails.delete(event.sessionId);
+          notificationDetails.delete(key);
         } else {
-          notificationDetails.set(event.sessionId, {
+          notificationDetails.set(key, {
             state,
             detail: event.body,
             ...(sessionTitle ? { sessionTitle } : {}),
@@ -738,8 +760,8 @@ export function createLiveActivitiesController(
       });
     },
 
-    forgetRequest(sessionId: string): Promise<void> {
-      return enqueue(async () => { notificationDetails.delete(sessionId); });
+    forgetRequest(hostId: string | undefined, sessionId: string): Promise<void> {
+      return enqueue(async () => { notificationDetails.delete(activityKey(hostId, sessionId)); });
     },
 
     setActiveTarget(target: ActiveLiveActivityTarget | null): Promise<void> {
@@ -752,10 +774,12 @@ export function createLiveActivitiesController(
       }
       return enqueue(async () => {
         if (!target?.sessionId) return;
-        const existing = active.get(target.sessionId);
-        if (existing && isViewingSession(target, existing.hostId, existing.sessionId)) {
-          notificationDetails.delete(existing.sessionId);
-          await endRecord(existing, "immediate", resolveNative());
+        const native = resolveNative();
+        for (const record of [...active.values()]) {
+          if (isViewingSession(target, record.hostId, record.sessionId)) {
+            notificationDetails.delete(activityKey(record.hostId, record.sessionId));
+            await endRecord(record, "immediate", native);
+          }
         }
       });
     },
@@ -839,8 +863,8 @@ export const syncLiveActivityFromNotification: LiveActivitiesController["syncFro
   settingsOverride,
 ) => liveActivitiesController.syncFromNotification(hostId, hostName, event, settingsOverride);
 
-export const forgetLiveActivityRequest: LiveActivitiesController["forgetRequest"] = (sessionId) =>
-  liveActivitiesController.forgetRequest(sessionId);
+export const forgetLiveActivityRequest: LiveActivitiesController["forgetRequest"] = (hostId, sessionId) =>
+  liveActivitiesController.forgetRequest(hostId, sessionId);
 
 export const syncLiveActivityActiveTarget: LiveActivitiesController["setActiveTarget"] = (target) =>
   liveActivitiesController.setActiveTarget(target);

@@ -1368,6 +1368,9 @@ body:has([role="alertdialog"]) [data-star-reminder] {
   [data-compact-navigation] [data-right-panel] {
     width: 100%;
   }
+  [data-compact-navigation] [data-testid="right-panel-header"] {
+    min-width: 0;
+  }
   [data-compact-navigation] [data-right-panel] > [role="separator"] {
     display: none;
   }

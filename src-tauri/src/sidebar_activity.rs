@@ -2,7 +2,7 @@
 //! window, including servers an agent detached from its terminal.
 #[cfg(unix)]
 use std::collections::BTreeSet;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -29,6 +29,13 @@ fn working_directories(output: &str) -> Vec<PathBuf> {
 }
 
 fn read_directories() -> Vec<PathBuf> {
+    if let Some(directories) = crate::remote::port_listeners::listening_process_cwds() {
+        return directories;
+    }
+    read_directories_lsof()
+}
+
+fn read_directories_lsof() -> Vec<PathBuf> {
     #[cfg(unix)]
     {
         use std::process::Command;
@@ -78,19 +85,36 @@ fn read_directories() -> Vec<PathBuf> {
     }
 }
 
-// A main checkout must not inherit a listener in one of its nested worktrees.
-fn serves(cwd: &Path, roots: &[PathBuf], listeners: &[PathBuf]) -> bool {
-    listeners.iter().any(|listener| {
-        listener.starts_with(cwd)
-            && !roots
-                .iter()
-                .any(|root| root != cwd && root.starts_with(cwd) && listener.starts_with(root))
-    })
+// Match each listener to its deepest checkout ancestor so a main checkout does
+// not inherit a listener running inside one of its nested worktrees.
+fn matching_session_ids(rows: &[(String, PathBuf)], listeners: &[PathBuf]) -> Vec<String> {
+    if rows.is_empty() || listeners.is_empty() {
+        return Vec::new();
+    }
+    let roots: HashSet<&Path> = rows.iter().map(|(_, cwd)| cwd.as_path()).collect();
+    let mut active_roots: HashSet<&Path> = HashSet::new();
+    for listener in listeners {
+        // Ancestors walk from `listener` up to the filesystem root; the first
+        // match in `roots` is therefore the deepest enclosing checkout.
+        for ancestor in listener.ancestors() {
+            if roots.contains(ancestor) {
+                active_roots.insert(ancestor);
+                break;
+            }
+        }
+    }
+    if active_roots.is_empty() {
+        return Vec::new();
+    }
+    rows.iter()
+        .filter(|(_, cwd)| active_roots.contains(cwd.as_path()))
+        .map(|(id, _)| id.clone())
+        .collect()
 }
 
 const LISTENER_TTL: Duration = Duration::from_secs(10);
 const DIRECTORY_CACHE_TTL: Duration = Duration::from_secs(300);
-const DIRECTORY_CACHE_MAX_ENTRIES: usize = 512;
+const DIRECTORY_CACHE_MAX_ENTRIES: usize = 4096;
 
 #[derive(Default)]
 struct ListenerSlot {
@@ -199,9 +223,11 @@ fn fetch_listeners(
         done: false,
     };
 
+    let mut seen = HashSet::new();
     let directories: Vec<PathBuf> = probe()
         .into_iter()
         .filter_map(|path| crate::paths::canonicalize(path).ok())
+        .filter(|path| seen.insert(path.clone()))
         .collect();
 
     let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -229,11 +255,7 @@ pub fn listening_sessions(sessions: Vec<SessionDirectory>) -> Vec<String> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .resolve_rows(sessions, Instant::now());
-    let roots: Vec<_> = rows.iter().map(|(_, cwd)| cwd.clone()).collect();
-    rows.iter()
-        .filter(|(_, cwd)| serves(cwd, &roots, &listeners))
-        .map(|(id, _)| id.clone())
-        .collect()
+    matching_session_ids(&rows, &listeners)
 }
 
 #[cfg(test)]
@@ -255,19 +277,164 @@ mod tests {
 
     #[test]
     fn attributes_ports_to_the_deepest_checkout_without_prefix_collisions() {
-        let roots: Vec<_> = [
-            "/repo",
-            "/repo/.raccoon/worktrees/a",
-            "/repo/.raccoon/worktrees/ab",
+        let rows: Vec<(String, PathBuf)> = [
+            ("root", "/repo"),
+            ("wt-a", "/repo/.raccoon/worktrees/a"),
+            ("wt-ab", "/repo/.raccoon/worktrees/ab"),
         ]
         .into_iter()
-        .map(PathBuf::from)
+        .map(|(id, path)| (id.to_owned(), PathBuf::from(path)))
         .collect();
         let listeners = vec![PathBuf::from("/repo/.raccoon/worktrees/ab/server")];
-        assert!(!serves(&roots[0], &roots, &listeners));
-        assert!(!serves(&roots[1], &roots, &listeners));
-        assert!(serves(&roots[2], &roots, &listeners));
-        assert!(!serves(&roots[2], &roots, &[]));
+        assert_eq!(matching_session_ids(&rows, &listeners), vec!["wt-ab"]);
+        assert!(matching_session_ids(&rows, &[]).is_empty());
+    }
+
+    #[test]
+    fn ancestor_matching_equals_nested_worktree_scan_across_many_sessions() {
+        fn reference_matching_session_ids(
+            rows: &[(String, PathBuf)],
+            listeners: &[PathBuf],
+        ) -> Vec<String> {
+            let roots: Vec<&Path> = rows.iter().map(|(_, cwd)| cwd.as_path()).collect();
+            rows.iter()
+                .filter(|(_, cwd)| {
+                    listeners.iter().any(|listener| {
+                        listener.starts_with(cwd)
+                            && !roots.iter().any(|root| {
+                                *root != cwd.as_path()
+                                    && root.starts_with(cwd)
+                                    && listener.starts_with(root)
+                            })
+                    })
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        }
+
+        // Edge cases: parent repo, nested child and grandchild worktrees, sibling
+        // prefix collisions, shared CWDs, direct repo subdir listeners, and
+        // unrelated listeners.
+        let edge_rows: Vec<(String, PathBuf)> = [
+            ("repo", "/code/repo"),
+            ("repo-dup", "/code/repo"),
+            ("wt-a", "/code/repo/.raccoon/worktrees/a"),
+            ("wt-ab", "/code/repo/.raccoon/worktrees/ab"),
+            ("wt-nested", "/code/repo/.raccoon/worktrees/a/nested"),
+            ("sibling", "/code/repo-other"),
+        ]
+        .into_iter()
+        .map(|(id, path)| (id.to_owned(), PathBuf::from(path)))
+        .collect();
+
+        let edge_cases: Vec<Vec<PathBuf>> = vec![
+            // Subdirectory inside a nested worktree must match only that worktree.
+            vec![PathBuf::from("/code/repo/.raccoon/worktrees/a/nested/web")],
+            // Subdirectory inside sibling worktree `ab` must not match `a` or `repo`.
+            vec![PathBuf::from("/code/repo/.raccoon/worktrees/ab/api")],
+            // Direct repo subdirectory matches both sessions sharing `/code/repo`.
+            vec![PathBuf::from("/code/repo/packages/server")],
+            // Sibling directory outside repo matches only the sibling checkout.
+            vec![PathBuf::from("/code/repo-other/app")],
+            // Listener outside every session matches nothing.
+            vec![PathBuf::from("/usr/local/var/service")],
+            // Multiple listeners (including duplicates) across levels.
+            vec![
+                PathBuf::from("/code/repo/.raccoon/worktrees/a/api"),
+                PathBuf::from("/code/repo/.raccoon/worktrees/a/api"),
+                PathBuf::from("/code/repo/docs"),
+                PathBuf::from("/code/repo/.raccoon/worktrees/a/nested/sub/app"),
+            ],
+        ];
+        for listeners in &edge_cases {
+            assert_eq!(
+                matching_session_ids(&edge_rows, listeners),
+                reference_matching_session_ids(&edge_rows, listeners),
+                "mismatch for listeners {listeners:?}"
+            );
+        }
+
+        // Large-scale check with 1,200 sessions across parent repos and nested worktrees.
+        let mut large_rows = Vec::with_capacity(1200);
+        for i in 0..20 {
+            large_rows.push((format!("repo-{i:02}"), PathBuf::from(format!("/code/proj-{i}"))));
+        }
+        for i in 20..1200 {
+            large_rows.push((
+                format!("wt-{i:04}"),
+                PathBuf::from(format!("/code/proj-{}/.raccoon/worktrees/wt-{i:04}", i % 20)),
+            ));
+        }
+        let large_listeners: Vec<PathBuf> = (0..30)
+            .map(|i| {
+                if i < 5 {
+                    PathBuf::from(format!("/code/proj-{i}/sub/server"))
+                } else if i < 12 {
+                    let wt = 20 + i * 17;
+                    PathBuf::from(format!(
+                        "/code/proj-{}/.raccoon/worktrees/wt-{wt:04}/web",
+                        wt % 20
+                    ))
+                } else {
+                    PathBuf::from(format!("/usr/local/var/service-{i}"))
+                }
+            })
+            .collect();
+        let actual = matching_session_ids(&large_rows, &large_listeners);
+        let expected = reference_matching_session_ids(&large_rows, &large_listeners);
+        assert_eq!(actual, expected);
+        assert_eq!(actual.len(), 12);
+    }
+
+    #[test]
+    fn directory_cache_avoids_thrashing_above_512_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let count = 600usize;
+        let mut sessions = Vec::with_capacity(count + 1);
+        for i in 0..=count {
+            let sub = dir.path().join(format!("wt-{i:04}"));
+            std::fs::create_dir(&sub).unwrap();
+            sessions.push(SessionDirectory {
+                id: format!("s-{i:04}"),
+                cwd: sub.to_string_lossy().into_owned(),
+            });
+        }
+
+        let mut cache = DirectoryCache::default();
+        let t0 = Instant::now();
+        let first_batch = sessions[..count].to_vec();
+        let rows1 = cache.resolve_rows(first_batch, t0);
+        assert_eq!(rows1.len(), count);
+        assert_eq!(cache.paths.len(), count);
+
+        // Adding one session invalidates `last_sessions`, forcing per-path lookups.
+        // Every existing entry must remain cached at `t0` with zero evictions.
+        let t1 = t0 + Duration::from_secs(1);
+        let rows2 = cache.resolve_rows(sessions.clone(), t1);
+        assert_eq!(rows2.len(), count + 1);
+        for session in &sessions[..count] {
+            let (_, cached_at) = cache
+                .paths
+                .get(&session.cwd)
+                .expect("existing session path should stay in cache");
+            assert_eq!(
+                *cached_at, t0,
+                "existing session path should be served from cache without re-canonicalizing"
+            );
+        }
+        assert_eq!(cache.paths.get(&sessions[count].cwd).unwrap().1, t1);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn native_probe_detects_this_process_listener_directory() {
+        let _listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let expected = crate::paths::canonicalize(std::env::current_dir().unwrap()).unwrap();
+        let found = read_directories()
+            .into_iter()
+            .filter_map(|path| crate::paths::canonicalize(path).ok())
+            .any(|path| path == expected);
+        assert!(found, "expected test process cwd {expected:?} from native sidebar probe");
     }
 
     #[test]

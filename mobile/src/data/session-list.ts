@@ -7,7 +7,7 @@ import {
 import { pipelineGroup, pipelineListHeadline, type PipelineFacts } from "@terminalx/portable/pipelineSummary";
 import { asideFamilies, readAside } from "@terminalx/portable/setAside";
 import { tabEndUnread } from "@terminalx/portable/goesOn";
-import { SESSION_STATUSES, sessionStatus, statusText, type AgentActivity, type StatusDescription, type StatusTab } from "@terminalx/portable/sessionStatus";
+import { SESSION_STATUSES, sessionStatus, statusText, type AgentActivity, type SessionStatusInput, type StatusDescription, type StatusTab } from "@terminalx/portable/sessionStatus";
 import { isPlaceholderBranch } from "@terminalx/portable/worktreeNames";
 import { conversationLabel, providerName, tabTitle } from "./conversations";
 import { rowFacts, tabAsks } from "./goes-on";
@@ -35,6 +35,8 @@ export interface RowStatus {
 
 /** The rules that wait on the person: an answer, an approval, or a tab waiting with nothing more said. */
 const NEEDS_YOU = new Set(["needs_answer", "needs_permission", "review_plan", "needs_attention"]);
+/** Priority order of `SESSION_STATUSES` hoisted once so `chatRow()` picks the most urgent tab in O(1). */
+const STATUS_RANK = new Map(SESSION_STATUSES.map((rule, index) => [rule.id, index]));
 const MARKS: Record<string, RowMark> = {
   needs_answer: "answer", needs_attention: "answer",
   needs_permission: "approval", review_plan: "approval",
@@ -43,9 +45,27 @@ const MARKS: Record<string, RowMark> = {
 };
 
 export function rowStatus(status: StatusDescription): RowStatus {
+  const cached = status.pr == null ? BASE_ROW_STATUS.get(status) : undefined;
+  if (cached) return cached;
   const mark = MARKS[status.id] ?? (status.icon === "working" ? "working" : "idle");
   return { status, mark, words: status.id === "needs_answer" ? "Needs your answer" : statusText(status) };
 }
+
+const BASE_ROW_STATUS = new Map<StatusDescription, RowStatus>(
+  SESSION_STATUSES.map((status) => {
+    const mark = MARKS[status.id] ?? (status.icon === "working" ? "working" : "idle");
+    const words = status.id === "needs_answer" ? "Needs your answer" : statusText(status);
+    return [status, Object.freeze({ status, mark, words })];
+  }),
+);
+const COMPLETED_IDLE_TAB_ROW_STATUS = new Map<StatusDescription, RowStatus>(
+  SESSION_STATUSES.flatMap((status) => {
+    const base = BASE_ROW_STATUS.get(status)!;
+    return base.mark === "idle"
+      ? [[status, Object.freeze({ status: base.status, mark: "done" as RowMark, words: base.words })]]
+      : [];
+  }),
+);
 
 /** The mark for a pipeline's own state, as `MARKS` has it for a session's. */
 function pipelineMark(pipeline: PipelineFacts): RowMark {
@@ -62,9 +82,10 @@ function pipelineMark(pipeline: PipelineFacts): RowMark {
 function sessionRowStatus(session: SessionSummary): RowStatus {
   const row = rowStatus(sessionStatus(rowFacts(session)));
   const { pipeline } = session;
-  const asks = (session.tabs ?? []).map((tab) => tabAsks(tab));
-  const activeTurn = asks.includes("working") && !asks.includes("needs");
   if (!pipeline || needsYou(row.status) || row.status.id === "setup_failed") return row;
+  const tabs = session.tabs ?? [];
+  const activeTurn = tabs.some((tab) => tabAsks(tab) === "working")
+    && !tabs.some((tab) => tabAsks(tab) === "needs");
   if (activeTurn && pipelineGroup(pipeline) === "needs") return row;
   const { label } = pipelineListHeadline(pipeline);
   return { status: row.status, mark: pipelineMark(pipeline), words: pipeline.pr ? `${label} · PR #${pipeline.pr.number}` : label };
@@ -111,15 +132,15 @@ const LIVE_ACTIVITY_GROUP: Partial<Record<AgentActivity, "needs_attention" | "ru
  * Needs attention → Running → Unread → Idle (`src/lib/sidebarView.ts#sidebarStatusOf`).
  * Its Autopilot pipeline moves it between them as it does there.
  */
-export function liveStatusOf(session: SessionSummary): LiveStatusGroup {
+function liveStatusOfWithUnread(session: SessionSummary, unreadOverride?: boolean): LiveStatusGroup {
   const tabs = session.tabs ?? [];
   const statusTabs = session.rowStatus ? rowFacts(session).tabs ?? [] : [];
   const pipeline = session.pipeline ? pipelineGroup(session.pipeline) : null;
   let activeTurn = false;
   let running = pipeline === "working";
 
-  for (const tab of tabs) {
-    const asks = tabAsks(tab);
+  for (let i = 0; i < tabs.length; i += 1) {
+    const asks = tabAsks(tabs[i]!);
     if (asks === "needs") return "needs_attention";
     if (asks === "working") {
       activeTurn = true;
@@ -127,12 +148,11 @@ export function liveStatusOf(session: SessionSummary): LiveStatusGroup {
     }
   }
 
-  const hasWaitingTab = tabs.some((tab) => tabAsks(tab) === "needs");
-  const hasInProgressTab = tabs.some((tab) => tabAsks(tab) === "working");
-  for (const tab of statusTabs) {
+  for (let i = 0; i < statusTabs.length; i += 1) {
+    const tab = statusTabs[i]!;
     if (tabs.length > 0) {
-      if (tab.status === "waiting" && !hasWaitingTab) continue;
-      if (tab.status === "in_progress" && !hasInProgressTab) continue;
+      if (tab.status === "waiting") continue;
+      if (tab.status === "in_progress" && !activeTurn) continue;
     }
     const activityGroup = tab.activity ? LIVE_ACTIVITY_GROUP[tab.activity] : null;
     if ((tabs.length === 0 && tab.status === "waiting") || activityGroup === "needs_attention") {
@@ -149,8 +169,13 @@ export function liveStatusOf(session: SessionSummary): LiveStatusGroup {
   if (activeTurn) return "running";
   if (pipeline === "needs") return "needs_attention";
   if (running) return "running";
-  if (visibleSessionTabs(session).some(tabUnread)) return "unread";
+  const isUnread = unreadOverride !== undefined ? unreadOverride : visibleSessionTabs(session).some(tabUnread);
+  if (isUnread) return "unread";
   return "idle";
+}
+
+export function liveStatusOf(session: SessionSummary): LiveStatusGroup {
+  return liveStatusOfWithUnread(session);
 }
 
 /** One session in the list. */
@@ -226,9 +251,8 @@ export function rowName(session: SessionSummary, title: string): { name: string;
  * single-tab sessions prefer the tab's title over a stale/placeholder session
  * title so desktop and mobile show the same title and never substitute the branch.
  */
-export function sessionDisplayTitle(session: SessionSummary, fallback = "Untitled chat"): string {
+function sessionDisplayTitleForVisible(session: SessionSummary, visibleTabs: SummaryTab[], fallback = "Untitled chat"): string {
   const own = session.title?.trim() ?? "";
-  const visibleTabs = visibleSessionTabs(session);
   if (visibleTabs.length > 1 && own) return own;
   const singleTab = visibleTabs[0] ?? session.tabs[0];
   const singleTitle = singleTab?.title?.trim() ?? "";
@@ -238,10 +262,8 @@ export function sessionDisplayTitle(session: SessionSummary, fallback = "Untitle
   return fallback;
 }
 
-/** Each tab's agent facts, in the session's tab order; the Mac's when it sent one per tab. */
-function tabInputs(session: SessionSummary): StatusTab[] {
-  const facts = rowFacts(session).tabs;
-  return session.tabs.map((tab, index) => facts && facts.length === session.tabs.length ? facts[index] : { status: tab.status });
+export function sessionDisplayTitle(session: SessionSummary, fallback = "Untitled chat"): string {
+  return sessionDisplayTitleForVisible(session, visibleSessionTabs(session), fallback);
 }
 
 /**
@@ -249,8 +271,12 @@ function tabInputs(session: SessionSummary): StatusTab[] {
  * about the branch. A tab whose turn has finished shows Done's tick (22.04),
  * where the rules, which read the branch for that, would leave it idle.
  */
-function tabRowStatus(fact: StatusTab): RowStatus {
-  const status = rowStatus(sessionStatus({ tabs: [fact] }));
+function tabRowStatusFromDescription(statusDesc: StatusDescription, fact: StatusTab): RowStatus {
+  if (fact.status === "completed") {
+    const done = COMPLETED_IDLE_TAB_ROW_STATUS.get(statusDesc);
+    if (done) return done;
+  }
+  const status = rowStatus(statusDesc);
   return status.mark === "idle" && fact.status === "completed" ? { ...status, mark: "done" } : status;
 }
 
@@ -268,7 +294,16 @@ export function isSwarmWorkerSummaryTab(
   if (tab.swarmWorker?.trim()) return true;
   if (session.tabs.length > 1) {
     const title = tab.title?.trim();
-    if (title && LEGACY_SWARM_HANDLE_RE.test(title)) return true;
+    if (title && title.charCodeAt(0) === 64 && LEGACY_SWARM_HANDLE_RE.test(title)) return true;
+  }
+  return false;
+}
+
+function hasSwarmWorkerTab(session: Pick<SessionSummary, "tabs">): boolean {
+  const tabs = session.tabs;
+  if (tabs.length <= 1) return false;
+  for (let i = 0; i < tabs.length; i += 1) {
+    if (isSwarmWorkerSummaryTab(tabs[i]!, session)) return true;
   }
   return false;
 }
@@ -296,29 +331,51 @@ export function sessionsAside(sessions: readonly SessionSummary[], now: number):
 
 function chatRow(session: SessionSummary, aside: boolean): ChatRow {
   const status = sessionRowStatus(session);
-  const allFacts = tabInputs(session);
-  const factById = new Map(session.tabs.map((tab, index) => [tab.id, allFacts[index]]));
-  const visibleTabs = visibleSessionTabs(session);
-  const chats = branchChats(session);
-  const tabs = visibleTabs.map((tab, index): TabRow => ({
-    id: tab.id,
-    name: chats[index]?.name ?? conversationLabel(tab, visibleTabs),
-    status: tabRowStatus(factById.get(tab.id) ?? { status: tab.status }),
-    time: parsedTime(tab.modified),
-  }));
+  const allTabs = session.tabs;
+  const visibleTabs = hasSwarmWorkerTab(session) ? visibleSessionTabs(session) : allTabs;
+  const sent = rowFacts(session).tabs;
+  const hasSent = !!sent && sent.length === allTabs.length;
+  const sameTabs = visibleTabs.length === allTabs.length;
+  const factById = hasSent && !sameTabs ? new Map(allTabs.map((tab, index) => [tab.id, sent[index]])) : null;
+  const singleTabArg: [StatusTab] = [{ status: "idle" }];
+  const singleTabInput: SessionStatusInput = { tabs: singleTabArg };
+  const sessionTime = parsedTime(session.modified);
+  const tabs: TabRow[] = new Array(visibleTabs.length);
   // The tab a tap opens: the most urgent visible tab by the same rules, else the first visible tab.
-  const visibleFacts = visibleTabs.map((tab) => factById.get(tab.id) ?? { status: tab.status });
-  const urgent = visibleFacts.map((fact) => sessionStatus({ tabs: [fact] }).id);
-  const order = SESSION_STATUSES.map((rule) => rule.id);
-  const first = urgent.reduce((best, id, index) => order.indexOf(id) < order.indexOf(urgent[best]) ? index : best, 0);
-  const title = sessionDisplayTitle(session);
+  let firstTabId = visibleTabs[0]?.id ?? allTabs[0]?.id ?? "";
+  let bestRank = Infinity;
+  let unread = false;
+  for (let i = 0; i < visibleTabs.length; i += 1) {
+    const tab = visibleTabs[i]!;
+    const fact = hasSent
+      ? (sameTabs ? sent[i]! : (factById!.get(tab.id) ?? { status: tab.status }))
+      : { status: tab.status };
+    singleTabArg[0] = fact;
+    const statusDesc = sessionStatus(singleTabInput);
+    const rank = STATUS_RANK.get(statusDesc.id) ?? SESSION_STATUSES.length;
+    if (rank < bestRank) {
+      bestRank = rank;
+      firstTabId = tab.id;
+    }
+    if (!unread && tabUnread(tab)) unread = true;
+    const ownTitle = tabTitle(tab);
+    const name = ownTitle && ownTitle !== providerName(tab.harness)
+      ? ownTitle
+      : conversationLabel(tab, visibleTabs);
+    tabs[i] = {
+      id: tab.id,
+      name,
+      status: tabRowStatusFromDescription(statusDesc, fact),
+      time: tab.modified === session.modified ? sessionTime : parsedTime(tab.modified),
+    };
+  }
+  const title = sessionDisplayTitleForVisible(session, visibleTabs);
   const named = rowName(session, title);
-  const liveStatus = liveStatusOf(session);
-  const unread = visibleTabs.some(tabUnread);
+  const liveStatus = liveStatusOfWithUnread(session, unread);
   return {
     key: session.id,
     session,
-    tabId: visibleTabs[first]?.id ?? session.tabs[0]?.id ?? "",
+    tabId: firstTabId,
     title,
     ...named,
     branch: named.branched ? named.name : null,
@@ -333,7 +390,7 @@ function chatRow(session: SessionSummary, aside: boolean): ChatRow {
     manualStatus: session.manualStatus != null ? normalizeManualStatus(session.manualStatus) : null,
     bot: rowBot(session.bot),
     tabs,
-    time: parsedTime(session.modified),
+    time: sessionTime,
   };
 }
 
@@ -347,9 +404,17 @@ function matches(session: SessionSummary, words: string[]): boolean {
 /** Every session with a conversation to open, those waiting on the person first, then by last activity. */
 export function chatRows(sessions: SessionSummary[], query = "", now = Date.now()): ChatRow[] {
   const aside = sessionsAside(sessions, now);
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  return sessions.filter((session) => session.tabs.length > 0 && matches(session, words)).map((session) => chatRow(session, aside.has(session.id)))
-    .sort((left, right) => Number(right.needsYou) - Number(left.needsYou) || right.time - left.time);
+  const trimmed = query.trim();
+  const words = trimmed ? trimmed.toLowerCase().split(/\s+/) : [];
+  const rows: ChatRow[] = [];
+  for (let i = 0; i < sessions.length; i += 1) {
+    const session = sessions[i]!;
+    if (session.tabs.length > 0 && matches(session, words)) {
+      rows.push(chatRow(session, aside.has(session.id)));
+    }
+  }
+  rows.sort((left, right) => Number(right.needsYou) - Number(left.needsYou) || right.time - left.time);
+  return rows;
 }
 
 /** The sessions by project: the most recently active project first, quick chats last. */

@@ -44,7 +44,8 @@ export function createRustModuleResolver(read = defaultRead, list = defaultList)
       const decls = new Map();
       for (const sibling of listDir(folder)) {
         if (!sibling.endsWith(".rs")) continue;
-        const host = join(folder, sibling);
+        // Git's paths have `/` on Windows too, where `join` puts `\`.
+        const host = `${folder}/${sibling}`;
         for (const match of readText(host).matchAll(PATH_MOD_RE)) {
           const target = match[1];
           if (target === sibling || decls.has(target)) continue;

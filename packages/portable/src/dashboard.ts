@@ -280,6 +280,7 @@ export function nextDashboardSort(current: DashboardSort, column: TableColumnId)
 
 /** The status labels in the order the status column sorts: what needs the reader first, then work, then PRs. */
 const STATUS_ORDER = ["Needs approval", "Needs you", "Working", "Opening pull request", "Addressing findings", "Resolving conflicts", "Checking", "Merging", "Waiting for checks", "Waiting for GitHub", "Checks failing", "Draft PR", "In review", "Ready to merge", "Uncommitted", "Not started", "No changes", "Stopped", "Pull request closed", "Merged"];
+const STATUS_RANK = new Map(STATUS_ORDER.map((label, index) => [label, index]));
 const NEEDS_YOU_RANK = STATUS_ORDER.indexOf("Needs you");
 
 /** Values used for ordering are the same values rendered by the view. Unknowns sort last in either direction. */
@@ -290,25 +291,39 @@ export type DashboardTableRow = { id: string } & Record<Exclude<TableColumnId, "
 };
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 export function sortDashboardRows<T extends DashboardTableRow>(rows: readonly T[], sort: DashboardSort): T[] {
-  const value = (row: T): string | number | null => {
-    const raw = row[sort.column];
-    if (raw === null || raw === undefined || raw === "") return null;
-    if (sort.column === "updated" || sort.column === "created") {
+  if (rows.length <= 1) return [...rows];
+  const { column } = sort;
+  const dir = sort.direction === "asc" ? 1 : -1;
+  const isDate = column === "updated" || column === "created";
+  const isStatus = column === "status";
+  // Precompute sort keys once per row (Schwartzian transform) so Date.parse and status lookup stay O(N).
+  const keyed = new Array<{ row: T; value: string | number | null }>(rows.length);
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const raw = row[column];
+    let value: string | number | null;
+    if (raw === null || raw === undefined || raw === "") {
+      value = null;
+    } else if (isDate) {
       const date = Date.parse(String(raw));
-      return Number.isFinite(date) ? date : null;
+      value = Number.isFinite(date) ? date : null;
+    } else if (isStatus) {
+      const text = String(raw);
+      const sep = text.indexOf(" · ");
+      const rank = STATUS_RANK.get(sep < 0 ? text : text.slice(0, sep));
+      value = row.needsPerson && rank !== 0 ? NEEDS_YOU_RANK : (rank ?? STATUS_ORDER.length);
+    } else {
+      value = raw;
     }
-    if (sort.column === "status") {
-      const label = String(raw).split(" · ")[0];
-      const rank = STATUS_ORDER.indexOf(label);
-      if (row.needsPerson && rank !== 0) return NEEDS_YOU_RANK;
-      return rank < 0 ? STATUS_ORDER.length : rank;
-    }
-    return raw;
-  };
-  return [...rows].sort((left, right) => {
-    const a = value(left), b = value(right);
-    if (a === null || b === null) return a === b ? left.id.localeCompare(right.id) : a === null ? 1 : -1;
+    keyed[i] = { row, value };
+  }
+  keyed.sort((left, right) => {
+    const a = left.value, b = right.value;
+    if (a === null || b === null) return a === b ? left.row.id.localeCompare(right.row.id) : a === null ? 1 : -1;
     const compared = typeof a === "number" && typeof b === "number" ? a - b : collator.compare(String(a), String(b));
-    return compared ? compared * (sort.direction === "asc" ? 1 : -1) : left.id.localeCompare(right.id);
+    return compared ? compared * dir : left.row.id.localeCompare(right.row.id);
   });
+  const out = new Array<T>(keyed.length);
+  for (let i = 0; i < keyed.length; i++) out[i] = keyed[i].row;
+  return out;
 }

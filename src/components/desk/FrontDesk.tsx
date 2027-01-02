@@ -78,10 +78,26 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
   const queue = useDeskRows(things);
   /** Which pull request of each was merged here: a later one of the same chat is work to look at again. */
   const [merged, setMerged] = useState<ReadonlyMap<string, number>>(() => new Map());
+  /** Rows with an active or lost-reply merge stay mounted until reconciliation settles. */
+  const [mergingIds, setMergingIds] = useState<ReadonlySet<string>>(() => new Set());
   /** Finished rows set aside from here keep their place under the pointer until the pointer leaves. */
   const [asideIds, setAsideIds] = useState<ReadonlySet<string>>(() => new Set());
+  const lastReady = useRef<Map<string, ReadyThing>>(new Map());
+  for (const entry of ready) lastReady.current.set(entry.id, entry);
+  const activeReady = useMemo(() => {
+    if (!mergingIds.size) return ready;
+    const present = new Set(ready.map((entry) => entry.id));
+    const held: ReadyThing[] = [];
+    for (const id of mergingIds) {
+      if (!present.has(id) && !merged.has(id)) {
+        const entry = lastReady.current.get(id);
+        if (entry) held.push(entry);
+      }
+    }
+    return held.length ? [...ready, ...held] : ready;
+  }, [ready, mergingIds, merged]);
   // Finished work also leaves when its facts are read at last. Only a merge or set-aside from here has something to say.
-  const work = useDeskRows(ready, (id) => merged.has(id) || asideIds.has(id));
+  const work = useDeskRows(activeReady, (id) => merged.has(id) || asideIds.has(id) || mergingIds.has(id));
   const [waitingShown, setWaitingShown] = useState(WAITING_SHOWN);
   const [readyShown, setReadyShown] = useState(READY_SHOWN);
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => new Set());
@@ -280,6 +296,12 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
               <ul {...work.list}>
                 {finished.map((entry, index) => <ReadyRow key={entry.id} thing={entry.thing} further={index >= READY_SHOWN} goneAt={entry.goneAt} closing={entry.closingAt !== undefined} context={context}
                   onSetAside={() => { setAsideIds((before) => new Set([...before, entry.id])); next(`[data-ready-row="${CSS.escape(entry.id)}"]`); }}
+                  onMergingChange={(active) => setMergingIds((before) => {
+                    if (before.has(entry.id) === active) return before;
+                    const nextSet = new Set(before);
+                    if (active) nextSet.add(entry.id); else nextSet.delete(entry.id);
+                    return nextSet;
+                  })}
                   onMerged={(number, late) => { setMerged((before) => new Map([...before, [entry.id, number]])); if (!late) next(`[data-ready-row="${CSS.escape(entry.id)}"]`); }} />)}
               </ul>
               {finished.length < work.rows.length && <Button variant="ghost" size="sm" className="-mx-2.5 mt-1" onClick={() => { firstNew.current = `[data-ready-row="${CSS.escape(work.rows[finished.length]!.id)}"]`; setReadyShown(finished.length + MORE); }}>Show {Math.min(MORE, work.rows.length - finished.length)} more</Button>}

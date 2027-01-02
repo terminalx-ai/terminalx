@@ -88,31 +88,458 @@ pub(super) enum Block {
     NeedsAttention(String),
 }
 
+const HELD_SCAN_BLOCK: u64 = 64 * 1024;
+const HELD_QUEUE_NEEDLE: &[u8] = b"\"held_queue\"";
+/// Anchor on `'q'` (index 6) rather than `'"'` (index 0) so JSON punctuation
+/// does not trigger false starts across every key and string value in the log.
+const HELD_QUEUE_ANCHOR: usize = 6;
+const USER_MESSAGE_NEEDLE: &[u8] = b"\"user_message\"";
+/// Anchor on `'_'` (index 5) rather than `'"'` (index 0).
+const USER_MESSAGE_ANCHOR: usize = 5;
+
+/// Maximum unopened tab logs cached for [`SessionManager::has_held_queue`].
+/// Each entry holds only a `FileStamp` and a `bool`, so 4,096 entries stay
+/// tiny while covering large accounts without a cache-wipe cliff.
+const MAX_HELD_CACHE_ENTRIES: usize = 4096;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_HELD_DISK_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn test_held_disk_reads() -> u64 {
+    TEST_HELD_DISK_READS.with(|reads| reads.get())
+}
+
+#[cfg(test)]
+pub(crate) fn reset_test_held_disk_reads() {
+    TEST_HELD_DISK_READS.with(|reads| reads.set(0));
+}
+
+#[inline]
+fn contains_subslice_with_anchor(haystack: &[u8], needle: &[u8], anchor: usize) -> bool {
+    let nlen = needle.len();
+    if nlen == 0 {
+        return true;
+    }
+    if haystack.len() < nlen {
+        return false;
+    }
+    let anchor_byte = needle[anchor];
+    let tail_after_anchor = nlen - 1 - anchor;
+    let mut pos = anchor;
+    let limit = haystack.len() - tail_after_anchor;
+    while pos < limit {
+        let Some(rel) = haystack[pos..limit].iter().position(|&b| b == anchor_byte) else {
+            return false;
+        };
+        let hit = pos + rel;
+        let start = hit - anchor;
+        if &haystack[start..start + nlen] == needle {
+            return true;
+        }
+        pos = hit + 1;
+    }
+    false
+}
+
+fn try_parse_held_queue(line: &[u8]) -> Option<Queue> {
+    if !contains_subslice_with_anchor(line, HELD_QUEUE_NEEDLE, HELD_QUEUE_ANCHOR) {
+        return None;
+    }
+    let event = serde_json::from_slice::<AgentEvent>(line).ok()?;
+    if event.subagent.is_some() {
+        return None;
+    }
+    match event.payload {
+        Payload::HeldQueue { queue } => Some(queue),
+        _ => None,
+    }
+}
+
+fn assemble_reverse_line(head: &[u8], tail_chunks: &mut Vec<Vec<u8>>, out: &mut Vec<u8>) {
+    out.clear();
+    let total = head.len() + tail_chunks.iter().map(Vec::len).sum::<usize>();
+    out.reserve(total);
+    out.extend_from_slice(head);
+    for chunk in tail_chunks.drain(..).rev() {
+        out.extend_from_slice(&chunk);
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CachedHeld {
+    stamp: store::FileStamp,
+    pending: bool,
+}
+
+struct HeldLruNode {
+    key: PathBuf,
+    value: CachedHeld,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+
+/// O(1) bounded LRU cache for unopened tab held-queue membership. Evicts only
+/// the single least-recently-used entry at capacity so large archive sweeps
+/// never suffer a full-cache wipe cliff.
+struct HeldLogCache {
+    cap: usize,
+    map: std::collections::HashMap<PathBuf, usize>,
+    nodes: Vec<Option<HeldLruNode>>,
+    free: Vec<usize>,
+    head: Option<usize>,
+    tail: Option<usize>,
+}
+
+impl HeldLogCache {
+    fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            map: std::collections::HashMap::new(),
+            nodes: Vec::new(),
+            free: Vec::new(),
+            head: None,
+            tail: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    fn detach(&mut self, idx: usize) {
+        let (prev, next) = {
+            let node = self.nodes[idx].as_mut().expect("lru node present");
+            (node.prev.take(), node.next.take())
+        };
+        if let Some(p) = prev {
+            self.nodes[p].as_mut().expect("lru prev present").next = next;
+        } else {
+            self.head = next;
+        }
+        if let Some(n) = next {
+            self.nodes[n].as_mut().expect("lru next present").prev = prev;
+        } else {
+            self.tail = prev;
+        }
+    }
+
+    fn push_front(&mut self, idx: usize) {
+        let old_head = self.head;
+        {
+            let node = self.nodes[idx].as_mut().expect("lru node present");
+            node.prev = None;
+            node.next = old_head;
+        }
+        if let Some(h) = old_head {
+            self.nodes[h].as_mut().expect("lru head present").prev = Some(idx);
+        } else {
+            self.tail = Some(idx);
+        }
+        self.head = Some(idx);
+    }
+
+    fn move_to_front(&mut self, idx: usize) {
+        if self.head == Some(idx) {
+            return;
+        }
+        self.detach(idx);
+        self.push_front(idx);
+    }
+
+    fn get_mut(&mut self, key: &Path) -> Option<&mut CachedHeld> {
+        let &idx = self.map.get(key)?;
+        self.move_to_front(idx);
+        self.nodes[idx].as_mut().map(|node| &mut node.value)
+    }
+
+    fn insert(&mut self, key: PathBuf, value: CachedHeld) {
+        if self.cap == 0 {
+            return;
+        }
+        if let Some(&idx) = self.map.get(&key) {
+            if let Some(node) = self.nodes[idx].as_mut() {
+                node.value = value;
+            }
+            self.move_to_front(idx);
+            return;
+        }
+        if self.map.len() >= self.cap {
+            if let Some(oldest) = self.tail {
+                self.detach(oldest);
+                if let Some(evicted) = self.nodes[oldest].take() {
+                    self.map.remove(&evicted.key);
+                }
+                self.free.push(oldest);
+            }
+        }
+        let node = HeldLruNode {
+            key: key.clone(),
+            value,
+            prev: None,
+            next: None,
+        };
+        let idx = if let Some(slot) = self.free.pop() {
+            self.nodes[slot] = Some(node);
+            slot
+        } else {
+            let slot = self.nodes.len();
+            self.nodes.push(Some(node));
+            slot
+        };
+        self.map.insert(key, idx);
+        self.push_front(idx);
+    }
+
+    fn remove(&mut self, key: &Path) -> Option<CachedHeld> {
+        let idx = self.map.remove(key)?;
+        self.detach(idx);
+        let removed = self.nodes[idx].take()?;
+        self.free.push(idx);
+        Some(removed.value)
+    }
+}
+
+static HELD_LOG_CACHE: std::sync::LazyLock<Mutex<HeldLogCache>> =
+    std::sync::LazyLock::new(|| Mutex::new(HeldLogCache::new(MAX_HELD_CACHE_ENTRIES)));
+
 impl Queue {
+    fn needs_delivery_reconcile(&self) -> bool {
+        self.sending
+            .as_ref()
+            .is_some_and(|id| self.items.iter().any(|item| &item.id == id))
+    }
+
+    /// Admission excludes other senders until this delivery publishes its
+    /// prompt. A crash between that and the final queue snapshot must not offer
+    /// the already-published message a second time. Matched as the chat's
+    /// `heldQueueFrom` matches it: text, and how many images and files (the
+    /// published refs are re-read).
+    fn consume_if_delivered(&mut self, payload: &Payload) -> bool {
+        match payload {
+            Payload::UserMessage { text, images, files, .. }
+                if self.items.iter().any(|item| {
+                    Some(&item.id) == self.sending.as_ref()
+                        && &item.text == text
+                        && item.images.len() == images.len()
+                        && item.files.len() == files.len()
+                }) =>
+            {
+                let id = self.sending.take().unwrap();
+                self.items.retain(|item| item.id != id);
+                self.next = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn replay(events: &[AgentEvent]) -> Self {
         let mut queue = Self::default();
         for event in events.iter().filter(|e| e.subagent.is_none()) {
             match &event.payload {
                 Payload::HeldQueue { queue: saved } => queue = saved.clone(),
-                // Admission excludes other senders until this delivery publishes
-                // its prompt. A crash between that and the final queue snapshot
-                // must not offer the already-published message a second time.
-                // Matched as the chat's `heldQueueFrom` matches it: text, and
-                // how many images and files (the published refs are re-read).
-                Payload::UserMessage { text, images, files, .. } if queue.items.iter().any(|item|
-                    Some(&item.id) == queue.sending.as_ref() && &item.text == text && item.images.len() == images.len() && item.files.len() == files.len()) => {
-                    let id = queue.sending.take().unwrap();
-                    queue.items.retain(|item| item.id != id);
-                    queue.next = None;
+                payload => {
+                    queue.consume_if_delivered(payload);
                 }
-                _ => {}
             }
         }
         queue
     }
 
+    /// Replay the final held queue state from `path` by scanning backwards in
+    /// 64 KiB byte blocks for the last non-subagent `HeldQueue` snapshot. Only
+    /// when that snapshot still has an active `sending` claim does this scan
+    /// forward from that snapshot to EOF to check whether the prompt already
+    /// landed as a `UserMessage`.
+    pub(crate) fn replay_tail(path: &Path) -> Result<Self> {
+        use std::io::{BufRead, Read, Seek, SeekFrom};
+        #[cfg(test)]
+        TEST_HELD_DISK_READS.with(|reads| reads.set(reads.get() + 1));
+
+        let (opened, kept) = store::unsaved::with(path, || {
+            let file = std::fs::File::open(path)?;
+            let meta = file.metadata()?;
+            Ok::<_, std::io::Error>((file, meta))
+        });
+
+        let (mut file, file_len) = match opened {
+            Ok((file, meta)) => {
+                if meta.is_dir() {
+                    return Err(std::io::Error::other(format!("{} is a directory", path.display())).into());
+                }
+                (Some(file), meta.len())
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (None, 0),
+            Err(error) => return Err(error.into()),
+        };
+
+        for idx in (0..kept.len()).rev() {
+            if let Some(mut queue) = try_parse_held_queue(kept[idx].as_bytes()) {
+                if queue.needs_delivery_reconcile() {
+                    for later in &kept[idx + 1..] {
+                        let bytes = later.as_bytes();
+                        if !contains_subslice_with_anchor(bytes, USER_MESSAGE_NEEDLE, USER_MESSAGE_ANCHOR) {
+                            continue;
+                        }
+                        if let Ok(event) = serde_json::from_slice::<AgentEvent>(bytes) {
+                            if event.subagent.is_none() && queue.consume_if_delivered(&event.payload) {
+                                break;
+                            }
+                        }
+                    }
+                }
+                return Ok(queue);
+            }
+        }
+
+        let Some(ref mut file) = file else {
+            return Ok(Self::default());
+        };
+        if file_len == 0 {
+            return Ok(Self::default());
+        }
+
+        let mut start = file_len;
+        let mut block = Vec::with_capacity(HELD_SCAN_BLOCK as usize);
+        let mut tail_chunks: Vec<Vec<u8>> = Vec::new();
+        let mut carry_end_offset = file_len;
+        let mut line_buf: Vec<u8> = Vec::new();
+        let mut found: Option<(Self, u64)> = None;
+
+        while start > 0 {
+            let take = HELD_SCAN_BLOCK.min(start);
+            start -= take;
+            block.resize(take as usize, 0);
+            file.seek(SeekFrom::Start(start))?;
+            file.read_exact(&mut block)?;
+
+            let Some(first_nl) = block.iter().position(|&b| b == b'\n') else {
+                tail_chunks.push(block.clone());
+                if start == 0 {
+                    assemble_reverse_line(&[], &mut tail_chunks, &mut line_buf);
+                    if let Some(queue) = try_parse_held_queue(&line_buf) {
+                        found = Some((queue, carry_end_offset));
+                    }
+                }
+                continue;
+            };
+            let last_nl = block.iter().rposition(|&b| b == b'\n').unwrap();
+
+            // 1. Line straddling the right edge of this block (or trailing
+            //    line without a final newline at EOF).
+            let right_head = &block[last_nl + 1..];
+            if tail_chunks.is_empty() {
+                if !right_head.is_empty() {
+                    if let Some(queue) = try_parse_held_queue(right_head) {
+                        found = Some((queue, start + take));
+                        break;
+                    }
+                }
+            } else {
+                assemble_reverse_line(right_head, &mut tail_chunks, &mut line_buf);
+                if let Some(queue) = try_parse_held_queue(&line_buf) {
+                    found = Some((queue, carry_end_offset));
+                    break;
+                }
+            }
+
+            // 2. Complete lines strictly inside this block. Skip line splitting
+            //    entirely when the needle is absent from the whole 64 KiB slice.
+            if first_nl < last_nl {
+                let interior = &block[first_nl + 1..last_nl];
+                if contains_subslice_with_anchor(interior, HELD_QUEUE_NEEDLE, HELD_QUEUE_ANCHOR) {
+                    let mut end = last_nl;
+                    while end > first_nl {
+                        let line_start = block[first_nl + 1..end]
+                            .iter()
+                            .rposition(|&b| b == b'\n')
+                            .map(|pos| first_nl + 1 + pos + 1)
+                            .unwrap_or(first_nl + 1);
+                        let line = &block[line_start..end];
+                        if !line.is_empty() {
+                            if let Some(queue) = try_parse_held_queue(line) {
+                                found = Some((queue, start + end as u64));
+                                break;
+                            }
+                        }
+                        if line_start == first_nl + 1 {
+                            break;
+                        }
+                        end = line_start - 1;
+                    }
+                    if found.is_some() {
+                        break;
+                    }
+                }
+            }
+
+            // 3. Prefix before the first newline: line 0 at BOF, otherwise
+            //    carried into the next earlier block.
+            if start == 0 {
+                let first_line = &block[..first_nl];
+                if !first_line.is_empty() {
+                    if let Some(queue) = try_parse_held_queue(first_line) {
+                        found = Some((queue, first_nl as u64));
+                        break;
+                    }
+                }
+            } else {
+                if first_nl > 0 {
+                    tail_chunks.push(block[..first_nl].to_vec());
+                }
+                carry_end_offset = start + first_nl as u64;
+            }
+        }
+
+        let Some((mut queue, held_end_offset)) = found else {
+            return Ok(Self::default());
+        };
+        if !queue.needs_delivery_reconcile() {
+            return Ok(queue);
+        }
+
+        let mut delivered = false;
+        if held_end_offset < file_len {
+            file.seek(SeekFrom::Start(held_end_offset))?;
+            let mut reader = std::io::BufReader::with_capacity(
+                HELD_SCAN_BLOCK as usize,
+                file.take(file_len - held_end_offset),
+            );
+            line_buf.clear();
+            while reader.read_until(b'\n', &mut line_buf)? > 0 {
+                if contains_subslice_with_anchor(&line_buf, USER_MESSAGE_NEEDLE, USER_MESSAGE_ANCHOR) {
+                    if let Ok(event) = serde_json::from_slice::<AgentEvent>(&line_buf) {
+                        if event.subagent.is_none() && queue.consume_if_delivered(&event.payload) {
+                            delivered = true;
+                            break;
+                        }
+                    }
+                }
+                line_buf.clear();
+            }
+        }
+        if !delivered {
+            for later in &kept {
+                let bytes = later.as_bytes();
+                if !contains_subslice_with_anchor(bytes, USER_MESSAGE_NEEDLE, USER_MESSAGE_ANCHOR) {
+                    continue;
+                }
+                if let Ok(event) = serde_json::from_slice::<AgentEvent>(bytes) {
+                    if event.subagent.is_none() && queue.consume_if_delivered(&event.payload) {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(queue)
+    }
+
     pub fn restore(path: &Path) -> Result<Self> {
-        let mut queue = Self::replay(&store::read_lines(path)?);
+        let mut queue = Self::replay_tail(path)?;
         // The terminal that asked went with the app.
         if std::mem::take(&mut queue.awaits_answer) {
             queue.error = Some("The app closed before the agent's question was answered. Use Resume to start the agent again and send this message.".into());
@@ -191,28 +618,45 @@ impl SessionManager {
     }
 
     /// Archive sweeps need only membership, not a transcript. Prefer a live
-    /// runtime; unchanged unopened logs are parsed once across sweeps.
+    /// runtime; unchanged unopened logs are parsed once across sweeps and held
+    /// in a bounded O(1) LRU cache keyed by `FileStamp`.
     pub(crate) fn has_held_queue(&self, session: &str, tab: &str) -> Result<bool> {
         let live = self.tabs.lock().unwrap().get(&key_of(session, tab)).cloned();
-        if let Some(rt) = live { return Ok(!rt.lock().unwrap().held_queue.items.is_empty()); }
-        type Stamp = (u64, std::time::SystemTime);
-        type PendingLogs = std::collections::HashMap<PathBuf, (Stamp, bool)>;
-        static CACHE: std::sync::OnceLock<Mutex<PendingLogs>> = std::sync::OnceLock::new();
-        let cache = CACHE.get_or_init(Mutex::default);
+        if let Some(rt) = live {
+            return Ok(!rt.lock().unwrap().held_queue.items.is_empty());
+        }
         let path = store::log_path(session, tab)?;
-        let metadata = match std::fs::metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error.into()),
+        // Unsaved lines sit behind the file on disk, whose stamp says nothing of them.
+        if store::unsaved::waiting(&path).is_some() {
+            return Ok(!Queue::restore(&path)?.items.is_empty());
+        }
+        let stamp_before = match store::file_stamp(&path)? {
+            Some(stamp) => stamp,
+            None => {
+                HELD_LOG_CACHE
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&path);
+                return Ok(false);
+            }
         };
-        let stamp = (metadata.len(), metadata.modified()?);
-        if let Some((cached_stamp, pending)) = cache.lock().unwrap().get(&path) {
-            if *cached_stamp == stamp { return Ok(*pending); }
+        {
+            let mut cache = HELD_LOG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = cache.get_mut(&path) {
+                if entry.stamp == stamp_before {
+                    return Ok(entry.pending);
+                }
+            }
         }
         let pending = !Queue::restore(&path)?.items.is_empty();
-        let mut cache = cache.lock().unwrap();
-        if cache.len() >= 1024 { cache.clear(); }
-        cache.insert(path, (stamp, pending));
+        if store::unsaved::waiting(&path).is_none()
+            && store::file_stamp(&path).ok().flatten() == Some(stamp_before)
+        {
+            HELD_LOG_CACHE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(path, CachedHeld { stamp: stamp_before, pending });
+        }
         Ok(pending)
     }
 
@@ -762,5 +1206,389 @@ impl SessionManager {
         // boundary saw the claim; continue now that the claim has settled.
         if rt.status == TabStatus::Completed { self.schedule_held(&rt); }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tail_and_lru_tests {
+    use super::*;
+    use crate::events::{SubagentRef, ToolResult};
+
+    fn make_item(id: &str, text: &str, n_images: usize, n_files: usize) -> Item {
+        Item {
+            id: id.into(),
+            text: text.into(),
+            images: (0..n_images)
+                .map(|i| ImageRef { url: format!("img/{i}.png"), media_type: None, name: None })
+                .collect(),
+            files: (0..n_files)
+                .map(|i| FileRef { path: format!("/tmp/f{i}.txt"), name: format!("f{i}.txt"), media_type: None, size: None })
+                .collect(),
+            replaces: None,
+            by_person: true,
+        }
+    }
+
+    fn make_event(seq: u64, subagent: Option<SubagentRef>, payload: Payload) -> Vec<u8> {
+        serde_json::to_vec(&AgentEvent {
+            id: format!("ev-{seq}"),
+            session_id: "s1".into(),
+            tab_id: "t1".into(),
+            harness: "claude".into(),
+            seq,
+            ts: "2027-01-01T00:00:00Z".into(),
+            message_ts: None,
+            prompt_request_id: None,
+            subagent,
+            payload,
+        })
+        .unwrap()
+    }
+
+    fn assert_replay_parity(path: &Path, label: &str) {
+        let forward = Queue::replay(&store::read_lines::<AgentEvent>(path).unwrap());
+        let tail = Queue::replay_tail(path).unwrap();
+        assert_eq!(tail, forward, "Queue::replay_tail mismatch for case: {label}");
+    }
+
+    #[test]
+    fn replay_tail_matches_forward_replay_across_tricky_sequences() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = || Some(SubagentRef { id: "child-1".into(), label: None });
+
+        // 1. Missing and empty files.
+        assert_replay_parity(&dir.path().join("missing.jsonl"), "missing");
+        let empty = dir.path().join("empty.jsonl");
+        std::fs::write(&empty, b"").unwrap();
+        assert_replay_parity(&empty, "empty");
+
+        // 2. Single line without trailing newline.
+        let single = dir.path().join("single.jsonl");
+        let q1 = Queue { items: vec![make_item("a", "first", 0, 0)], ..Default::default() };
+        std::fs::write(&single, make_event(1, None, Payload::HeldQueue { queue: q1.clone() })).unwrap();
+        assert_replay_parity(&single, "single_no_trailing_newline");
+
+        // 3. CRLF, blank lines, malformed JSON, invalid UTF-8 bytes, truncated trailing line,
+        //    false-positive "held_queue" string inside tool output, and subagent HeldQueue ignored.
+        let tricky = dir.path().join("tricky.jsonl");
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"\r\n");
+        raw.extend_from_slice(&make_event(1, None, Payload::HeldQueue { queue: q1.clone() }));
+        raw.extend_from_slice(b"\r\n");
+        let q2 = Queue {
+            items: vec![make_item("b", "second", 1, 1), make_item("c", "third", 0, 0)],
+            paused: true,
+            awaits_answer: true,
+            ..Default::default()
+        };
+        raw.extend_from_slice(&make_event(2, None, Payload::HeldQueue { queue: q2.clone() }));
+        raw.extend_from_slice(b"\r\n");
+        // Subagent HeldQueue after q2 must be ignored.
+        raw.extend_from_slice(&make_event(3, sub(), Payload::HeldQueue { queue: Queue::default() }));
+        raw.extend_from_slice(b"\n");
+        // Tool output containing the literal string `"held_queue"` must not shadow q2.
+        raw.extend_from_slice(&make_event(
+            4,
+            None,
+            Payload::ToolCallCompleted {
+                call_id: "c4".into(),
+                result: ToolResult { text: "mentions \"held_queue\" inside output".into(), ..Default::default() },
+            },
+        ));
+        raw.extend_from_slice(b"\n");
+        // Invalid UTF-8 line and malformed JSON line mentioning "held_queue".
+        raw.extend_from_slice(b"{\"payload\":{\"type\":\"held_queue\",\"bad\":\xff\xfe}}\n");
+        raw.extend_from_slice(b"{\"payload\":{\"type\":\"held_queue\",\"truncated\":");
+        std::fs::write(&tricky, &raw).unwrap();
+        assert_replay_parity(&tricky, "tricky_crlf_malformed_subagent_false_positive");
+        assert_eq!(Queue::replay_tail(&tricky).unwrap(), q2);
+
+        // 4. Active `sending` claim reconciliation: non-matching UserMessage, subagent UserMessage,
+        //    and matching UserMessage (including attachment count checks).
+        let claimed = Queue {
+            items: vec![make_item("x", "deliver me", 1, 1), make_item("y", "stay", 0, 0)],
+            sending: Some("x".into()),
+            next: Some("x".into()),
+            ..Default::default()
+        };
+        // 4a. Only non-matching or subagent user messages after claim -> item NOT consumed.
+        let not_consumed = dir.path().join("claim_not_consumed.jsonl");
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&make_event(1, None, Payload::HeldQueue { queue: claimed.clone() }));
+        raw.extend_from_slice(b"\n");
+        raw.extend_from_slice(&make_event(
+            2,
+            None,
+            Payload::UserMessage {
+                text: "deliver me".into(),
+                author: None,
+                bot: None,
+                images: vec![ImageRef { url: "i".into(), media_type: None, name: None }],
+                files: Vec::new(), // wrong file count
+                baseline: None,
+                queued: false,
+                cwd: None,
+            },
+        ));
+        raw.extend_from_slice(b"\n");
+        raw.extend_from_slice(&make_event(
+            3,
+            sub(),
+            Payload::UserMessage {
+                text: "deliver me".into(),
+                author: None,
+                bot: None,
+                images: vec![ImageRef { url: "i".into(), media_type: None, name: None }],
+                files: vec![FileRef { path: "/tmp/f".into(), name: "f".into(), media_type: None, size: None }],
+                baseline: None,
+                queued: false,
+                cwd: None,
+            },
+        ));
+        raw.extend_from_slice(b"\n");
+        std::fs::write(&not_consumed, &raw).unwrap();
+        assert_replay_parity(&not_consumed, "claim_not_consumed");
+        assert_eq!(Queue::replay_tail(&not_consumed).unwrap().items.len(), 2);
+
+        // 4b. Matching non-subagent UserMessage after claim -> item IS consumed.
+        let consumed = dir.path().join("claim_consumed.jsonl");
+        raw.extend_from_slice(&make_event(
+            4,
+            None,
+            Payload::UserMessage {
+                text: "deliver me".into(),
+                author: None,
+                bot: None,
+                images: vec![ImageRef { url: "i".into(), media_type: None, name: None }],
+                files: vec![FileRef { path: "/tmp/f".into(), name: "f".into(), media_type: None, size: None }],
+                baseline: None,
+                queued: false,
+                cwd: None,
+            },
+        ));
+        raw.extend_from_slice(b"\n");
+        std::fs::write(&consumed, &raw).unwrap();
+        assert_replay_parity(&consumed, "claim_consumed");
+        let after = Queue::replay_tail(&consumed).unwrap();
+        assert_eq!(after.items.len(), 1);
+        assert_eq!(after.items[0].id, "y");
+        assert!(after.sending.is_none() && after.next.is_none());
+
+        // 5. Giant >140 KiB single lines spanning multiple 64 KiB blocks + exact 64 KiB boundary straddle.
+        let boundary = dir.path().join("boundary_and_giant.jsonl");
+        let mut raw = Vec::new();
+        // Place a HeldQueue line whose `"held_queue"` literal straddles the 64 KiB boundary from EOF.
+        let giant_held = Queue {
+            items: vec![make_item("giant", &"g".repeat(140 * 1024), 0, 0)],
+            ..Default::default()
+        };
+        raw.extend_from_slice(&make_event(1, None, Payload::HeldQueue { queue: giant_held.clone() }));
+        raw.extend_from_slice(b"\n");
+        let giant_tool = make_event(
+            2,
+            None,
+            Payload::ToolCallCompleted {
+                call_id: "big".into(),
+                result: ToolResult { text: "t".repeat(150 * 1024), ..Default::default() },
+            },
+        );
+        raw.extend_from_slice(&giant_tool);
+        raw.extend_from_slice(b"\n");
+        std::fs::write(&boundary, &raw).unwrap();
+        assert_replay_parity(&boundary, "giant_multi_block_lines");
+        assert_eq!(Queue::replay_tail(&boundary).unwrap(), giant_held);
+
+        // 6. Needle straddling exact 64 KiB block boundary from EOF.
+        for offset in 0..16usize {
+            let p = dir.path().join(format!("straddle-{offset}.jsonl"));
+            let held_line = make_event(1, None, Payload::HeldQueue { queue: q1.clone() });
+            let tail_pad_len = (HELD_SCAN_BLOCK as usize)
+                .saturating_sub(held_line.len() / 2)
+                .saturating_sub(offset);
+            let pad_line = make_event(
+                2,
+                None,
+                Payload::ToolCallCompleted {
+                    call_id: "pad".into(),
+                    result: ToolResult { text: "p".repeat(tail_pad_len), ..Default::default() },
+                },
+            );
+            let mut buf = Vec::with_capacity(held_line.len() + pad_line.len() + 2);
+            buf.extend_from_slice(&held_line);
+            buf.push(b'\n');
+            buf.extend_from_slice(&pad_line);
+            buf.push(b'\n');
+            std::fs::write(&p, &buf).unwrap();
+            assert_replay_parity(&p, &format!("straddle_{offset}"));
+        }
+
+        // 7. Huge ~8 MiB logs: state at BOF, state in middle, state at EOF, and state absent.
+        let chunk_line = make_event(
+            10,
+            None,
+            Payload::ToolCallCompleted {
+                call_id: "bulk".into(),
+                result: ToolResult { text: "x".repeat(4000), ..Default::default() },
+            },
+        );
+        let held_line = make_event(9999, None, Payload::HeldQueue { queue: q2.clone() });
+        for position in ["bof", "mid", "eof", "none"] {
+            let p = dir.path().join(format!("huge_{position}.jsonl"));
+            let mut buf = Vec::with_capacity(8 * 1024 * 1024 + 4096);
+            if position == "bof" {
+                buf.extend_from_slice(&held_line);
+                buf.push(b'\n');
+            }
+            for i in 0..2000usize {
+                if position == "mid" && i == 1000 {
+                    buf.extend_from_slice(&held_line);
+                    buf.push(b'\n');
+                }
+                buf.extend_from_slice(&chunk_line);
+                buf.push(b'\n');
+            }
+            if position == "eof" {
+                buf.extend_from_slice(&held_line);
+                buf.push(b'\n');
+            }
+            std::fs::write(&p, &buf).unwrap();
+            assert_replay_parity(&p, &format!("huge_8mb_{position}"));
+        }
+
+        // 8. In-memory unsaved lines behind EOF (both disk HeldQueue + unsaved delivery and unsaved HeldQueue).
+        let unsaved_disk = dir.path().join("unsaved_delivery.jsonl");
+        std::fs::write(&unsaved_disk, [make_event(1, None, Payload::HeldQueue { queue: claimed.clone() }), b"\n".to_vec()].concat()).unwrap();
+        let delivery_line = String::from_utf8(make_event(
+            2,
+            None,
+            Payload::UserMessage {
+                text: "deliver me".into(),
+                author: None,
+                bot: None,
+                images: vec![ImageRef { url: "i".into(), media_type: None, name: None }],
+                files: vec![FileRef { path: "/tmp/f".into(), name: "f".into(), media_type: None, size: None }],
+                baseline: None,
+                queued: false,
+                cwd: None,
+            },
+        ))
+        .unwrap();
+        store::unsaved::keep(&unsaved_disk, &delivery_line, true);
+        assert_replay_parity(&unsaved_disk, "disk_claim_with_unsaved_delivery");
+        assert_eq!(Queue::replay_tail(&unsaved_disk).unwrap().items.len(), 1);
+        store::unsaved::save_log(&unsaved_disk).unwrap();
+    }
+
+    #[test]
+    fn held_log_cache_evicts_only_single_lru_entry_without_clearing() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = |i: usize| dir.path().join(format!("s{i}.jsonl"));
+        std::fs::write(p(0), b"a").unwrap();
+        let stamp = store::file_stamp(&p(0)).unwrap().unwrap();
+        let mut cache = HeldLogCache::new(4);
+        for i in 0..4 {
+            cache.insert(p(i), CachedHeld { stamp, pending: i % 2 == 0 });
+        }
+        assert_eq!(cache.len(), 4);
+        // Touch p(0) so p(1) becomes the least-recently-used entry.
+        assert!(cache.get_mut(&p(0)).is_some());
+        cache.insert(p(4), CachedHeld { stamp, pending: true });
+        assert_eq!(cache.len(), 4, "bounded LRU must evict one entry, never wipe");
+        assert!(cache.get_mut(&p(1)).is_none(), "LRU entry p(1) should be evicted");
+        for i in [0, 2, 3, 4] {
+            assert!(cache.get_mut(&p(i)).is_some(), "hot entry p({i}) must remain cached");
+        }
+        assert!(cache.remove(&p(2)).is_some());
+        assert_eq!(cache.len(), 3);
+        cache.insert(p(5), CachedHeld { stamp, pending: false });
+        assert_eq!(cache.len(), 4);
+        assert!(cache.get_mut(&p(5)).is_some());
+    }
+
+    #[test]
+    fn has_held_queue_retains_warm_cache_past_1024_sessions_without_wipe() {
+        let _home = store::temp_home();
+        let manager = SessionManager::new(
+            Arc::new(crate::sink::BroadcastSink::new(16)),
+            Arc::new(crate::sink::NoObserver),
+            Arc::new(Host::new()),
+            Arc::new(pty::Terminals::new()),
+            Arc::default(),
+            Arc::default(),
+            crate::hooks::prepare_control().unwrap(),
+        );
+        const TOTAL: usize = 1250;
+        let held_line = String::from_utf8(make_event(
+            2,
+            None,
+            Payload::HeldQueue {
+                queue: Queue { items: vec![make_item("h1", "follow-up", 0, 0)], ..Default::default() },
+            },
+        ))
+        .unwrap();
+        let plain_line = String::from_utf8(make_event(
+            1,
+            None,
+            Payload::ToolCallCompleted {
+                call_id: "c1".into(),
+                result: ToolResult { text: "ok".into(), ..Default::default() },
+            },
+        ))
+        .unwrap();
+
+        let mut sessions = Vec::with_capacity(TOTAL);
+        for i in 0..TOTAL {
+            let sid = format!("lru-session-{i:04}");
+            let tid = "tab-0";
+            let log = store::log_path(&sid, tid).unwrap();
+            std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+            let has_held = i % 10 == 0;
+            if has_held {
+                std::fs::write(&log, format!("{plain_line}\n{held_line}\n")).unwrap();
+            } else {
+                std::fs::write(&log, format!("{plain_line}\n")).unwrap();
+            }
+            sessions.push((sid, tid, has_held, log));
+        }
+
+        // Sweep 1 (cold): every unopened session reads disk once.
+        reset_test_held_disk_reads();
+        for (sid, tid, expected, _) in &sessions {
+            assert_eq!(manager.has_held_queue(sid, tid).unwrap(), *expected);
+        }
+        assert_eq!(test_held_disk_reads(), TOTAL as u64, "cold sweep should read each log once");
+
+        // Sweep 2 (warm): past the old 1,024 clear cliff, hit rate must be 100% (0 disk reads).
+        reset_test_held_disk_reads();
+        for (sid, tid, expected, _) in &sessions {
+            assert_eq!(manager.has_held_queue(sid, tid).unwrap(), *expected);
+        }
+        assert_eq!(
+            test_held_disk_reads(),
+            0,
+            "warm sweep across {TOTAL} sessions (>1,024) must hit cache with 0 full wipes"
+        );
+
+        // Mutating 2 logs invalidates only those 2 stamps.
+        let cleared_line = String::from_utf8(make_event(3, None, Payload::HeldQueue { queue: Queue::default() })).unwrap();
+        {
+            use std::io::Write;
+            let mut f0 = std::fs::OpenOptions::new().append(true).open(&sessions[0].3).unwrap();
+            writeln!(f0, "{cleared_line}").unwrap();
+            let mut f1 = std::fs::OpenOptions::new().append(true).open(&sessions[1].3).unwrap();
+            writeln!(f1, "{held_line}").unwrap();
+        }
+        sessions[0].2 = false;
+        sessions[1].2 = true;
+
+        reset_test_held_disk_reads();
+        for (sid, tid, expected, _) in &sessions {
+            assert_eq!(manager.has_held_queue(sid, tid).unwrap(), *expected);
+        }
+        assert_eq!(
+            test_held_disk_reads(),
+            2,
+            "only the 2 modified logs should re-read disk; the other 1,248 stay cached"
+        );
     }
 }

@@ -49,14 +49,30 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
-/** The opening tag starting at `start`, read up to its closing angle bracket outside braces and quotes. */
+/** The opening tag starting at `start`, read up to its closing angle bracket outside braces, quotes, and comments. */
 function openingTag(source: string, start: number): string {
   let depth = 0;
   let quote: string | null = null;
   for (let i = start; i < source.length; i++) {
     const c = source[i];
     if (quote) {
+      if (c === "\\" && depth > 0) {
+        i++;
+        continue;
+      }
       if (c === quote) quote = null;
+      continue;
+    }
+    if (depth > 0 && c === "/" && source[i + 1] === "/") {
+      const nl = source.indexOf("\n", i + 2);
+      if (nl === -1) return source.slice(start);
+      i = nl;
+      continue;
+    }
+    if (depth > 0 && c === "/" && source[i + 1] === "*") {
+      const end = source.indexOf("*/", i + 2);
+      if (end === -1) return source.slice(start);
+      i = end + 1;
       continue;
     }
     if (c === '"' || (depth > 0 && (c === "'" || c === "`"))) quote = c;
@@ -88,6 +104,11 @@ function offenders(): string[] {
 describe("button title usage", () => {
   it("has no native title on an icon button; the app tooltip is used instead", () => {
     expect(offenders()).toEqual([]);
+  });
+
+  it("ignores apostrophes inside comments when scanning opening tags", () => {
+    const snippet = `<Button size="icon-xs" onClick={() => {\n  // button's tooltip stays hidden\n  /* doesn't close tag */\n}}><span title="later" /></Button>`;
+    expect(openingTag(snippet, 0)).not.toContain('title="later"');
   });
 
   it("still knows where the allowlisted files are", () => {

@@ -203,11 +203,17 @@ export function panelBounds(
   { maximized = false }: { maximized?: boolean } = {},
 ) {
   if (viewportWidth <= 0) return { min: PANEL_MIN, max: PANEL_MAX };
+  const viewportCap = Math.round(viewportWidth);
   // Maximized, the panel takes the whole workspace beside the sidebar: no split cap, no chat strip kept.
-  if (maximized) return { min: PANEL_MIN, max: Math.max(PANEL_MIN, Math.round(viewportWidth - sidebarWidth)) };
+  if (maximized) {
+    const min = Math.min(PANEL_MIN, viewportCap);
+    return { min, max: Math.max(min, Math.min(viewportCap, Math.round(viewportWidth - sidebarWidth))) };
+  }
   const available = Math.round(viewportWidth - MIN_MAIN_WIDTH - sidebarWidth);
-  const min = available < PANEL_MIN ? Math.max(PANEL_MIN_NARROW, Math.min(PANEL_MIN, available)) : PANEL_MIN;
-  const max = Math.max(min, Math.min(PANEL_MAX, available));
+  const min = available < PANEL_MIN
+    ? Math.min(viewportCap, Math.max(PANEL_MIN_NARROW, Math.min(PANEL_MIN, available)))
+    : Math.min(PANEL_MIN, viewportCap);
+  const max = Math.max(min, Math.min(PANEL_MAX, available, viewportCap));
   return { min, max };
 }
 
@@ -1918,8 +1924,40 @@ export const RightPanel = memo(function RightPanel({
   // label or a second tab. The tabs come first; the label is back on a wider panel.
   const targetFits = !isWindows || openTabCount === 0 || maximized || clampedPanelWidth >= TARGET_LABEL_MIN_WIDTH;
 
+  const panelRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const aside = panelRef.current;
+    const isZoomedTakeover = () =>
+      Boolean(aside?.closest("[data-compact-navigation]")) &&
+      typeof window !== "undefined" &&
+      (Boolean(window.matchMedia?.("(max-width: 560px)").matches) || (window.innerWidth > 0 && window.innerWidth <= 560));
+    if (!isZoomedTakeover()) return;
+    const openFrame = requestAnimationFrame(() => {
+      const target =
+        aside?.querySelector<HTMLElement>('[role="tablist"] [role="tab"][aria-selected="true"]') ??
+        aside?.querySelector<HTMLElement>('[role="tablist"] [role="tab"]') ??
+        aside?.querySelector<HTMLElement>('[data-testid="right-panel-close"]');
+      if (!target) return;
+      target.dataset.suppressFocusTooltip = "1";
+      target.focus();
+      delete target.dataset.suppressFocusTooltip;
+    });
+    return () => {
+      cancelAnimationFrame(openFrame);
+      requestAnimationFrame(() => {
+        if (document.querySelector("[data-right-panel]")) return;
+        const trigger = document.querySelector<HTMLElement>("[data-inset-sheet-frame] [aria-label='Show panel']");
+        if (!trigger) return;
+        trigger.dataset.suppressFocusTooltip = "1";
+        trigger.focus();
+        delete trigger.dataset.suppressFocusTooltip;
+      });
+    };
+  }, []);
+
   return (
     <aside
+      ref={panelRef}
       data-right-panel=""
       onPointerDownCapture={() => setLastFocused("editor")}
       onFocusCapture={() => setLastFocused("editor")}
@@ -2064,6 +2102,12 @@ export const RightPanel = memo(function RightPanel({
                         type="button"
                         role="tab"
                         data-testid={`panel-core-tab-${id}`}
+                        onFocus={(event) => {
+                          if (event.currentTarget.dataset.suppressFocusTooltip) {
+                            delete event.currentTarget.dataset.suppressFocusTooltip;
+                            event.preventDefault();
+                          }
+                        }}
                         onClick={(event) => {
                           // WebKit can leave a pointer-selected tab's tooltip over the controls below it.
                           if (event.detail > 0) event.currentTarget.blur();
@@ -2165,6 +2209,12 @@ export const RightPanel = memo(function RightPanel({
                         data-testid={panelEntryTestId(entry, "tab")}
                         aria-selected={active}
                         tabIndex={tabStop ? 0 : -1}
+                        onFocus={(event) => {
+                          if (event.currentTarget.dataset.suppressFocusTooltip) {
+                            delete event.currentTarget.dataset.suppressFocusTooltip;
+                            event.preventDefault();
+                          }
+                        }}
                         onClick={(event) => {
                           // WebKit can leave a pointer-selected tab's tooltip over the controls below it.
                           if (event.detail > 0) event.currentTarget.blur();
@@ -2461,7 +2511,9 @@ export const RightPanel = memo(function RightPanel({
               "shrink-0 rounded-md text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50",
               activeAuxTab === "hub" && "bg-veil-strong text-foreground",
             )}
-            onClick={() => {
+            onClick={(event) => {
+              // WebKit can leave a pointer-selected header button's tooltip over the controls below it.
+              if (event.detail > 0) event.currentTarget.blur();
               if (activeAuxTab === "hub") {
                 const last = lastNonHubTabRef.current;
                 if (last?.kind === "core" && visibleOpenCoreTabs.includes(last.id)) {
@@ -2532,7 +2584,11 @@ export const RightPanel = memo(function RightPanel({
               data-testid="right-panel-maximize"
               aria-label={maximized ? "Restore split view" : "Maximize panel"}
               className={cn(HEADER_ICON_BUTTON, maximized && "bg-veil-strong text-foreground", MAXIMIZE_YIELDS)}
-              onClick={toggleMaximized}
+              onClick={(event) => {
+                // WebKit can leave a pointer-selected header button's tooltip over the controls below it.
+                if (event.detail > 0) event.currentTarget.blur();
+                toggleMaximized();
+              }}
             >
               {maximized ? <Minimize2 /> : <Maximize2 />}
             </Button>
@@ -2545,6 +2601,12 @@ export const RightPanel = memo(function RightPanel({
               data-testid="right-panel-close"
               aria-label="Hide panel"
               className={HEADER_ICON_BUTTON}
+              onFocus={(event) => {
+                if (event.currentTarget.dataset.suppressFocusTooltip) {
+                  delete event.currentTarget.dataset.suppressFocusTooltip;
+                  event.preventDefault();
+                }
+              }}
               onClick={() => (onClose ? onClose() : setPrefs({ panelOpen: false }))}
             >
               <PanelRightFilled />

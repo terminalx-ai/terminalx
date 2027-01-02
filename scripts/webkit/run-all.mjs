@@ -65,7 +65,7 @@ export const checks = [
   "review-threads", "run-menu", "branch-toasts", "composer-attachments",
   "organization-roster", "invites-welcome", "permission-details", "chat-tables", "command-palette", "machine-sidebar", "machine-session", "machine-ports",
   "sidebar-design", "chat-transcript", "changes-design", "merge-path", "sidebar-menus", "agent-updates", "machines-screens", "review-tab", "checks-panel", "turn-details", "settings-design",
-  "project-settings", "pr-panel-design", "settings-pro-377", "cloud-setup", "held-followups", "first-run", "confirm-dialogs",
+  "project-settings", "pr-panel-design", "settings-pro-377", "cloud-setup", "held-followups", "held-limit", "first-run", "confirm-dialogs",
   "attachment-preview", "chat-mentions", "session-start", "composer-controls", "session-menu", "chat-scrollbar", "prompt-dot-rail", "settings-stats",
   "automation-sources",
   "bots-screens", "bot-role-memory",

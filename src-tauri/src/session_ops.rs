@@ -251,10 +251,13 @@ pub(crate) fn available_worktree_name(project: &Path, requested: Option<&str>, e
 }
 
 fn taken_worktree_names(project: &Path) -> Result<Vec<String>> {
-    let sessions = index::load().map_err(err)?.into_iter()
-        .filter(|session| Path::new(&session.project_path) == project)
-        .collect::<Vec<_>>();
-    Ok(git::taken_worktree_names(project, &index::claimed_worktree_names(&sessions)))
+    let sessions = index::stored().map_err(err)?;
+    let claimed: Vec<String> = sessions
+        .iter()
+        .filter(|session| Path::new(&session.project_path) == project && !session.worktree_removed)
+        .filter_map(|session| session.worktree_name.clone())
+        .collect();
+    Ok(git::taken_worktree_names(project, &claimed))
 }
 
 /// Use the same slug rules as the workspace UI, but never silently suffix an
@@ -981,7 +984,7 @@ pub(crate) fn sweep_idle_quick_chats_fallible(sink: &dyn EventSink, days: u32, b
 /// touched more than `older_than` ago. Returns how many went. Nothing goes
 /// when the index cannot be read: without it there is no telling whose they are.
 pub(crate) fn remove_orphan_scratch(older_than: std::time::Duration) -> usize {
-    let Ok(sessions) = index::load() else { return 0 };
+    let Ok(sessions) = index::stored() else { return 0 };
     // No sessions at all is also what a missing or unreadable-as-empty index
     // looks like. Every directory would then be an orphan; none is removed.
     if sessions.is_empty() {
@@ -1176,7 +1179,7 @@ pub fn backfill_checkout_identities() {
 }
 
 pub(crate) fn backfill_checkout_identities_now() -> anyhow::Result<usize> {
-    let sessions = index::load()?;
+    let sessions = index::stored()?;
     let found: Vec<(String, String, String, serde_json::Value)> = sessions.iter().filter_map(|session| {
         if session.worktree_removed || session.worktree_name.is_none() || session.unknown.contains_key("checkoutIdentity") {
             return None;
@@ -1273,8 +1276,8 @@ fn checkout_root_path_in(project: &Path, path: &Path, registered: &mut Registere
     // failed deletion left the directory behind. Preserve that exact recorded
     // path for a retry; the ordinary direct-removal guard still checks it.
     if resolved.as_ref() == Some(&project_root) && normalized != project_root
-        && index::load().unwrap_or_default().iter().any(|entry| entry.worktree_name.is_some() && !entry.worktree_removed
-            && crate::paths::canonicalize(&entry.cwd).unwrap_or_else(|_| PathBuf::from(&entry.cwd)) == normalized) {
+        && index::stored().ok().is_some_and(|sessions| sessions.iter().any(|entry| entry.worktree_name.is_some() && !entry.worktree_removed
+            && crate::paths::canonicalize(&entry.cwd).unwrap_or_else(|_| PathBuf::from(&entry.cwd)) == normalized)) {
         return normalized;
     }
     resolved.unwrap_or(normalized)
@@ -1311,9 +1314,12 @@ fn session_checkout_root_in(session: &SessionEntry, registered: &mut Registered)
 fn checkout_root(project: &Path, path: &Path) -> PathBuf {
     if !path.exists() {
         let mut registered = Registered::default();
-        let roots: std::collections::BTreeSet<_> = index::load().unwrap_or_default().iter()
-            .filter(|session| identity_path(Path::new(&session.cwd)) == identity_path(path))
-            .map(|session| identity_path(&session_checkout_root_in(session, &mut registered))).collect();
+        let roots: std::collections::BTreeSet<_> = index::stored().ok().into_iter().flat_map(|sessions| {
+            sessions.iter()
+                .filter(|session| identity_path(Path::new(&session.cwd)) == identity_path(path))
+                .map(|session| identity_path(&session_checkout_root_in(session, &mut registered)))
+                .collect::<Vec<_>>()
+        }).collect();
         if roots.len() == 1 { return roots.into_iter().next().unwrap(); }
     }
     checkout_root_path(project, path)
@@ -1442,7 +1448,7 @@ pub(crate) fn sessions_within(sessions: Vec<SessionEntry>, path: &Path) -> Vec<S
 pub(crate) fn sessions_sharing_worktree(session_id: &str) -> Result<Vec<SessionEntry>> {
     let entry = index::get(session_id).map_err(err)?;
     if !entry.worktree_removed {
-        ensure_workspace_identity(&index::load().map_err(err)?, Path::new(&entry.cwd))?;
+        ensure_workspace_identity(&index::stored().map_err(err)?, Path::new(&entry.cwd))?;
     }
     if entry.worktree_name.is_none() || entry.worktree_removed {
         return Ok(Vec::new());
@@ -1727,7 +1733,7 @@ pub(crate) fn remove_session_entries(doomed: &[SessionEntry]) -> Result<()> {
     // What the agent CLIs kept for these sessions goes with them. Without
     // the index there is no telling what another session still uses, so
     // nothing is removed then.
-    match index::load() {
+    match index::stored() {
         Ok(remaining) => {
             let freed = crate::agent_data::remove_for_deleted_sessions(doomed, &remaining);
             if freed > 0 {
@@ -2202,7 +2208,7 @@ pub(crate) fn delete_session_blocking_fallible(sink: &dyn EventSink, session_id:
 pub(crate) fn sole_workspace_of(session_id: &str) -> Result<Option<String>> {
     let entry = index::get(session_id).map_err(err)?;
     if !entry.worktree_removed {
-        ensure_workspace_identity(&index::load().map_err(err)?, Path::new(&entry.cwd))?;
+        ensure_workspace_identity(&index::stored().map_err(err)?, Path::new(&entry.cwd))?;
     }
     if entry.worktree_name.is_none() || entry.worktree_removed {
         return Ok(None);

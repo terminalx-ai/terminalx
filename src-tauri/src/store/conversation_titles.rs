@@ -233,15 +233,22 @@ fn find_request<T>(path: &Path, conversation: Option<&str>, pick: impl Fn(&Value
 
 /// Backfill existing tabs when either app asks for the session list. Titles are
 /// persisted once; future refreshes only inspect tabs that still lack a name.
+#[cfg(test)]
 pub fn backfill() -> Result<Vec<SessionEntry>> {
-    let sessions = index::load()?;
-    let titles = collect_missing_titles(&sessions)?;
+    backfill_matching(|_| true)
+}
+
+/// Backfill existing tabs for the sessions `wanted` picks, cloning and
+/// projecting message activity only for those matching sessions.
+pub fn backfill_matching(wanted: impl Fn(&SessionEntry) -> bool) -> Result<Vec<SessionEntry>> {
+    let stored = index::stored()?;
+    let titles = collect_missing_titles_matching(&stored, &wanted)?;
     if titles.is_empty() {
-        return Ok(sessions);
+        return stored.pick(wanted);
     }
     apply_missing_titles(titles)?;
-    // Updates read the raw index; reload to include message-activity sidecars.
-    index::load()
+    // Updates read the raw index; reload matching sessions with message-activity sidecars.
+    index::matching(wanted)
 }
 
 /// Schedule conversation-title backfilling on a background thread (single-flight)
@@ -289,10 +296,17 @@ fn scopeguard_reset(flag: &'static std::sync::atomic::AtomicBool) -> impl Drop {
 }
 
 fn collect_missing_titles(sessions: &[SessionEntry]) -> Result<Vec<(String, String, String)>> {
+    collect_missing_titles_matching(sessions, |_| true)
+}
+
+fn collect_missing_titles_matching(
+    sessions: &[SessionEntry],
+    wanted: impl Fn(&SessionEntry) -> bool,
+) -> Result<Vec<(String, String, String)>> {
     let root = super::root()?;
     let mut titles = Vec::new();
     for session in sessions {
-        if skip_tab_naming(session) {
+        if !wanted(session) || skip_tab_naming(session) {
             continue;
         }
         for tab in session.tabs.iter().filter(|tab| unnamed(tab)) {
@@ -722,5 +736,43 @@ mod tests {
         let after = backfill().unwrap();
         let handoff = after.iter().find(|s| s.id == "handoff").unwrap();
         assert_eq!(handoff.tab("t1").unwrap().title, None);
+    }
+
+    #[test]
+    fn backfill_matching_clones_and_hydrates_only_matching_sessions() {
+        let _home = super::super::temp_home();
+        let sessions: Vec<SessionEntry> = serde_json::from_value(json!([
+            {
+                "id": "live-1", "projectPath": "/p", "cwd": "/p", "title": "Live",
+                "created": "2026-01-01T00:00:00Z", "modified": "2026-01-01T00:00:00Z", "archived": false,
+                "tabs": [{"id": "t-live", "harness": "claude", "title": "Already named", "created": "2026-01-01T00:00:00Z"}]
+            },
+            {
+                "id": "archived-1", "projectPath": "/p", "cwd": "/p", "title": "Archived 1",
+                "created": "2026-01-01T00:00:00Z", "modified": "2026-01-01T00:00:00Z", "archived": true,
+                "tabs": [{"id": "t-arch-1", "harness": "claude", "title": "Old 1", "created": "2026-01-01T00:00:00Z"}]
+            },
+            {
+                "id": "archived-2", "projectPath": "/p", "cwd": "/p", "title": "Archived 2",
+                "created": "2026-01-01T00:00:00Z", "modified": "2026-01-01T00:00:00Z", "archived": true,
+                "tabs": [{"id": "t-arch-2", "harness": "claude", "title": "Old 2", "created": "2026-01-01T00:00:00Z"}]
+            }
+        ]))
+        .unwrap();
+        index::save(&sessions).unwrap();
+        let event = serde_json::from_value(json!({
+            "id": "ev", "harness": "claude", "seq": 1, "sessionId": "live-1", "tabId": "t-live",
+            "ts": "2026-02-03T04:05:06.000Z", "messageTs": "2026-02-03T04:05:06.000Z",
+            "payload": { "type": "assistant_text", "id": "m", "text": "Done." }
+        }))
+        .unwrap();
+        super::super::message_activity::record(&event).unwrap();
+
+        index::TEST_COPIES.with(|copies| copies.set(0));
+        let live = backfill_matching(|session| !session.archived).unwrap();
+        assert_eq!(index::TEST_COPIES.with(std::cell::Cell::get), 1, "archived sessions must not be cloned or hydrated");
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].id, "live-1");
+        assert_eq!(live[0].unknown["lastMessageAt"], "2026-02-03T04:05:06.000Z");
     }
 }

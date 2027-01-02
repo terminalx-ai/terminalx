@@ -15,6 +15,7 @@ import { GlassIconButton } from "./glass";
 import { StateMark } from "./MacIcon";
 import { Button } from "./primitives";
 import { useSplitPane } from "./split-pane-context";
+import { BAR_TITLE_MAX_SCALE } from "./text-size";
 import { useTheme } from "./theme";
 import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 
@@ -47,7 +48,7 @@ export function SessionHeader({ title, subtitle, connection, onBack, view, onVie
   // The session's bell (22.07 frame 5) beside the view switch.
   const bell = onNotifications ? <GlassIconButton label="Notifications for this session" size={40} icon={muted ? <BellOff size={18} color={palette.ink} strokeWidth={1.9} /> : <Bell size={18} color={palette.ink} strokeWidth={1.9} />} onPress={onNotifications} /> : null;
   return <ScreenHeader title={title} onBack={onBack}
-    subtitle={connection && connection !== "connected" && connection !== "none" ? <ConnectionLine state={connection} /> : subtitle}
+    subtitle={connection && connection !== "connected" && connection !== "none" ? <ConnectionLine state={connection} maxFontSizeMultiplier={BAR_TITLE_MAX_SCALE} /> : subtitle}
     trailing={<>{changes}{bell}{view ? <GlassIconButton label={view === "chat" ? "Terminal" : "Chat"} size={40} icon={view === "chat" ? <SquareTerminal size={19} color={palette.ink} strokeWidth={1.9} /> : <MessageSquare size={19} color={palette.ink} strokeWidth={1.9} />} onPress={() => onView(view === "chat" ? "terminal" : "chat")} /> : null}{onMenu ? <GlassIconButton testID="session-menu" label="Session menu" size={40} icon={<MoreHorizontal size={20} color={palette.ink} strokeWidth={1.8} />} onPress={onMenu} /> : null}</>} />;
 }
 
@@ -81,8 +82,8 @@ export function ScreenHeader({ title, subtitle, onBack, trailing, embedded }: { 
   return <View style={[styles.header, { paddingTop: insets.top + 4 }]}>
     {leading}
     <View style={styles.titles}>
-      <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { color: palette.ink }]}>{title}</Text>
-      {typeof subtitle === "string" ? subtitle ? <Text numberOfLines={1} style={[styles.subtitle, { color: palette.muted }]}>{subtitle}</Text> : null : subtitle}
+      <Text accessibilityRole="header" numberOfLines={1} maxFontSizeMultiplier={BAR_TITLE_MAX_SCALE} style={[styles.title, { color: palette.ink }]}>{title}</Text>
+      {typeof subtitle === "string" ? subtitle ? <Text numberOfLines={1} maxFontSizeMultiplier={BAR_TITLE_MAX_SCALE} style={[styles.subtitle, { color: palette.muted }]}>{subtitle}</Text> : null : subtitle}
     </View>
     {trailing}
   </View>;
@@ -91,7 +92,7 @@ export function ScreenHeader({ title, subtitle, onBack, trailing, embedded }: { 
 /** The quiet line under a `ScreenHeader` title, for a subtitle that needs its own label or test id. */
 export function HeaderLine({ text, label, testID }: { text: string; label?: string; testID?: string }) {
   const { palette } = useTheme();
-  return <Text testID={testID} accessibilityLabel={label} numberOfLines={1} style={[styles.subtitle, { color: palette.muted }]}>{text}</Text>;
+  return <Text testID={testID} accessibilityLabel={label} numberOfLines={1} maxFontSizeMultiplier={BAR_TITLE_MAX_SCALE} style={[styles.subtitle, { color: palette.muted }]}>{text}</Text>;
 }
 
 /**

@@ -1380,7 +1380,22 @@ export const SessionView = memo(function SessionView({
           {!sidebarOpen && !compact && <AppMenu />}
           {!sidebarOpen && !compact && (
             <WithTooltip label="Show sidebar" shortcut="app.toggleSidebar">
-              <Button variant="ghost" size="icon-sm" aria-label="Show sidebar" className={HEADER_ICON_BUTTON} onClick={onToggleSidebar}>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Show sidebar"
+                className={HEADER_ICON_BUTTON}
+                onFocus={(event) => {
+                  if (event.currentTarget.dataset.suppressFocusTooltip) {
+                    delete event.currentTarget.dataset.suppressFocusTooltip;
+                    event.preventDefault();
+                  }
+                }}
+                onClick={(event) => {
+                  if (event.detail > 0) event.currentTarget.blur();
+                  onToggleSidebar();
+                }}
+              >
                 <PanelLeft />
               </Button>
             </WithTooltip>

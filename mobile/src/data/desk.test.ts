@@ -28,13 +28,13 @@ describe("what waits for the person", () => {
   it("puts the longest wait first, not the newest, and something that stopped after the answers", () => {
     expect(ids([host([
       session("new", "waiting", 2, "needs_permission"), session("old", "waiting", 50, "needs_answer"), session("failed", "waiting", 90, "setup_failed"), session("busy", "in_progress", 1),
-    ])])).toEqual(["old", "new", "failed"]);
+    ])])).toEqual(["host:h:session:old", "host:h:session:new", "host:h:session:failed"]);
   });
 
   it("counts what the desktop's board has under Needs you: an agent that could not start too, a merge conflict not", () => {
     const desk = buildDesk({ hosts: [host([session("failed", "waiting", 1, "setup_failed"), withPr(session("conflict", "completed", 1), { mergeable: "CONFLICTING" })])], now: NOW });
-    expect(desk.things.map((thing) => [thing.id, thing.kind])).toEqual([["failed", "stopped"]]);
-    expect(desk.ready.map((thing) => thing.id)).toEqual(["conflict"]);
+    expect(desk.things.map((thing) => [thing.id, thing.kind])).toEqual([["host:h:session:failed", "stopped"]]);
+    expect(desk.ready.map((thing) => thing.id)).toEqual(["host:h:session:conflict"]);
   });
 
   it("asks nobody for a chat that goes on by itself, which is at work, nor for one whose turn failed, which is there to look at", () => {
@@ -44,9 +44,9 @@ describe("what waits for the person", () => {
       session("goesOn", "waiting", 1, undefined, tab("goesOn", { goesOnAt: Date.now() + 10_000 })),
       session("failed", "waiting", 1, undefined, tab("failed", { turnFailed: true })),
     ])], now: NOW });
-    expect(desk.things.map((thing) => thing.id)).toEqual(["asks"]);
+    expect(desk.things.map((thing) => thing.id)).toEqual(["host:h:session:asks"]);
     expect(desk.working).toBe(1);
-    expect(desk.ready.map((thing) => [thing.id, thing.facts.map((fact) => fact.text)])).toEqual([["failed", ["Last turn failed"]]]);
+    expect(desk.ready.map((thing) => [thing.id, thing.facts.map((fact) => fact.text)])).toEqual([["host:h:session:failed", ["Last turn failed"]]]);
   });
 
   it("opens the tab that asks, not one beside it that goes on by itself", () => {
@@ -62,7 +62,7 @@ describe("what waits for the person", () => {
       session("plan", "completed", 5, undefined, { pipeline: { state: "needsYou", reason: { kind: "planApproval" } } }),
       session("merge", "completed", 5, undefined, { pipeline: { state: "readyToMerge", pr: { number: 4, url: "" } } }),
     ])], now: NOW });
-    expect(desk.things.map((thing) => [thing.id, thing.kind, thing.words])).toEqual([["plan", "plan", "Plan needs you"], ["stuck", "stopped", "The review asked for changes three times."]]);
+    expect(desk.things.map((thing) => [thing.id, thing.kind, thing.words])).toEqual([["host:h:session:plan", "plan", "Plan needs you"], ["host:h:session:stuck", "stopped", "The review asked for changes three times."]]);
     expect(desk.ready[0]!.facts.map((fact) => fact.text)).toEqual(["Ready to merge", "Pull request #4"]);
   });
 
@@ -79,7 +79,7 @@ describe("what waits for the person", () => {
     const plan = run({ id: "p", state: "awaitingApproval", pieces: [piece("a", "queued"), piece("b", "queued"), piece("c", "queued")] });
     const under = run({ id: "u", pieces: [piece("a", "running", [], { worker: { sessionId: "worker", tabId: "t" } }), piece("b", "queued", ["a"])] });
     const things = buildDesk({ hosts: [host([session("lead", "in_progress", 1), session("worker", "waiting", 1, "needs_permission"), session("other", "waiting", 99, "needs_permission")], { extras: extras({ runs: [plan, under] }) })], now: NOW }).things;
-    expect(things.map((thing) => [thing.id, thing.holds])).toEqual([["run:p", 3], ["worker", 2], ["other", 1]]);
+    expect(things.map((thing) => [thing.id, thing.holds])).toEqual([["host:h:run:p", 3], ["host:h:session:worker", 2], ["host:h:session:other", 1]]);
   });
 
   it("does not ask for a blocked piece beside the question of the agent that works on it", () => {
@@ -113,6 +113,24 @@ describe("what waits for the person", () => {
     const [thing] = buildDesk({ hosts: [host([item])], now: NOW }).things;
     expect(thing!.source === "chat" && thing!.row.tabId).toBe("worker");
   });
+
+  it("keeps colliding session, bot, and run ids from two hosts distinct in both things and ready", () => {
+    const desk = buildDesk({
+      hosts: [
+        host([session("same", "waiting", 10, "needs_permission"), withPr(session("done", "completed", 5))], { id: "mac-a", name: "Studio A" }),
+        host([session("same", "waiting", 5, "needs_answer"), withPr(session("done", "completed", 2))], { id: "mac-b", name: "Studio B" }),
+      ],
+      now: NOW,
+    });
+    expect(desk.things.map((thing) => [thing.hostId, thing.id])).toEqual([
+      ["mac-a", "host:mac-a:session:same"],
+      ["mac-b", "host:mac-b:session:same"],
+    ]);
+    expect(desk.ready.map((thing) => [thing.hostId, thing.id])).toEqual([
+      ["mac-b", "host:mac-b:session:done"],
+      ["mac-a", "host:mac-a:session:done"],
+    ]);
+  });
 });
 
 describe("finished work", () => {
@@ -132,13 +150,13 @@ describe("finished work", () => {
     const desk = buildDesk({ hosts: [host([
       withPr(session("open", "idle", 60 * 24 * 40)), session("unread", "completed", 60), session("history", "completed", 60 * 24 * 9), withPr(session("merged", "completed", 5), { state: "MERGED" }), session("read", "idle", 5),
     ])], now: NOW });
-    expect(desk.ready.map((thing) => thing.id)).toEqual(["open", "unread"]);
+    expect(desk.ready.map((thing) => thing.id)).toEqual(["host:h:session:open", "host:h:session:unread"]);
   });
 
   it("leaves out what an automation finished, but not what one asks", () => {
     const automation = { automation: { id: "nightly" } };
     const desk = buildDesk({ hosts: [host([session("chore", "completed", 5, undefined, automation), withPr(session("chorePr", "idle", 5, undefined, automation)), session("asks", "waiting", 5, "needs_answer", automation)])], now: NOW });
-    expect([desk.ready.map((thing) => thing.id), desk.things.map((thing) => thing.id)]).toEqual([[], ["asks"]]);
+    expect([desk.ready.map((thing) => thing.id), desk.things.map((thing) => thing.id)]).toEqual([[], ["host:h:session:asks"]]);
   });
 });
 

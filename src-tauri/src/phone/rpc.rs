@@ -639,6 +639,11 @@ impl MobileRuntime {
         self.clients.lock().unwrap().remove(id);
     }
 
+    #[cfg(test)]
+    pub(crate) fn broadcast_for_test(&self, value: Value) {
+        self.broadcast(value);
+    }
+
     fn broadcast(&self, value: Value) {
         self.clients
             .lock()
@@ -717,7 +722,9 @@ impl MobileRuntime {
     pub(crate) fn capture_agent_event(manager: &Arc<PhoneHost>, payload: &str) {
         let this = &manager.mobile;
         let Ok(event) = serde_json::from_str::<AgentEvent>(payload) else { return };
-        this.broadcast(json!({ "method": "session.event", "params": { "event": event } }));
+        // Live transcript events are streamed per subscribed tab via `session.subscribe`;
+        // broadcasting unsubscribed `session.event` frames floods every phone's bounded
+        // `OUTBOUND_QUEUE` under streaming load and triggers `Fault::FellBehind`.
         this.broadcast_sessions_changed();
         let Some(notification) = this.agent_notification(&event, || index::get(&event.session_id).ok().map(|session| (session.title, session.cwd))) else { return };
         if notification.kind == NoticeKind::Failed && crate::session_recovery::cut_off::connection_lost(&event.payload) {
@@ -2540,10 +2547,7 @@ fn summaries_with_row_statuses(row_statuses: Value) -> Result<Value> {
 }
 
 fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: bool) -> Result<Value> {
-    let live: Vec<_> = store::conversation_titles::backfill()?
-        .into_iter()
-        .filter(|session| include_archived || !session.archived)
-        .collect();
+    let live = store::conversation_titles::backfill_matching(|session| include_archived || !session.archived)?;
     let snippets: HashMap<_, _> = summaries::collect_for_sessions(&live)?
         .into_iter()
         .map(|summary| (summary.session_id.clone(), summary))
@@ -3636,8 +3640,40 @@ fn phone_projects() -> Result<Vec<Value>> {
 const OPTIONS_BRANCH_LIMIT: usize = 100;
 const OPTIONS_OPEN_PR_LIMIT: usize = 50;
 
+/// Which repository a remote names, the same on every computer that has a copy of it, however the URL is
+/// spelled. A digest: a phone only compares it, and the URL can hold a name or a token.
+fn repository_id(remote_url: &str) -> Option<String> {
+    let name = crate::git::normalize_remote(remote_url)?;
+    let digest = Sha256::digest(format!("terminalx-repository:{name}").as_bytes());
+    Some(digest.iter().take(12).map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// [`repository_id`] of each project, by its path. One short Git call each, several at a time: a person can have
+/// dozens of projects, and the phone waits for the list.
+fn project_repositories(projects: &[&store::projects::Project]) -> HashMap<String, String> {
+    const AT_ONCE: usize = 8;
+    let read = |project: &store::projects::Project| {
+        let chosen = project.repository_settings.remote.as_deref().map(str::trim).filter(|remote| !remote.is_empty());
+        let url = |remote: &str| crate::git::run(Path::new(&project.path), &["remote", "get-url", "--", remote]).ok();
+        let url = chosen.and_then(url).or_else(|| url("origin"))?;
+        Some((project.path.clone(), repository_id(url.trim())?))
+    };
+    std::thread::scope(|scope| {
+        let readers: Vec<_> = projects
+            .chunks(projects.len().div_ceil(AT_ONCE).max(1))
+            .map(|some| scope.spawn(move || some.iter().filter_map(|project| read(project)).collect::<Vec<_>>()))
+            .collect();
+        readers.into_iter().flat_map(|reader| reader.join().unwrap_or_default()).collect()
+    })
+}
+
 fn phone_projects_filtered(only_project_id: Option<&str>) -> Result<Vec<Value>> {
     let (projects, last) = store::projects::list()?;
+    let listed: Vec<_> = projects.iter()
+        .filter(|project| !project.archived && project.kind == store::projects::ProjectKind::Git)
+        .filter(|project| only_project_id.is_none_or(|wanted| store::projects::public_id(&project.path) == wanted))
+        .collect();
+    let repositories = project_repositories(&listed);
     // Git branches and open GitHub PRs are fetched lazily for one selected project
     // (`sessions.options` with `projectId`) so the initial unfiltered project list
     // returns immediately even with dozens of local repositories.
@@ -3655,6 +3691,9 @@ fn phone_projects_filtered(only_project_id: Option<&str>) -> Result<Vec<Value>> 
         obj.insert("id".into(), json!(public_id));
         obj.insert("name".into(), json!(project.name));
         obj.insert("git".into(), json!(is_git));
+        if let Some(repository) = repositories.get(&project.path) {
+            obj.insert("repository".into(), json!(repository));
+        }
         obj.insert("repositorySettings".into(), json!(project.repository_settings));
         obj.insert("lastUsed".into(), json!(last.as_deref() == Some(project.path.as_str())));
         if let Some(icon) = &project.icon {
@@ -4998,9 +5037,9 @@ fn session_matches_worktree_label(session: &SessionEntry, label: &str) -> bool {
 
 fn unique_session_by_worktree_label(label: &str) -> Result<Option<(SessionEntry, std::path::PathBuf)>> {
     use crate::remote::protocol::RpcError;
-    let sessions = index::load().map_err(|error| anyhow::Error::new(PhoneRpcError(RpcError::internal(error))))?;
+    let sessions = index::stored().map_err(|error| anyhow::Error::new(PhoneRpcError(RpcError::internal(error))))?;
     let mut matches = sessions
-        .into_iter()
+        .iter()
         .filter(|session| !session.archived && !session.worktree_removed && session_matches_worktree_label(session, label));
     let Some(first) = matches.next() else {
         return Ok(None);
@@ -5008,7 +5047,11 @@ fn unique_session_by_worktree_label(label: &str) -> Result<Option<(SessionEntry,
     if matches.next().is_some() {
         return Ok(None);
     }
-    Ok(canonical_session_root(&first).ok().map(|root| (first, root)))
+    let Ok(root) = canonical_session_root(first) else {
+        return Ok(None);
+    };
+    let hydrated = sessions.whole(first).map_err(|error| anyhow::Error::new(PhoneRpcError(RpcError::internal(error))))?;
+    Ok(Some((hydrated, root)))
 }
 
 fn extract_session_and_clean_params(params: Value) -> Result<(Option<String>, Value)> {
@@ -9914,6 +9957,35 @@ mod tests {
         assert!(p["openPrs"].is_array());
         let serialized = serde_json::to_string(&projects).unwrap();
         assert!(!serialized.contains(repo.to_str().unwrap()), "options leaked host path: {serialized}");
+    }
+
+    #[test]
+    fn a_phone_can_tell_the_same_repository_from_one_with_the_same_name() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        for (folder, remote) in [("one/api", Some("https://someone:s3cret@github.com/Acme/Api.git")), ("two/api", Some("git@github.com:acme/api.git")), ("three/api", Some("git@github.com:other/api.git")), ("four/api", None)] {
+            let repo = workspace.path().join(folder);
+            std::fs::create_dir_all(&repo).unwrap();
+            init_git_repo(&repo);
+            if let Some(remote) = remote {
+                crate::git::run(&repo, &["remote", "add", "origin", remote]).unwrap();
+            }
+            store::projects::add(repo.to_str().unwrap()).unwrap();
+        }
+        let projects = phone_projects_filtered(None).unwrap();
+        let of = |folder: &str| {
+            let (stored, _) = store::projects::list().unwrap();
+            let path = &stored.iter().find(|project| project.path.replace('\\', "/").ends_with(folder)).unwrap().path;
+            projects.iter().find(|row| row["id"] == store::projects::public_id(path)).unwrap().get("repository").cloned()
+        };
+        assert!(of("one/api").is_some());
+        assert_eq!(of("one/api"), of("two/api"));
+        assert_ne!(of("one/api"), of("three/api"));
+        assert_eq!(of("four/api"), None);
+        let said = serde_json::to_string(&projects).unwrap().to_lowercase();
+        for private in ["s3cret", "someone", "acme"] {
+            assert!(!said.contains(private), "{said}");
+        }
     }
 
     #[test]

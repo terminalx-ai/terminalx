@@ -126,7 +126,190 @@ describe("chunkStreamIncremental", () => {
       }
       const res = chunkStreamIncremental(current, state);
       expect(res.chunks).toEqual(chunkStream(current));
+      expect(res.openFence).toEqual(chunkStreamIncremental(current, null).openFence);
       state = res.state;
+    }
+  });
+
+  it("detects top-level open backtick and tilde fences once the opening line newline completes", () => {
+    const intro = "Here is the patch:\n\n";
+    // Incomplete opening fence line (no newline yet) must NOT activate openFence.
+    const rIncomplete = chunkStreamIncremental(`${intro}\`\`\`ts title="foo.ts"`, null);
+    expect(rIncomplete.openFence).toBeNull();
+
+    // Once the opening line newline arrives, openFence activates with language and proseBefore.
+    const rOpen = chunkStreamIncremental(`${intro}\`\`\`ts title="foo.ts"\n`, rIncomplete.state);
+    expect(rOpen.openFence).toEqual({
+      language: "ts",
+      code: "",
+      fenceChar: "`",
+      fenceLen: 3,
+      fenceIndent: 0,
+      fenceStart: intro.length,
+      bodyStart: intro.length + '```ts title="foo.ts"\n'.length,
+      proseBefore: intro,
+    });
+
+    // Appending code lines grows openFence.code without altering proseBefore.
+    const rGrowing = chunkStreamIncremental(`${intro}\`\`\`ts title="foo.ts"\nconst x = 1;\nconst y = 2;`, rOpen.state);
+    expect(rGrowing.openFence?.code).toBe("const x = 1;\nconst y = 2;");
+    expect(rGrowing.openFence?.proseBefore).toBe(intro);
+
+    // Tilde fences work identically and allow backticks in the info string per CommonMark.
+    const rTilde = chunkStreamIncremental("Intro\n\n~~~diff `meta`\n-old\n+new\n", null);
+    expect(rTilde.openFence).toMatchObject({
+      language: "diff",
+      code: "-old\n+new\n",
+      fenceChar: "~",
+      fenceLen: 3,
+      fenceIndent: 0,
+      proseBefore: "Intro\n\n",
+    });
+
+    // Backtick fences with a backtick in the info string are NOT valid CommonMark code fences.
+    const rInvalidBacktickInfo = chunkStreamIncremental("```ts`bad\nconst x = 1;\n", null);
+    expect(rInvalidBacktickInfo.openFence).toBeNull();
+  });
+
+  it("keeps settled prose before a long open fence and strips leading indent on indented top-level fences", () => {
+    const settledProse = "paragraph ".repeat(170) + "\n\n";
+    const r1 = chunkStreamIncremental(`${settledProse}\`\`\`mermaid\ngraph TD\n  A-->B\n`, null);
+    expect(r1.chunks).toEqual([settledProse, "```mermaid\ngraph TD\n  A-->B\n"]);
+    expect(r1.openFence).toMatchObject({
+      language: "mermaid",
+      code: "graph TD\n  A-->B\n",
+      proseBefore: "",
+      fenceStart: settledProse.length,
+    });
+
+    // Indented top-level fence (0-3 spaces) strips up to fenceIndent leading spaces per line.
+    const rIndented = chunkStreamIncremental("   ```ts\n   const a = 1;\n  const b = 2;\n    const c = 3;\n", null);
+    expect(rIndented.openFence).toMatchObject({
+      language: "ts",
+      fenceIndent: 3,
+      code: "const a = 1;\nconst b = 2;\n const c = 3;\n",
+    });
+
+    // 4 leading spaces or a leading tab is an indented code block, NOT a fenced code block.
+    expect(chunkStreamIncremental("    ```ts\n    const x = 1;\n", null).openFence).toBeNull();
+    expect(chunkStreamIncremental("\t```ts\n\tconst x = 1;\n", null).openFence).toBeNull();
+  });
+
+  it("handles nested 4-backtick outer fences and tilde/backtick mismatches", () => {
+    const outer = "````markdown\n```ts\nconst inner = 1;\n```\n";
+    const r1 = chunkStreamIncremental(outer, null);
+    expect(r1.openFence).toMatchObject({
+      language: "markdown",
+      fenceChar: "`",
+      fenceLen: 4,
+      code: "```ts\nconst inner = 1;\n```\n",
+    });
+
+    // A 3-backtick closing line or a closing line with trailing text does not close a 4-backtick fence.
+    const rStillOpen = chunkStreamIncremental(`${outer}\`\`\`\`not-closing\n`, r1.state);
+    expect(rStillOpen.openFence?.fenceLen).toBe(4);
+    expect(rStillOpen.openFence?.code).toBe("```ts\nconst inner = 1;\n```\n````not-closing\n");
+
+    // Matching >= 4 backticks with only trailing whitespace closes it cleanly.
+    const rClosed = chunkStreamIncremental(`${outer}\`\`\`\`not-closing\n\`\`\`\`\`   \n`, rStillOpen.state);
+    expect(rClosed.openFence).toBeNull();
+
+    // Backticks inside a tilde fence never close it.
+    const rTildeNested = chunkStreamIncremental("~~~\n```ts\nconst x = 1;\n```\n", null);
+    expect(rTildeNested.openFence).toMatchObject({
+      fenceChar: "~",
+      fenceLen: 3,
+      code: "```ts\nconst x = 1;\n```\n",
+    });
+  });
+
+  it("keeps fences inside blockquotes and indented list items in the Markdown parser", () => {
+    // Blockquote fence is not a top-level fence.
+    expect(chunkStreamIncremental("> ```ts\n> const x = 1;\n", null).openFence).toBeNull();
+
+    // Indented fences inside unordered and ordered list items (tight or loose) stay out of openFence.
+    expect(chunkStreamIncremental("- item\n  ```ts\n  const x = 1;\n", null).openFence).toBeNull();
+    expect(chunkStreamIncremental("- item\n\n  ```ts\n  const x = 1;\n", null).openFence).toBeNull();
+    expect(chunkStreamIncremental("1. item\n   ```ts\n   const x = 1;\n", null).openFence).toBeNull();
+    expect(chunkStreamIncremental("- ```ts\n  const x = 1;\n", null).openFence).toBeNull();
+
+    // A fence at column 0 interrupts a list or blockquote and IS top-level per CommonMark.
+    expect(chunkStreamIncremental("- item\n```ts\nconst x = 1;\n", null).openFence).toMatchObject({
+      language: "ts",
+      code: "const x = 1;\n",
+      proseBefore: "- item\n",
+    });
+    expect(chunkStreamIncremental("> quote\n```ts\nconst x = 1;\n", null).openFence).toMatchObject({
+      language: "ts",
+      code: "const x = 1;\n",
+      proseBefore: "> quote\n",
+    });
+
+    // A list-indented fence over 1500 chars with blank lines still never splits mid-fence.
+    const listFence = "- item\n  ```ts\n" + "  const x = 1;\n\n".repeat(150) + "  ```\n\nafter\n";
+    const chunks = chunkStream(listFence);
+    expect(chunks.join("")).toBe(listFence);
+    for (const c of chunks) expect((c.match(/```/g) ?? []).length % 2).toBe(0);
+  });
+
+  it("transitions cleanly across closing fence arrival and false-closing continuations", () => {
+    const body = "```ts\nconst x = 1;\n";
+    const rOpen = chunkStreamIncremental(body, null);
+    expect(rOpen.openFence?.code).toBe("const x = 1;\n");
+
+    // Partial closing fence (` or ``) remains open.
+    const rPartial = chunkStreamIncremental(`${body}\`\``, rOpen.state);
+    expect(rPartial.openFence?.code).toBe("const x = 1;\n``");
+
+    // Complete closing fence at EOF (before trailing \n) closes openFence immediately.
+    const rClosedEof = chunkStreamIncremental(`${body}\`\`\``, rPartial.state);
+    expect(rClosedEof.openFence).toBeNull();
+
+    // If the next byte turns it into ```ts (not a closing fence), it stays open and matches full-scan.
+    const rNotClosing = chunkStreamIncremental(`${body}\`\`\`ts\n`, rClosedEof.state);
+    expect(rNotClosing.openFence).toEqual(chunkStreamIncremental(`${body}\`\`\`ts\n`, null).openFence);
+    expect(rNotClosing.openFence?.code).toBe("const x = 1;\n```ts\n");
+
+    // Final closing fence with newline closes it permanently.
+    const finalText = `${body}\`\`\`ts\n\`\`\`\n`;
+    const rFinal = chunkStreamIncremental(finalText, rNotClosing.state);
+    expect(rFinal.openFence).toBeNull();
+    expect(rFinal.chunks).toEqual(chunkStream(finalText));
+  });
+
+  it("matches full-scan openFence and chunks byte-by-byte across mixed fences, lists, and blockquotes", () => {
+    const doc = [
+      "Intro paragraph before code.\n\n",
+      "```ts title=\"demo.ts\"\n",
+      "const a = 1;\n",
+      "const b = 2;\n",
+      "```\n\n",
+      "- list item\n",
+      "  ```js\n",
+      "  const insideList = true;\n",
+      "  ```\n\n",
+      "> ```py\n",
+      "> x = 1\n",
+      "> ```\n\n",
+      "````md\n",
+      "```ts\n",
+      "const nested = 1;\n",
+      "```\n",
+      "````\n\n",
+      "~~~diff\n",
+      "-a\n",
+      "+b\n",
+      "~~~\n",
+    ].join("");
+
+    let state: ChunkStreamState | null = null;
+    for (let len = 1; len <= doc.length; len++) {
+      const slice = doc.slice(0, len);
+      const inc = chunkStreamIncremental(slice, state);
+      const full = chunkStreamIncremental(slice, null);
+      expect(inc.chunks).toEqual(full.chunks);
+      expect(inc.openFence).toEqual(full.openFence);
+      state = inc.state;
     }
   });
 });

@@ -29,7 +29,7 @@ pub(crate) mod managed_configuration;
 pub(crate) mod batch_journal;
 pub(crate) mod transaction;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -66,29 +66,36 @@ impl FileStamp {
     pub(crate) fn len(&self) -> u64 {
         self.len
     }
+
+    pub(crate) fn modified(&self) -> Option<std::time::SystemTime> {
+        self.modified
+    }
+
+    pub(crate) fn from_metadata(meta: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            FileStamp {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+                ino: meta.ino(),
+                ctime: meta.ctime(),
+                ctime_nsec: meta.ctime_nsec(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            FileStamp {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            }
+        }
+    }
 }
 
 pub(crate) fn file_stamp(path: &Path) -> std::io::Result<Option<FileStamp>> {
     match fs::metadata(path) {
-        Ok(meta) => {
-            #[cfg(unix)]
-            let stamp = {
-                use std::os::unix::fs::MetadataExt;
-                FileStamp {
-                    len: meta.len(),
-                    modified: meta.modified().ok(),
-                    ino: meta.ino(),
-                    ctime: meta.ctime(),
-                    ctime_nsec: meta.ctime_nsec(),
-                }
-            };
-            #[cfg(not(unix))]
-            let stamp = FileStamp {
-                len: meta.len(),
-                modified: meta.modified().ok(),
-            };
-            Ok(Some(stamp))
-        }
+        Ok(meta) => Ok(Some(FileStamp::from_metadata(&meta))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
@@ -635,8 +642,83 @@ pub fn write_atomic_unless(path: &Path, bytes: &[u8], abandon: impl FnOnce() -> 
     write_atomic_inner(path, bytes, true, true, abandon)
 }
 
+const MAX_SWEPT_STEMS: usize = 512;
+static SWEPT_TEMP_STEMS: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
+
 fn temp_path(path: &Path) -> PathBuf {
     path.with_extension(format!("tmp.{}", std::process::id()))
+}
+
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return true; };
+    // SAFETY: signal 0 probes whether `pid` exists without delivering a signal.
+    pid > 0 && (unsafe { libc::kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+}
+
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    pid > 0 && crate::win::process::is_running(pid)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn process_alive(_pid: u32) -> bool {
+    true
+}
+
+/// Remove `<stem>.tmp.<dead_pid>` siblings left behind by a crashed or killed
+/// writer. Callers hold `write_lock_for(path)` so this process's own staging
+/// file cannot race, and any live PID is left untouched.
+fn sweep_orphaned_temps(path: &Path) {
+    let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return;
+    };
+    let stem = path.with_extension("");
+    let Some(stem_name) = stem.file_name().and_then(|name| name.to_str()) else {
+        return;
+    };
+    let prefix = format!("{stem_name}.tmp.");
+    let my_pid = std::process::id();
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        let Some(pid_str) = name_str.strip_prefix(&prefix) else {
+            continue;
+        };
+        if pid_str.is_empty() || !pid_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(pid) = pid_str.parse::<u32>() else {
+            continue;
+        };
+        if pid == my_pid || process_alive(pid) {
+            continue;
+        }
+        let candidate = entry.path();
+        if fs::symlink_metadata(&candidate).is_ok_and(|meta| meta.file_type().is_file()) {
+            let _ = fs::remove_file(&candidate);
+        }
+    }
+}
+
+fn sweep_orphaned_temps_once(path: &Path) {
+    let stem = path.with_extension("");
+    {
+        let mut swept = SWEPT_TEMP_STEMS.lock().unwrap_or_else(|e| e.into_inner());
+        if swept.contains(&stem) {
+            return;
+        }
+        if swept.len() >= MAX_SWEPT_STEMS {
+            swept.clear();
+        }
+        swept.insert(stem);
+    }
+    sweep_orphaned_temps(path);
 }
 
 fn write_atomic_inner(
@@ -647,6 +729,7 @@ fn write_atomic_inner(
     abandon: impl FnOnce() -> bool,
 ) -> Result<bool> {
     let _guard = write_lock_for(path).lock().unwrap_or_else(|e| e.into_inner());
+    sweep_orphaned_temps_once(path);
     let tmp = temp_path(path);
     let written = (|| -> Result<()> {
         let mut f = match create_private(&tmp, mode_of(path)) {
@@ -666,6 +749,12 @@ fn write_atomic_inner(
     })();
     if let Err(error) = written {
         let _ = fs::remove_file(&tmp);
+        if error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| matches!(e.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded))
+        {
+            SWEPT_TEMP_STEMS.lock().unwrap_or_else(|e| e.into_inner()).remove(&path.with_extension(""));
+        }
         return Err(error);
     }
     if abandon() {
@@ -1306,6 +1395,51 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["state.json"]);
+    }
+
+    #[test]
+    fn write_atomic_sweeps_dead_pid_temps_and_preserves_live_pid_temps() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("index.json");
+        let mut exited = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--help")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let dead_pid = exited.id();
+        let _ = exited.wait();
+
+        // Direct sweep removes a dead-PID temp file while preserving the current live PID's file.
+        let direct_dead = p.with_extension(format!("tmp.{dead_pid}"));
+        let live_self = p.with_extension(format!("tmp.{}", std::process::id()));
+        let other_stem_tmp = dir.path().join(format!("other.tmp.{dead_pid}"));
+        fs::write(&direct_dead, b"partial-dead").unwrap();
+        fs::write(&live_self, b"live-self").unwrap();
+        fs::write(&other_stem_tmp, b"other-stem").unwrap();
+        sweep_orphaned_temps(&p);
+        assert!(!direct_dead.exists(), "direct sweep should remove dead-PID temp file");
+        assert!(live_self.exists(), "current live process temp file must be preserved");
+        assert!(other_stem_tmp.exists(), "unrelated stem temp file must not be touched");
+        fs::remove_file(&live_self).unwrap();
+
+        // First write_atomic to a path sweeps orphaned dead-PID temp files automatically while preserving live peers.
+        let dead_tmp = p.with_extension(format!("tmp.{dead_pid}"));
+        fs::write(&dead_tmp, b"partial-dead").unwrap();
+        #[cfg(unix)]
+        let live_other_tmp = {
+            let live = p.with_extension(format!("tmp.{}", std::os::unix::process::parent_id()));
+            fs::write(&live, b"live-parent").unwrap();
+            live
+        };
+
+        write_atomic(&p, b"{\"sessions\":[]}").unwrap();
+
+        assert!(!dead_tmp.exists(), "orphaned dead-PID temp file should be removed");
+        assert!(other_stem_tmp.exists(), "unrelated stem temp file must not be touched");
+        #[cfg(unix)]
+        assert!(live_other_tmp.exists(), "live process temp file must be preserved");
+        assert_eq!(fs::read(&p).unwrap(), b"{\"sessions\":[]}");
     }
 
     #[cfg(windows)]

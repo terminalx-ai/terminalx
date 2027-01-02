@@ -1617,15 +1617,11 @@ mod tests {
 
         warm_sync();
 
-        let t_offered = Instant::now();
+        // Taken before the first call, which would look for what is missing and cache it itself.
+        let warmed: std::collections::HashSet<String> = cache().lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
         let offered = crate::harness::offered();
-        let offered_elapsed = t_offered.elapsed();
         assert!(!offered.is_empty());
         assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 1);
-        assert!(
-            offered_elapsed < Duration::from_millis(50),
-            "warm harness::offered() took {offered_elapsed:?}, expected cache hit"
-        );
         for bin in OFTEN_INSTALLED_TWICE {
             let found = resolve_system(bin).expect("duplicate test binary should resolve");
             assert!(
@@ -1634,11 +1630,10 @@ mod tests {
             );
         }
         // Every built-in harness binary should be cached (Found or Missing) by warm_sync.
-        let cached = cache().lock().unwrap_or_else(|e| e.into_inner());
         for info in offered {
             if !info.id.starts_with("acp:") {
                 assert!(
-                    cached.contains_key(&info.binary),
+                    warmed.contains(&info.binary),
                     "binary {} (harness {}) was not warmed by warm_sync",
                     info.binary,
                     info.id

@@ -1307,11 +1307,64 @@ pub fn compute_attribution(
     out
 }
 
+/// Generous slack subtracted from `since_ms` when prefiltering non-running tabs
+/// by `modified` timestamps so clock skew or delayed flushes never drop activity.
+const ATTRIBUTION_MODIFIED_SLACK_MS: i64 = 24 * HOUR_MS;
+
+fn parse_rfc3339_ms(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    chrono::DateTime::parse_from_rfc3339(trimmed)
+        .ok()
+        .map(|dt| dt.timestamp_millis())
+}
+
+/// Conservative prefilter before touching disk for transcript attribution.
+/// Never skips active/running/waiting tabs or tabs with missing/unparseable
+/// timestamps; skips idle/completed tabs only when all recorded timestamps
+/// predate `since_ms` by more than `ATTRIBUTION_MODIFIED_SLACK_MS`.
+fn tab_may_have_activity_since(
+    session: &SessionEntry,
+    tab: &index::TabEntry,
+    since_ms: i64,
+) -> bool {
+    if since_ms <= 0 {
+        return true;
+    }
+    if matches!(tab.status, index::TabStatus::InProgress | index::TabStatus::Waiting) {
+        return true;
+    }
+    let cutoff = since_ms.saturating_sub(ATTRIBUTION_MODIFIED_SLACK_MS);
+    let mut saw_timestamp = false;
+    for raw in [
+        tab.modified.as_str(),
+        session.modified.as_str(),
+        tab.usage.as_ref().map(|u| u.updated.as_str()).unwrap_or(""),
+    ] {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match parse_rfc3339_ms(trimmed) {
+            Some(ms) => {
+                saw_timestamp = true;
+                if ms >= cutoff {
+                    return true;
+                }
+            }
+            None => return true,
+        }
+    }
+    !saw_timestamp
+}
+
 /// Collect local turn/session attribution points from `local_sections::load()`
-/// and `index::load()`, reading transcript deltas via `session_usage::read_tab_requests_since`
+/// and `index::stored()`, reading transcript deltas via `session_usage::read_tab_requests_since`
 /// with fallback to persisted `TabUsage` snapshots when transcripts are unavailable.
 pub fn collect_local_attribution_points(since_ms: i64) -> Vec<AttributionUsagePoint> {
-    let sessions = match index::load() {
+    let sessions = match index::stored() {
         Ok(sessions) => sessions,
         Err(_error) => {
             log::debug!("quota pace attribution could not load session index");
@@ -1342,11 +1395,11 @@ where
 
     let mut out = Vec::new();
     for session in sessions {
-        let section = section_by_session.get(session.id.as_str()).copied();
-        let project_path = session.project().map(str::to_string);
+        let mut section: Option<(usize, &str, &str)> = None;
+        let mut project_path: Option<Option<String>> = None;
 
         for tab in &session.tabs {
-            if tab.is_terminal() {
+            if tab.is_terminal() || !tab_may_have_activity_since(session, tab, since_ms) {
                 continue;
             }
             let account_id = crate::session_ops::tab_running_account(tab)
@@ -1354,6 +1407,13 @@ where
                 .to_string();
             let cwd = tab.effective_cwd(&session.cwd);
             let requests = read_requests(cwd, tab, since_ms);
+            if requests.is_empty() {
+                continue;
+            }
+            if section.is_none() {
+                section = section_by_session.get(session.id.as_str()).copied();
+            }
+            let proj = project_path.get_or_insert_with(|| session.project().map(str::to_string));
             for req in requests {
                 // Only attribute verified timestamped requests within the lookback window;
                 // never attribute cumulative lifetime `TabUsage` to a single recent hour.
@@ -1362,7 +1422,7 @@ where
                     section_id: section.map(|(_, id, _)| id.to_string()),
                     section_index: section.map(|(i, _, _)| i),
                     section_name: section.map(|(_, _, name)| name.to_string()),
-                    project_path: project_path.clone(),
+                    project_path: proj.clone(),
                     agent: req.harness,
                     account_id: account_id.clone(),
                     model: req.model.or_else(|| (!tab.model.is_empty()).then(|| tab.model.clone())),
@@ -2020,5 +2080,223 @@ mod tests {
         // Entire 6.0% burn in [11:15, 12:05] belongs to the trailing 60-min bucket (hourly_bars[5]).
         assert!((row.last_hour_pct_per_hr - 6.0).abs() < 1e-6);
         assert!((row.six_hour_avg_pct_per_hr - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn attribution_prefilter_keeps_active_recent_and_unparseable_tabs_while_skipping_ancient_archived_sessions() {
+        let since_ms = NOW - 6 * HOUR_MS;
+        let recent_ts = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(NOW - 30 * MIN)
+            .unwrap()
+            .to_rfc3339();
+        let within_slack_ts = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(since_ms - 12 * HOUR_MS)
+            .unwrap()
+            .to_rfc3339();
+        let ancient_ts = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(since_ms - 48 * HOUR_MS)
+            .unwrap()
+            .to_rfc3339();
+
+        let make_session = |id: &str, sess_mod: &str, tab_id: &str, tab_mod: &str, status: &str, archived: bool| -> SessionEntry {
+            serde_json::from_value(json!({
+                "id": id,
+                "projectPath": "/work/repo",
+                "cwd": "/work/repo",
+                "title": id,
+                "created": ancient_ts,
+                "modified": sess_mod,
+                "archived": archived,
+                "tabs": [{
+                    "id": tab_id,
+                    "harness": "claude",
+                    "model": "claude-sonnet-4-6",
+                    "status": status,
+                    "created": ancient_ts,
+                    "modified": tab_mod
+                }]
+            }))
+            .unwrap()
+        };
+
+        let sessions = vec![
+            // Ancient archived idle session -> skipped before touching disk.
+            make_session("s-ancient-idle", &ancient_ts, "t-ancient-idle", &ancient_ts, "idle", true),
+            // Ancient completed session -> skipped before touching disk.
+            make_session("s-ancient-done", &ancient_ts, "t-ancient-done", &ancient_ts, "completed", true),
+            // Ancient modified timestamp, but tab is actively in_progress -> MUST NOT be skipped.
+            make_session("s-active-running", &ancient_ts, "t-running", &ancient_ts, "in_progress", false),
+            // Ancient modified timestamp, but tab is waiting -> MUST NOT be skipped.
+            make_session("s-active-waiting", &ancient_ts, "t-waiting", &ancient_ts, "waiting", false),
+            // Recent idle tab -> included.
+            make_session("s-recent", &recent_ts, "t-recent", &recent_ts, "idle", false),
+            // Within 24h clock/flush slack -> included.
+            make_session("s-slack", &within_slack_ts, "t-slack", &within_slack_ts, "idle", true),
+            // Unparseable timestamp -> conservatively included.
+            make_session("s-unparseable", "not-a-timestamp", "t-unparseable", "", "idle", true),
+        ];
+
+        let mut inspected = Vec::new();
+        let _ = collect_attribution_points_from(&sessions, &[], since_ms, |_, tab, _| {
+            inspected.push(tab.id.clone());
+            Vec::new()
+        });
+
+        assert_eq!(
+            inspected,
+            vec!["t-running", "t-waiting", "t-recent", "t-slack", "t-unparseable"]
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_quota_pace_attribution_end_to_end() {
+        fn run_case(
+            label: &str,
+            num_sessions: usize,
+            days_history: usize,
+            recent_sessions: usize,
+            user_root_pct: usize,
+            lines_per_recent: usize,
+        ) {
+            let _home = crate::store::temp_home();
+            let root = crate::store::root().unwrap();
+            let managed_codex = root.join("codex");
+            let user_codex = root.join("test-user-home").join(".codex");
+            let claude_proj_root = crate::agent_data::claude_projects_root().unwrap();
+            let cwd = "/bench/workspace";
+            let claude_dir = claude_proj_root.join(crate::harness::claude::transcript::encoded_cwd(cwd));
+            std::fs::create_dir_all(&claude_dir).unwrap();
+
+            // Point CODEX_HOME to the isolated temp dir so we never touch the user's real ~/.codex.
+            let prev_codex_home = std::env::var_os("CODEX_HOME");
+            std::env::set_var("CODEX_HOME", &user_codex);
+
+            let mut managed_days = Vec::with_capacity(days_history);
+            let mut user_days = Vec::with_capacity(days_history);
+            for d in 0..days_history {
+                let year = 2026 - (d / 336);
+                let month = (d / 28) % 12 + 1;
+                let day = (d % 28) + 1;
+                let rel = format!("sessions/{year:04}/{month:02}/{day:02}");
+                let md = managed_codex.join(&rel);
+                let ud = user_codex.join(&rel);
+                std::fs::create_dir_all(&md).unwrap();
+                std::fs::create_dir_all(&ud).unwrap();
+                managed_days.push(md);
+                user_days.push(ud);
+            }
+
+            let now_ms = now_ms();
+            let since_ms = now_ms - 6 * HOUR_MS;
+            let recent_ts = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(now_ms - 5 * MIN)
+                .unwrap()
+                .to_rfc3339();
+            let old_ts = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(now_ms - 60 * 24 * HOUR_MS)
+                .unwrap()
+                .to_rfc3339();
+
+            let mut claude_recent_body = String::new();
+            let mut codex_recent_body = String::from("{\"type\":\"session_meta\",\"payload\":{\"id\":\"bench\",\"cwd\":\"/bench/workspace\"}}\n{\"type\":\"turn_context\",\"payload\":{\"cwd\":\"/bench/workspace\",\"model\":\"gpt-5.3-codex\"}}\n");
+            let mut cum_in = 0u64;
+            let mut cum_out = 0u64;
+            for l in 0..lines_per_recent {
+                let ts = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+                    now_ms - ((lines_per_recent - l) as i64) * 30_000,
+                )
+                .unwrap()
+                .to_rfc3339();
+                claude_recent_body.push_str(&format!(
+                    "{{\"type\":\"assistant\",\"uuid\":\"u-{l:04}\",\"requestId\":\"r-{l:04}\",\"sessionId\":\"s\",\"timestamp\":\"{ts}\",\"message\":{{\"id\":\"m-{l:04}\",\"model\":\"claude-sonnet-4-6\",\"usage\":{{\"input_tokens\":1000,\"output_tokens\":250,\"cache_read_input_tokens\":5000,\"cache_creation_input_tokens\":100}}}}}}\n"
+                ));
+                cum_in += 1000;
+                cum_out += 250;
+                codex_recent_body.push_str(&format!(
+                    "{{\"type\":\"event_msg\",\"timestamp\":\"{ts}\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":{cum_in},\"cached_input_tokens\":0,\"output_tokens\":{cum_out},\"reasoning_output_tokens\":0,\"total_tokens\":{}}},\"last_token_usage\":{{\"input_tokens\":1000,\"cached_input_tokens\":0,\"output_tokens\":250,\"reasoning_output_tokens\":0,\"total_tokens\":1250}}}}}}}}\n",
+                    cum_in + cum_out
+                ));
+            }
+            let old_claude_body = format!(
+                "{{\"type\":\"assistant\",\"uuid\":\"u-old\",\"requestId\":\"r-old\",\"sessionId\":\"s\",\"timestamp\":\"{old_ts}\",\"message\":{{\"id\":\"m-old\",\"model\":\"claude-sonnet-4-6\",\"usage\":{{\"input_tokens\":500,\"output_tokens\":100}}}}}}\n"
+            );
+            let old_codex_body = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"old\"}}\n";
+
+            let mut entries = Vec::with_capacity(num_sessions);
+            for i in 0..num_sessions {
+                let sid = format!("bench-sess-{i:05}");
+                let sdir = root.join("sessions").join(&sid);
+                std::fs::create_dir_all(&sdir).unwrap();
+                std::fs::write(
+                    sdir.join("message-activity.json"),
+                    b"{\"lastMessageAt\":\"2026-10-01T00:00:00Z\",\"tabs\":{}}",
+                )
+                .unwrap();
+
+                let is_codex = i % 2 == 0;
+                let recent = i < recent_sessions;
+                let pid = format!("019a0000-0000-7000-8000-{i:012}");
+                let ts = if recent { &recent_ts } else { &old_ts };
+                if is_codex {
+                    let day_idx = if recent { 0 } else { (i / 2) % days_history };
+                    let in_user = (i / 2) % 100 < user_root_pct;
+                    let dir = if in_user { &user_days[day_idx] } else { &managed_days[day_idx] };
+                    let fpath = dir.join(format!("rollout-2026-12-30T10-00-00-{pid}.jsonl"));
+                    std::fs::write(&fpath, if recent { codex_recent_body.as_bytes() } else { old_codex_body.as_bytes() }).unwrap();
+                } else {
+                    let fpath = claude_dir.join(format!("{pid}.jsonl"));
+                    std::fs::write(&fpath, if recent { claude_recent_body.as_bytes() } else { old_claude_body.as_bytes() }).unwrap();
+                }
+
+                let entry: SessionEntry = serde_json::from_value(json!({
+                    "id": sid,
+                    "projectPath": cwd,
+                    "cwd": cwd,
+                    "title": format!("Session {i}"),
+                    "created": ts,
+                    "modified": ts,
+                    "archived": !recent,
+                    "tabs": [{
+                        "id": format!("tab-{i:05}"),
+                        "harness": if is_codex { "codex" } else { "claude" },
+                        "providerSessionId": pid,
+                        "model": if is_codex { "gpt-5.3-codex" } else { "claude-sonnet-4-6" },
+                        "status": "idle",
+                        "created": ts,
+                        "modified": ts
+                    }]
+                }))
+                .unwrap();
+                entries.push(entry);
+            }
+            index::save(&entries).unwrap();
+
+            // Wait >25ms so directory & file stamps settle just like steady-state disk state.
+            std::thread::sleep(std::time::Duration::from_millis(30));
+
+            let t_cold = std::time::Instant::now();
+            let pts_cold = collect_local_attribution_points(since_ms);
+            let cold_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
+
+            let t_warm = std::time::Instant::now();
+            let pts_warm = collect_local_attribution_points(since_ms);
+            let warm_ms = t_warm.elapsed().as_secs_f64() * 1000.0;
+
+            let t_burst = std::time::Instant::now();
+            for _ in 0..6 {
+                let _ = collect_local_attribution_points(since_ms);
+            }
+            let burst_6x_ms = t_burst.elapsed().as_secs_f64() * 1000.0;
+
+            assert_eq!(pts_cold.len(), pts_warm.len());
+            eprintln!(
+                "[BENCH {label}] sessions={num_sessions} days={days_history} recent={recent_sessions} user_root={user_root_pct}% lines={lines_per_recent} | points={} | cold={cold_ms:.2}ms | warm_1x={warm_ms:.2}ms | burst_6x={burst_6x_ms:.2}ms",
+                pts_warm.len()
+            );
+
+            match prev_codex_home {
+                Some(v) => std::env::set_var("CODEX_HOME", v),
+                None => std::env::remove_var("CODEX_HOME"),
+            }
+        }
+
+        run_case("NORMAL_60", 60, 30, 10, 20, 50);
+        run_case("BAD_3000", 3000, 180, 50, 20, 200);
     }
 }

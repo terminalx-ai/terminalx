@@ -764,7 +764,7 @@ function pullQueued(turns: Turn[], seq: number): { item: Extract<WorkItem, { kin
  * while the agent was busy on a turn of its own that the app had not heard
  * of, and what the agent did before taking it was drawn under it.
  */
-function takeMessage(turns: Turn[], seq: number): { prompt: NonNullable<Turn["prompt"]>; from: Turn } | undefined {
+function takeMessage(turns: Turn[], seq: number): { prompt: NonNullable<Turn["prompt"]>; from: Turn; at?: number } | undefined {
   for (let index = turns.length - 1; index >= 0; index--) {
     const turn = turns[index];
     if (turn.prompt?.seq !== seq) continue;
@@ -779,7 +779,7 @@ function takeMessage(turns: Turn[], seq: number): { prompt: NonNullable<Turn["pr
   const [item] = turn.work.splice(at, 1);
   if (item.kind !== "queued" && item.kind !== "message") return undefined;
   const { inputOccupied, inputChoice, replaced, withdrawn, unconfirmed, sent } = item;
-  return { prompt: { baseline: item.baseline, author: item.author, ...(item.bot ? { bot: item.bot } : {}), text: item.text, images: item.images, files: item.files, ts: item.ts ?? "", messageTs: item.messageTs, seq: item.seq, inputOccupied, inputChoice, replaced, withdrawn, unconfirmed, sent }, from: turn };
+  return { prompt: { baseline: item.baseline, author: item.author, ...(item.bot ? { bot: item.bot } : {}), text: item.text, images: item.images, files: item.files, ts: item.ts ?? "", messageTs: item.messageTs, seq: item.seq, inputOccupied, inputChoice, replaced, withdrawn, unconfirmed, sent }, from: turn, at };
 }
 
 /** Where the reader's message published under `seq` is drawn now: a turn's prompt (no `at`), or a note at `at` in a turn's work. */
@@ -827,6 +827,25 @@ export function conversationEvents(events: AgentEvent[], conversation: string | 
 type CompactionRow = Extract<WorkItem, { kind: "compaction" }>;
 type SubagentRow = Extract<WorkItem, { kind: "subagent" }>;
 
+interface CallLocation {
+  turn: Turn | undefined;
+  /** Last known index in `turn.work` for O(1) copy-on-write replacement. */
+  index: number;
+  /** Trimmed `payload.callId` under which this call was registered in `calls`. */
+  rawCallId: string;
+}
+
+interface TurnGroupCache {
+  /** Grouped work for `turn.work[0 .. syncedLen - 1]` without abandoned/override overlays. */
+  grouped: WorkItem[];
+  /** Starting index in `turn.work` for each entry in `grouped`. */
+  rawStart: number[];
+  /** Number of raw `turn.work` items covered by `grouped` at the last sync. */
+  syncedLen: number;
+  /** Lowest index in `turn.work` changed since the last sync, or `Infinity` when clean. */
+  dirtyFrom: number;
+}
+
 /** A turn as last handed out, and what it was built from. */
 interface Shown {
   version: number;
@@ -854,20 +873,23 @@ const sameOverrides = (a: Map<CompactionRow, CompactionOperation> | undefined, b
 export class TranscriptReducer {
   private readonly turns: Turn[] = [];
   private readonly asks = new Map<string, PendingAsk>();
-  /** A replayed request cannot reopen an answer, even if it arrives after the decision. */
-  private readonly decidedAsks = new Set<string>();
+  /** A replayed request cannot reopen an answer in the same turn, while a newer turn, restart, or distinct request at a higher seq can reuse the id. */
+  private readonly decidedAsks = new Map<string, { seq: number; epoch: number; fingerprint?: string }>();
+  private readonly askFingerprints = new Map<string, string>();
+  private askEpoch = 0;
   private readonly calls = new Map<string, ToolCall>();
   /** The seqs of the reader's messages read so far, each drawn once. */
   private readonly messageSeqs = new Set<number>();
   /** The calls in `calls` that have no result yet: what a new prompt or a turn's end abandons. */
   private readonly unresolved = new Set<ToolCall>();
-  /** The turn whose work holds a call (a subagent's calls are in none). */
-  private readonly callTurn = new Map<ToolCall, Turn>();
-  private readonly subagents = new Map<string, { turn: Turn; item: SubagentRow }[]>();
+  /** Where a call lives in `turns` (subagent calls have `turn: undefined`) and its registration key. */
+  private readonly callLocations = new Map<ToolCall, CallLocation>();
+  private readonly subagents = new Map<string, { turn: Turn; item: SubagentRow; index: number }[]>();
   private readonly compactions = new Map<string, CompactionLifecycle>();
   private readonly compactionRows = new Map<string, CompactionRow>();
-  private readonly rowTurn = new Map<CompactionRow, Turn>();
+  private readonly compactionMeta = new Map<CompactionRow, { turn: Turn; index: number; key?: string }>();
   private readonly resolutions = new WeakMap<CompactionLifecycle, CompactionLifecycle>();
+  private readonly groupCache = new WeakMap<Turn, TurnGroupCache>();
   private tasks: BackgroundTask[] = [];
   private readonly cancelledTaskIds = new Set<string>();
   private readonly taskReplay = new BackgroundTaskReplay();
@@ -906,9 +928,77 @@ export class TranscriptReducer {
     this.versions.set(turn, this.version);
   }
 
-  private touchCall(call: ToolCall) {
-    const turn = this.callTurn.get(call);
-    if (turn) this.touch(turn);
+  private markWorkDirty(turn: Turn, index: number) {
+    const cache = this.groupCache.get(turn);
+    if (cache && index < cache.dirtyFrom) {
+      cache.dirtyFrom = index;
+    }
+  }
+
+  private pushWork(turn: Turn, item: WorkItem): number {
+    const index = turn.work.length;
+    turn.work.push(item);
+    this.markWorkDirty(turn, index);
+    return index;
+  }
+
+  private findWorkIndex(turn: Turn, hint: number, match: (item: WorkItem) => boolean): number {
+    if (hint >= 0 && hint < turn.work.length && match(turn.work[hint])) return hint;
+    return turn.work.findIndex(match);
+  }
+
+  /**
+   * Copy-on-write replacement of a tracked `ToolCall`. Previously handed-out
+   * snapshots keep their immutable `ToolCall` and `WorkItem` objects untouched,
+   * while `turn.work` and lookup indices point to `next` in O(1) for the common
+   * unshifted case.
+   */
+  private replaceCall(existing: ToolCall, next: ToolCall, keepUnresolved: boolean): void {
+    const meta = this.callLocations.get(existing);
+    this.callLocations.delete(existing);
+    this.unresolved.delete(existing);
+    if (keepUnresolved) this.unresolved.add(next);
+
+    const rawCallId = meta?.rawCallId ?? existing.callId;
+    if (this.calls.get(rawCallId) === existing) this.calls.set(rawCallId, next);
+    if (existing.callId !== rawCallId && this.calls.get(existing.callId) === existing) {
+      this.calls.set(existing.callId, next);
+    }
+    if (next.callId !== rawCallId && next.callId !== existing.callId) {
+      this.calls.set(next.callId, next);
+    }
+
+    const turn = meta?.turn;
+    if (turn) {
+      const idx = this.findWorkIndex(turn, meta.index, (item) => item.kind === "tool" && item.call === existing);
+      if (idx >= 0) {
+        turn.work[idx] = { kind: "tool", call: next, key: turn.work[idx].key };
+        this.callLocations.set(next, { turn, index: idx, rawCallId });
+        this.markWorkDirty(turn, idx);
+      } else {
+        this.callLocations.set(next, { turn, index: -1, rawCallId });
+      }
+      this.touch(turn);
+    } else {
+      this.callLocations.set(next, { turn: undefined, index: -1, rawCallId });
+    }
+  }
+
+  private replaceCompactionRow(existing: CompactionRow, next: CompactionRow): void {
+    const meta = this.compactionMeta.get(existing);
+    if (!meta) return;
+    this.compactionMeta.delete(existing);
+    const { turn, key } = meta;
+    const idx = this.findWorkIndex(turn, meta.index, (item) => item === existing);
+    if (idx >= 0) {
+      turn.work[idx] = next;
+      this.markWorkDirty(turn, idx);
+    }
+    if (key !== undefined && this.compactionRows.get(key) === existing) {
+      this.compactionRows.set(key, next);
+    }
+    this.compactionMeta.set(next, { turn, index: idx, key });
+    this.touch(turn);
   }
 
   /**
@@ -927,6 +1017,7 @@ export class TranscriptReducer {
     } else {
       const item = turn.work[at] as Extract<WorkItem, { kind: "queued" | "message" }>;
       turn.work[at] = { ...item, ...change(item) };
+      this.markWorkDirty(turn, at);
     }
     this.touch(turn);
   }
@@ -942,19 +1033,32 @@ export class TranscriptReducer {
 
   /** Every call still waiting for its result is given up on. */
   private abandonUnresolved() {
-    for (const call of this.unresolved) {
+    if (!this.unresolved.size) return;
+    for (const call of [...this.unresolved]) {
       if (call.abandoned === true) continue;
-      call.abandoned = true;
-      this.touchCall(call);
+      this.replaceCall(call, { ...call, abandoned: true }, true);
     }
   }
 
   // A compaction's summary is drawn under the compaction it follows.
   private attachSummary(event: AgentEvent, summary: string) {
     const turn = this.ensureTurn(event);
-    const compaction = [...turn.work].reverse().find((item) => item.kind === "compaction");
-    if (compaction?.kind === "compaction" && compaction.summary === undefined) compaction.summary = summary;
-    else turn.work.push({ kind: "compaction", summary, key: `k${event.seq}`, seq: event.seq });
+    let compactionIndex = -1;
+    for (let i = turn.work.length - 1; i >= 0; i--) {
+      if (turn.work[i].kind === "compaction") { compactionIndex = i; break; }
+    }
+    const compaction = compactionIndex >= 0 ? turn.work[compactionIndex] : undefined;
+    if (compaction?.kind === "compaction" && compaction.summary === undefined) {
+      const next: CompactionRow = { ...compaction, summary };
+      if (this.compactionMeta.has(compaction)) {
+        this.replaceCompactionRow(compaction, next);
+      } else {
+        turn.work[compactionIndex] = next;
+        this.markWorkDirty(turn, compactionIndex);
+      }
+    } else {
+      this.pushWork(turn, { kind: "compaction", summary, key: `k${event.seq}`, seq: event.seq });
+    }
   }
 
   /**
@@ -969,9 +1073,11 @@ export class TranscriptReducer {
     const filled = { stdout: record.stdout ?? "", stderr: record.stderr ?? "", ...(record.exitCode !== undefined ? { exitCode: record.exitCode } : {}), done };
     const current = this.current;
     if (record.command === undefined && current) {
-      const last = current.work[current.work.length - 1];
+      const lastIndex = current.work.length - 1;
+      const last = lastIndex >= 0 ? current.work[lastIndex] : undefined;
       if (last?.kind === "shell" && !last.done) {
-        Object.assign(last, filled);
+        current.work[lastIndex] = { ...last, ...filled };
+        this.markWorkDirty(current, lastIndex);
         this.touch(current);
         return;
       }
@@ -980,16 +1086,18 @@ export class TranscriptReducer {
         const prompt = current.prompt!;
         delete current.prompt;
         current.work.unshift({ kind: "shell", command: typed.slice(1).trim(), ...filled, ...(prompt.author ? { author: prompt.author } : {}), key: `sh${prompt.seq}`, seq: prompt.seq, ts: prompt.ts });
+        this.markWorkDirty(current, 0);
         // The tab is not working on it: nothing was asked of the agent.
         this.workingSince = undefined;
         this.touch(current);
         return;
       }
     }
-    this.ensureTurn(event).work.push({ kind: "shell", ...(record.command !== undefined ? { command: record.command } : {}), ...filled, key: `sh${event.seq}`, seq: event.seq, ts: event.ts });
+    this.pushWork(this.ensureTurn(event), { kind: "shell", ...(record.command !== undefined ? { command: record.command } : {}), ...filled, key: `sh${event.seq}`, seq: event.seq, ts: event.ts });
   }
 
   private newTurn(event: AgentEvent, prompt?: Turn["prompt"]): Turn {
+    this.askEpoch++;
     const turn: Turn = { key: `t${event.seq}`, seq: event.seq, ts: event.ts, agent: event.harness, model: this.model, work: [], toolCount: 0, editedFiles: 0, live: false };
     if (prompt) turn.prompt = prompt;
     this.current = turn;
@@ -1048,7 +1156,7 @@ export class TranscriptReducer {
         // nothing yet: a turn the agent started itself is heard of before its
         // first record (#540), and the message is not that turn's prompt.
         if (payload.queued) {
-          this.ensureTurn(event).work.push({ kind: "queued", baseline: payload.baseline, author, ...bot, text, key: `q${event.seq}`, seq: event.seq, ts: event.ts, messageTs: event.messageTs, images: payload.images, ...(payload.files?.length ? { files: payload.files } : {}) });
+          this.pushWork(this.ensureTurn(event), { kind: "queued", baseline: payload.baseline, author, ...bot, text, key: `q${event.seq}`, seq: event.seq, ts: event.ts, messageTs: event.messageTs, images: payload.images, ...(payload.files?.length ? { files: payload.files } : {}) });
           break;
         }
         this.abandonUnresolved();
@@ -1068,19 +1176,28 @@ export class TranscriptReducer {
           if (!this.modelRequestOpen && current?.prompt && current.prompt.text.startsWith("/") && !/[\r\n]/.test(current.prompt.text)
             && current.work.every((item) => item.kind === "status" || item.kind === "queued" || item.kind === "compaction")) {
             const waiting = current.work.filter((item) => item.kind === "queued");
-            current.work = current.work.filter((item) => item.kind !== "queued");
+            if (waiting.length) {
+              current.work = current.work.filter((item) => item.kind !== "queued");
+              this.markWorkDirty(current, 0);
+            }
             this.touch(current);
             this.current = null;
-            this.ensureTurn(event).work.push(...waiting);
+            const target = this.ensureTurn(event);
+            if (waiting.length) {
+              const startAt = target.work.length;
+              target.work.push(...waiting);
+              this.markWorkDirty(target, startAt);
+            }
           }
-          this.ensureTurn(event).work.push({ kind: "status", text: payload.startedBy, initiatingPrompt: payload.initiatingPrompt, key: `st${event.seq}`, seq: event.seq });
+          this.pushWork(this.ensureTurn(event), { kind: "status", text: payload.startedBy, initiatingPrompt: payload.initiatingPrompt, key: `st${event.seq}`, seq: event.seq });
           this.modelRequestOpen = false;
           this.workingSince = Date.parse(event.ts);
         }
         if (payload.promptSeq == null) break;
         const taken = takeMessage(this.turns, payload.promptSeq);
         if (!taken) break;
-        const { prompt, from } = taken;
+        const { prompt, from, at: takenAt } = taken;
+        if (takenAt !== undefined) this.markWorkDirty(from, takenAt);
         this.touch(from);
         // The open turn has no prompt yet, unless it is the one the message
         // came out of and the agent's earlier work stays there.
@@ -1103,14 +1220,20 @@ export class TranscriptReducer {
         if (from !== current) {
           const stopped = from.completed?.status === "aborted";
           const waiting = (item: WorkItem) => item.kind === "queued" && (stopped || item.seq > prompt.seq);
-          current.work.unshift(...from.work.filter(waiting));
-          from.work = from.work.filter((item) => !waiting(item));
+          const moved = from.work.filter(waiting);
+          if (moved.length) {
+            current.work.unshift(...moved);
+            this.markWorkDirty(current, 0);
+            from.work = from.work.filter((item) => !waiting(item));
+            this.markWorkDirty(from, 0);
+          }
         }
         // A turn that only ever held the message goes with it.
         if (from !== current && !from.prompt && !from.work.length && !from.completed) {
           this.turns.splice(this.turns.indexOf(from), 1);
           this.versions.delete(from);
           this.shown.delete(from);
+          this.groupCache.delete(from);
         }
         this.modelRequestOpen = false;
         this.workingSince = Date.parse(event.ts);
@@ -1120,16 +1243,20 @@ export class TranscriptReducer {
         const found = pullQueued(this.turns, payload.promptSeq);
         if (!found) break;
         const { item, turn, at } = found;
+        this.markWorkDirty(turn, at);
         this.touch(turn);
         const message: WorkItem = { ...item, kind: "message", key: `m${item.seq}` };
         // Placed where the agent read it: what it did before then was not
         // its answer to it.
         const current = this.current;
         if (current && !current.completed) {
-          current.work.push(message);
+          this.pushWork(current, message);
           if (this.workingSince === undefined && Number.isFinite(eventAt)) this.workingSince = eventAt;
           this.touch(current);
-        } else turn.work.splice(at, 0, message);
+        } else {
+          turn.work.splice(at, 0, message);
+          this.markWorkDirty(turn, at);
+        }
         break;
       }
       case "input_occupied": {
@@ -1149,7 +1276,8 @@ export class TranscriptReducer {
         // Received inside another message's prompt, which shows it: its own bubble goes, and what was sent stays with that one.
         const taken = takeMessage(this.turns, payload.promptSeq);
         if (!taken) break;
-        const { prompt, from } = taken;
+        const { prompt, from, at: takenAt } = taken;
+        if (takenAt !== undefined) this.markWorkDirty(from, takenAt);
         this.touch(from);
         // A message held and delivered again as itself (PRO-310) adds nothing to what was sent.
         this.changeMessage(payload.intoSeq, (into) => (prompt.text === (into.sent ?? into.text) ? {} : { sent: [into.sent ?? into.text, prompt.text].join("\n\n") }));
@@ -1157,6 +1285,7 @@ export class TranscriptReducer {
           this.turns.splice(this.turns.indexOf(from), 1);
           this.versions.delete(from);
           this.shown.delete(from);
+          this.groupCache.delete(from);
           if (this.current === from) this.current = null;
         }
         break;
@@ -1170,7 +1299,7 @@ export class TranscriptReducer {
         const turn = this.ensureTurn(event);
         if (!event.subagent && this.workingSince === undefined && Number.isFinite(eventAt)) this.workingSince = eventAt;
         const text = withoutStatusBlock(payload.text);
-        if (text.trim()) turn.work.push({ kind: "text", text, key: `a${event.seq}`, seq: event.seq, messageTs: event.messageTs });
+        if (text.trim()) this.pushWork(turn, { kind: "text", text, key: `a${event.seq}`, seq: event.seq, messageTs: event.messageTs });
         this.modelRequestOpen = false;
         break;
       }
@@ -1178,7 +1307,7 @@ export class TranscriptReducer {
         const turn = this.ensureTurn(event);
         if (!event.subagent && this.workingSince === undefined && Number.isFinite(eventAt)) this.workingSince = eventAt;
         const durationMs = !event.subagent && previousTs != null && Number.isFinite(eventAt) && eventAt >= previousTs ? eventAt - previousTs : undefined;
-        if (payload.text.trim()) turn.work.push({ kind: "reasoning", text: payload.text, key: `r${event.seq}`, seq: event.seq, ...(durationMs != null ? { durationMs } : {}) });
+        if (payload.text.trim()) this.pushWork(turn, { kind: "reasoning", text: payload.text, key: `r${event.seq}`, seq: event.seq, ...(durationMs != null ? { durationMs } : {}) });
         break;
       }
       case "tool_call_started": {
@@ -1190,7 +1319,7 @@ export class TranscriptReducer {
         // Guard against empty or reused callIds from providers so distinct commands never
         // overwrite an earlier call's label/input in place or collide on React/disclosure keys.
         const existing = rawCallId ? this.calls.get(rawCallId) : undefined;
-        const existingTurn = existing ? this.callTurn.get(existing) : undefined;
+        const existingTurn = existing ? this.callLocations.get(existing)?.turn : undefined;
         const incomingHasInput = hasNonEmptyToolInput(payload.input);
         const canUpdateInPlace =
           !!existing &&
@@ -1212,21 +1341,11 @@ export class TranscriptReducer {
             subagent: event.subagent ?? existing.subagent,
             startedTs: existing.startedTs ?? event.ts,
           };
-          this.unresolved.delete(existing);
-          this.calls.set(rawCallId, call);
-          if (call.callId !== rawCallId) this.calls.set(call.callId, call);
-          if (!call.result) this.unresolved.add(call);
-          if (existingTurn) {
-            this.callTurn.delete(existing);
-            this.callTurn.set(call, existingTurn);
-            const idx = existingTurn.work.findIndex((item) => item.kind === "tool" && item.call === existing);
-            if (idx >= 0) {
-              existingTurn.work[idx] = { kind: "tool", call, key: existingTurn.work[idx].key };
-            }
-            this.touch(existingTurn);
-          } else if (!event.subagent) {
-            turn.work.push({ kind: "tool", call, key: `c${call.callId}` });
-            this.callTurn.set(call, turn);
+          this.replaceCall(existing, call, !call.result);
+          if (!existingTurn && !event.subagent) {
+            const index = this.pushWork(turn, { kind: "tool", call, key: `c${call.callId}` });
+            const loc = this.callLocations.get(call);
+            this.callLocations.set(call, { turn, index, rawCallId: loc?.rawCallId ?? rawCallId });
             turn.toolCount++;
           }
           if (!event.subagent) this.modelRequestOpen = false;
@@ -1251,10 +1370,12 @@ export class TranscriptReducer {
         if (uniqueCallId !== rawCallId) this.calls.set(uniqueCallId, call);
         this.unresolved.add(call);
         if (!event.subagent) {
-          turn.work.push({ kind: "tool", call, key: `c${uniqueCallId}` });
-          this.callTurn.set(call, turn);
+          const index = this.pushWork(turn, { kind: "tool", call, key: `c${uniqueCallId}` });
+          this.callLocations.set(call, { turn, index, rawCallId });
           turn.toolCount++;
           this.modelRequestOpen = false;
+        } else {
+          this.callLocations.set(call, { turn: undefined, index: -1, rawCallId });
         }
         break;
       }
@@ -1262,23 +1383,19 @@ export class TranscriptReducer {
         const lookupId = payload.callId?.trim() ?? "";
         const call = this.calls.get(lookupId) ?? this.calls.get(payload.callId);
         if (call) {
-          call.result = payload.result;
-          this.tasks = this.taskReplay.completed(this.tasks, call);
-          call.abandoned = false;
-          call.endedTs = event.ts;
-          if (call.result) this.unresolved.delete(call);
-          else this.unresolved.add(call);
-          this.touchCall(call);
+          const next: ToolCall = { ...call, result: payload.result, abandoned: false, endedTs: event.ts };
+          this.replaceCall(call, next, !next.result);
+          this.tasks = this.taskReplay.completed(this.tasks, next);
           const paths = payload.result.images?.map((image) => image.url).filter(Boolean) ?? [];
-          if (paths.length && !call.subagent) this.ensureTurn(event).work.push({ kind: "media", paths, key: `v${call.callId}`, seq: event.seq });
+          if (paths.length && !next.subagent) this.pushWork(this.ensureTurn(event), { kind: "media", paths, key: `v${next.callId}`, seq: event.seq });
         }
         break;
       }
       case "file_edits": {
         const call = payload.callId ? this.calls.get(payload.callId) : undefined;
         if (call) {
-          call.edits = (call.edits ?? []).concat(payload.edits);
-          this.touchCall(call);
+          const next: ToolCall = { ...call, edits: (call.edits ?? []).concat(payload.edits) };
+          this.replaceCall(call, next, this.unresolved.has(call));
         }
         if (this.current) {
           this.current.editedFiles += new Set(payload.edits.map((edit) => edit.path)).size;
@@ -1319,14 +1436,17 @@ export class TranscriptReducer {
         const stopped = payload.status === "error" && STOP_SIGNAL_EXIT.test(payload.detail ?? "");
         const done = stopped ? { ...payload, status: "aborted" as const, finalText: undefined, detail: undefined } : payload;
         // The exit wrote its error just before the turn's end; earlier errors in the turn are its own.
-        if (stopped && turn.work.at(-1)?.kind === "error") turn.work = turn.work.slice(0, -1);
+        if (stopped && turn.work.at(-1)?.kind === "error") {
+          turn.work = turn.work.slice(0, -1);
+          this.markWorkDirty(turn, turn.work.length);
+        }
         turn.completed = { seq: event.seq, status: done.status, durationMs: done.durationMs, ts: event.ts, head: done.head };
         const finalText = done.finalText ? withoutStatusBlock(done.finalText) : undefined;
         const lastText = [...turn.work].reverse().find((item) => item.kind === "text");
         if (finalText && finalText.trim() && (!lastText || (lastText.kind === "text" && lastText.text.trim() !== finalText.trim()))) {
           // A stopped turn's last words are its answer so far, shown like any reply; only an error keeps them apart.
           if (done.status !== "ok" && done.status !== "aborted") turn.finalText = finalText;
-          else if (done.status === "aborted" || !lastText) turn.work.push({ kind: "text", text: finalText, key: `f${event.seq}`, seq: event.seq, messageTs: event.messageTs });
+          else if (done.status === "aborted" || !lastText) this.pushWork(turn, { kind: "text", text: finalText, key: `f${event.seq}`, seq: event.seq, messageTs: event.messageTs });
         }
         if (done.status !== "ok" && done.detail) turn.detail = done.detail;
         if (done.usage) {
@@ -1343,10 +1463,19 @@ export class TranscriptReducer {
         this.retry = undefined;
         this.workingSince = undefined;
         this.current = null;
+        this.askEpoch++;
         break;
       }
-      case "permission_requested":
-        if (this.asks.has(payload.requestId) || this.decidedAsks.has(payload.requestId)) break;
+      case "permission_requested": {
+        const fingerprint = JSON.stringify(["p", payload.toolUseId, payload.toolName, payload.input, payload.title ?? null, payload.description ?? null]);
+        const decided = this.decidedAsks.get(payload.requestId);
+        if (this.asks.has(payload.requestId)) break;
+        if (decided !== undefined) {
+          if (event.seq <= decided.seq) break;
+          if (decided.epoch === this.askEpoch && (decided.fingerprint === undefined || decided.fingerprint === fingerprint)) break;
+          this.decidedAsks.delete(payload.requestId);
+        }
+        this.askFingerprints.set(payload.requestId, fingerprint);
         this.asks.set(payload.requestId, {
           requestId: payload.requestId,
           toolUseId: payload.toolUseId,
@@ -1361,15 +1490,26 @@ export class TranscriptReducer {
         });
         this.asksVersion++;
         break;
-      case "questions_asked":
-        if (this.asks.has(payload.requestId) || this.decidedAsks.has(payload.requestId)) break;
+      }
+      case "questions_asked": {
+        const fingerprint = JSON.stringify(["q", payload.toolUseId, payload.questions]);
+        const decided = this.decidedAsks.get(payload.requestId);
+        if (this.asks.has(payload.requestId)) break;
+        if (decided !== undefined) {
+          if (event.seq <= decided.seq) break;
+          if (decided.epoch === this.askEpoch && (decided.fingerprint === undefined || decided.fingerprint === fingerprint)) break;
+          this.decidedAsks.delete(payload.requestId);
+        }
+        this.askFingerprints.set(payload.requestId, fingerprint);
         this.asks.set(payload.requestId, { requestId: payload.requestId, toolUseId: payload.toolUseId, seq: event.seq, kind: "questions", questions: payload.questions });
         this.lateQuestion = undefined;
         this.asksVersion++;
         break;
+      }
       case "permission_decided": {
-        if (this.decidedAsks.has(payload.requestId)) break;
-        this.decidedAsks.add(payload.requestId);
+        const decided = this.decidedAsks.get(payload.requestId);
+        if (decided !== undefined && (event.seq <= decided.seq || (!this.asks.has(payload.requestId) && decided.epoch === this.askEpoch))) break;
+        this.decidedAsks.set(payload.requestId, { seq: event.seq, epoch: this.askEpoch, fingerprint: this.askFingerprints.get(payload.requestId) });
         const prev = this.asks.get(payload.requestId);
         if (this.asks.delete(payload.requestId)) this.asksVersion++;
         const lapsed = /^lapsed$/i.test(payload.label.trim()) || /^expired\b/i.test(payload.label.trim());
@@ -1385,7 +1525,7 @@ export class TranscriptReducer {
               : typeof prevInput?.query === "string" ? prevInput.query
               : prev.title)
             : undefined;
-          this.current.work.push({
+          this.pushWork(this.current, {
             kind: "decision",
             label: payload.label,
             allowed: payload.allowed,
@@ -1408,24 +1548,42 @@ export class TranscriptReducer {
         const known = this.subagents.get(payload.agentId) ?? [];
         const existingInTurn = known.find((entry) => entry.turn === turn);
         if (existingInTurn) {
-          if (payload.label) existingInTurn.item.label = payload.label;
+          if (payload.label && existingInTurn.item.label !== payload.label) {
+            const next: SubagentRow = { ...existingInTurn.item, label: payload.label };
+            const idx = this.findWorkIndex(turn, existingInTurn.index, (w) => w === existingInTurn.item);
+            if (idx >= 0) {
+              turn.work[idx] = next;
+              existingInTurn.index = idx;
+              this.markWorkDirty(turn, idx);
+            }
+            existingInTurn.item = next;
+          }
           this.touch(turn);
           break;
         }
         const item: SubagentRow = { kind: "subagent", agentId: payload.agentId, label: payload.label, done: false, key: `s${payload.agentId}`, seq: event.seq };
-        turn.work.push(item);
-        known.push({ turn, item });
+        const index = this.pushWork(turn, item);
+        known.push({ turn, item, index });
         this.subagents.set(payload.agentId, known);
         break;
       }
       case "subagent_completed": {
         // The first row for it in each turn that has one.
         const marked = new Set<Turn>();
-        for (const { turn, item } of this.subagents.get(payload.agentId) ?? []) {
-          if (marked.has(turn)) continue;
-          marked.add(turn);
-          item.done = true;
-          this.touch(turn);
+        for (const entry of this.subagents.get(payload.agentId) ?? []) {
+          if (marked.has(entry.turn)) continue;
+          marked.add(entry.turn);
+          if (!entry.item.done) {
+            const next: SubagentRow = { ...entry.item, done: true };
+            const idx = this.findWorkIndex(entry.turn, entry.index, (w) => w === entry.item);
+            if (idx >= 0) {
+              entry.turn.work[idx] = next;
+              entry.index = idx;
+              this.markWorkDirty(entry.turn, idx);
+            }
+            entry.item = next;
+          }
+          this.touch(entry.turn);
         }
         break;
       }
@@ -1455,7 +1613,7 @@ export class TranscriptReducer {
           ts: event.ts,
         };
         if (this.current) {
-          this.current.work.push(item);
+          this.pushWork(this.current, item);
           this.touch(this.current);
         } else {
           // Record as a standalone chronological timeline entry without opening an incomplete turn
@@ -1490,7 +1648,7 @@ export class TranscriptReducer {
         break;
       case "context_compaction_started":
         // Old unscoped starts cannot establish owner/connection continuity.
-        this.ensureTurn(event).work.push({ kind: "compaction", key: `k${event.seq}`, seq: event.seq,
+        this.pushWork(this.ensureTurn(event), { kind: "compaction", key: `k${event.seq}`, seq: event.seq,
           lifecycle: { turnId: "", itemId: event.id, state: "unknown", generation: null, retrying: false } });
         break;
       case "context_compaction_lifecycle": {
@@ -1510,18 +1668,24 @@ export class TranscriptReducer {
         if (payload.persisted && (evidence.type === "item_completed" || evidence.type === "completion_reconciled")) this.afterCompaction = true;
         for (const operation of Object.values(next.operations)) {
           const key = `${scopeKey}:${compactionOperationKey(operation)}`;
-          let row = this.compactionRows.get(key);
+          const uncertain = !payload.persisted && operation.state === "unknown";
+          const row = this.compactionRows.get(key);
           if (!row) {
-            row = { kind: "compaction", key: `k${event.seq}:${key}`, seq: event.seq };
+            const created: CompactionRow = { kind: "compaction", key: `k${event.seq}:${key}`, seq: event.seq, lifecycle: operation, ...(uncertain ? { uncertain: true } : {}) };
             const turn = this.ensureTurn(event);
-            turn.work.push(row);
-            this.compactionRows.set(key, row);
-            this.rowTurn.set(row, turn);
+            const index = this.pushWork(turn, created);
+            this.compactionRows.set(key, created);
+            this.compactionMeta.set(created, { turn, index, key });
+          } else {
+            const nextUncertain = uncertain ? true : row.uncertain;
+            if (row.lifecycle !== operation || row.uncertain !== nextUncertain) {
+              const updated: CompactionRow = { ...row, lifecycle: operation, ...(nextUncertain !== undefined ? { uncertain: nextUncertain } : {}) };
+              this.replaceCompactionRow(row, updated);
+            } else {
+              const meta = this.compactionMeta.get(row);
+              if (meta) this.touch(meta.turn);
+            }
           }
-          row.lifecycle = operation;
-          if (!payload.persisted && operation.state === "unknown") row.uncertain = true;
-          const turn = this.rowTurn.get(row);
-          if (turn) this.touch(turn);
         }
         break;
       }
@@ -1529,7 +1693,7 @@ export class TranscriptReducer {
         this.compacting = false;
         if (payload.postTokens != null) this.contextUsed = payload.postTokens;
         const turn = this.ensureTurn(event);
-        turn.work.push({ kind: "compaction", preTokens: payload.preTokens, postTokens: payload.postTokens, key: `k${event.seq}`, seq: event.seq });
+        this.pushWork(turn, { kind: "compaction", preTokens: payload.preTokens, postTokens: payload.postTokens, key: `k${event.seq}`, seq: event.seq });
         break;
       }
       case "compaction_summary":
@@ -1543,7 +1707,7 @@ export class TranscriptReducer {
         // A warning changes nothing in the conversation; a refused request ended the turn.
         if (payload.status === "rejected" && payload.message) {
           const turn = this.ensureTurn(event);
-          turn.work.push({ kind: "error", text: payload.message, key: `e${event.seq}`, seq: event.seq });
+          this.pushWork(turn, { kind: "error", text: payload.message, key: `e${event.seq}`, seq: event.seq });
         }
         break;
       case "status":
@@ -1576,13 +1740,14 @@ export class TranscriptReducer {
           const turn = this.ensureTurn(event);
           const last = turn.work[turn.work.length - 1];
           const saidOnce = payload.text.startsWith(RUNTIME_RESTARTED_NOTICE) || payload.text.startsWith(SESSION_CLOSED_NOTICE);
+          if (saidOnce) this.askEpoch++;
           if (saidOnce && last?.kind === "status" && last.text === payload.text) break;
-          turn.work.push({ kind: "status", text: payload.text, ...(payload.handoff ? { handoff: payload.handoff, ts: event.ts } : {}), key: `st${event.seq}`, seq: event.seq });
+          this.pushWork(turn, { kind: "status", text: payload.text, ...(payload.handoff ? { handoff: payload.handoff, ts: event.ts } : {}), key: `st${event.seq}`, seq: event.seq });
         }
         break;
       case "error": {
         const turn = this.ensureTurn(event);
-        turn.work.push({ kind: "error", text: payload.message, detail: payload.detail, key: `e${event.seq}`, seq: event.seq });
+        this.pushWork(turn, { kind: "error", text: payload.message, detail: payload.detail, key: `e${event.seq}`, seq: event.seq });
         break;
       }
       case "settings_changed":
@@ -1613,25 +1778,142 @@ export class TranscriptReducer {
     return resolved;
   }
 
-  /** The turn as handed out: its rows grouped, its calls and changing rows copied, so nothing pushed later alters it. */
+  /**
+   * Synchronize a turn's cached grouped work from the earliest dirty index,
+   * preserving object identity for every settled `WorkItem` and `tool_group`
+   * before the dirty tail.
+   */
+  private syncGrouped(turn: Turn): WorkItem[] {
+    const raw = turn.work;
+    let cache = this.groupCache.get(turn);
+    if (!cache) {
+      cache = { grouped: [], rawStart: [], syncedLen: 0, dirtyFrom: 0 };
+      this.groupCache.set(turn, cache);
+    }
+    const rawDirtyFrom = cache.dirtyFrom;
+    if (rawDirtyFrom === Infinity && cache.syncedLen === raw.length) {
+      return cache.grouped;
+    }
+    const dirtyFrom = Math.min(rawDirtyFrom, raw.length);
+
+    const { grouped, rawStart } = cache;
+    let g = grouped.length;
+    if (dirtyFrom < cache.syncedLen) {
+      if (g > 0 && rawStart[g - 1] <= dirtyFrom) {
+        g = g - 1;
+      } else if (g > 1 && rawStart[g - 2] <= dirtyFrom) {
+        g = g - 2;
+      } else {
+        let lo = 0;
+        let hi = g - 1;
+        let found = 0;
+        while (lo <= hi) {
+          const mid = (lo + hi) >>> 1;
+          if (rawStart[mid] <= dirtyFrom) {
+            found = mid;
+            lo = mid + 1;
+          } else {
+            hi = mid - 1;
+          }
+        }
+        g = found;
+      }
+    }
+
+    let resumeRaw = g < grouped.length ? rawStart[g] : cache.syncedLen;
+    if (g > 0 && resumeRaw < raw.length) {
+      const incoming = raw[resumeRaw];
+      if (incoming.kind === "tool" && GROUPABLE.has(incoming.call.name) && standsInGroup(incoming.call)) {
+        const name = incoming.call.name;
+        const prev = grouped[g - 1];
+        if (prev.kind === "tool_group" && prev.name === name) {
+          g -= 1;
+          resumeRaw = rawStart[g];
+        } else if (prev.kind === "tool" && prev.call.name === name && standsInGroup(prev.call)) {
+          while (g > 0) {
+            const candidate = grouped[g - 1];
+            if (candidate.kind === "tool" && candidate.call.name === name && standsInGroup(candidate.call)) {
+              g -= 1;
+            } else {
+              break;
+            }
+          }
+          resumeRaw = rawStart[g];
+        }
+      }
+    }
+
+    grouped.length = g;
+    rawStart.length = g;
+
+    let index = resumeRaw;
+    while (index < raw.length) {
+      const item = raw[index];
+      if (item.kind === "tool" && GROUPABLE.has(item.call.name) && standsInGroup(item.call)) {
+        let nextIndex = index + 1;
+        const run: ToolCall[] = [item.call];
+        while (nextIndex < raw.length) {
+          const next = raw[nextIndex];
+          if (next.kind === "tool" && next.call.name === item.call.name && standsInGroup(next.call)) {
+            run.push(next.call);
+            nextIndex++;
+          } else break;
+        }
+        if (run.length >= GROUP_AT) {
+          grouped.push({ kind: "tool_group", name: item.call.name, calls: run, key: `g${item.call.callId}` });
+          rawStart.push(index);
+          index = nextIndex;
+          continue;
+        }
+      }
+      grouped.push(item);
+      rawStart.push(index);
+      index++;
+    }
+
+    cache.syncedLen = raw.length;
+    cache.dirtyFrom = Infinity;
+    return grouped;
+  }
+
+  /**
+   * The turn as handed out: its rows grouped, reusing immutable `WorkItem` and
+   * `ToolCall` references across snapshots and only cloning rows that need an
+   * abandoned or continuity-override overlay.
+   */
   private present(turn: Turn, live: boolean, abandoned: boolean, overrides: Map<CompactionRow, CompactionOperation> | undefined): Turn {
-    const work = turn.work.map((item): WorkItem => {
+    const grouped = this.syncGrouped(turn);
+    if (!abandoned && !overrides) {
+      return { ...turn, work: grouped.slice(), live };
+    }
+    const work = grouped.map((item): WorkItem => {
       switch (item.kind) {
         case "tool": {
-          const call = abandoned && this.unresolved.has(item.call) ? { ...item.call, abandoned: true } : { ...item.call };
-          return { kind: "tool", call, key: item.key };
+          if (abandoned && this.unresolved.has(item.call) && item.call.abandoned !== true) {
+            return { kind: "tool", call: { ...item.call, abandoned: true }, key: item.key };
+          }
+          return item;
         }
-        case "subagent":
-        case "shell":
-          return { ...item };
+        case "tool_group": {
+          if (abandoned && item.calls.some((call) => this.unresolved.has(call) && call.abandoned !== true)) {
+            return {
+              kind: "tool_group",
+              name: item.name,
+              calls: item.calls.map((call) => (this.unresolved.has(call) && call.abandoned !== true ? { ...call, abandoned: true } : call)),
+              key: item.key,
+            };
+          }
+          return item;
+        }
         case "compaction": {
           const lifecycle = overrides?.get(item);
-          return lifecycle ? { ...item, lifecycle } : { ...item };
+          return lifecycle ? { ...item, lifecycle } : item;
         }
-        // Immutable items that are never mutated in place after insertion.
+        // Immutable items (and copy-on-write items never mutated in place after insertion).
         // Exhaustive switch guarantees tsc fails if a new WorkItem kind is added
-        // without explicitly deciding whether present() must clone it.
-        case "tool_group":
+        // without explicitly deciding whether present() must overlay it.
+        case "subagent":
+        case "shell":
         case "text":
         case "reasoning":
         case "queued":
@@ -1649,7 +1931,7 @@ export class TranscriptReducer {
         }
       }
     });
-    return { ...turn, work: groupWork(work), live };
+    return { ...turn, work, live };
   }
 
   /** The transcript as it stands, with `live` saying whether the tab is running a turn now. */
@@ -1662,7 +1944,7 @@ export class TranscriptReducer {
     for (const [scopeKey, state] of this.compactions) {
       for (const operation of Object.values(this.resolved(state).operations)) {
         const row = this.compactionRows.get(`${scopeKey}:${compactionOperationKey(operation)}`);
-        const turn = row && this.rowTurn.get(row);
+        const turn = row && this.compactionMeta.get(row)?.turn;
         if (row && turn && row.lifecycle !== operation) {
           const rows = overrides.get(turn) ?? new Map<CompactionRow, CompactionOperation>();
           rows.set(row, operation);
@@ -1674,7 +1956,8 @@ export class TranscriptReducer {
     // With nothing running, a call still waiting for its result never gets one.
     const abandoning = new Set<Turn>();
     if (!live) for (const call of this.unresolved) {
-      const turn = this.callTurn.get(call);
+      if (call.abandoned === true) continue;
+      const turn = this.callLocations.get(call)?.turn;
       if (turn) abandoning.add(turn);
     }
     const lastTurn = this.turns[this.turns.length - 1];

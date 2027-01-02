@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import cases from "./sessionStatusCases.json";
+import rules from "./sessionStatusRules.json";
 import sharedCases from "./sharedBranchCases.json";
-import { combinedSessionStatus, SESSION_STATUSES, sessionStatus, sharedBranchSessions, statusText, statusTooltip, type SessionStatusInput } from "./sessionStatus";
+import { combinedSessionStatus, SESSION_STATUSES, sessionStatus, sharedBranchSessions, statusText, statusTooltip, type AgentActivity, type SessionStatusInput, type StatusDescription, type StatusTab, type WorkState } from "./sessionStatus";
 
 /** The screens' set (17.07, 02.15): no other label may reach a row. */
 const SCREEN_LABELS = ["Working", "Needs approval", "Needs you", "Failed", "Checks failing", "Ready to merge", "Draft PR", "In review", "Merged", "Uncommitted", "No changes", "Not started"];
@@ -75,6 +76,147 @@ describe("session status shared by desktop, CLI and phone", () => {
     const pr = { number: 7, state: "OPEN", draft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", checks: "FAILURE", inMergeQueue: false };
     const status = combinedSessionStatus([{ tabs: [], sharedBranch: true, branch: "f" }, { tabs: [], branch: "f", branchStatus: { branch: "f", checked: true, headMatches: true, pr } }]);
     expect(statusText(status)).toBe("Checks failing · PR #7");
+  });
+
+  it("returns frozen StatusDescription objects with 100% parity against the JSON-AST rule interpreter across all official cases and 500 randomized edge cases", () => {
+    type Condition = { path: string; values: unknown[] };
+    const compiledRules = rules.map((rule) => ({
+      rule,
+      when: (rule.when as Condition[][]).map((all) => all.map(({ path, values }) => ({ path: path.split("."), values }))),
+    }));
+    const matches = (value: unknown, pattern: unknown): boolean => {
+      if (pattern && typeof pattern === "object" && !Array.isArray(pattern)) {
+        return !!value && typeof value === "object" && Object.entries(pattern).every(([key, expected]) => matches((value as Record<string, unknown>)[key] ?? null, expected));
+      }
+      return value === pattern;
+    };
+    const holds = (value: unknown, path: readonly string[], at: number, values: readonly unknown[]): boolean => {
+      for (let step = at; step < path.length; step += 1) {
+        const key = path[step]!;
+        if (key === "*") {
+          if (!Array.isArray(value)) return false;
+          for (const item of value) if (holds(item, path, step + 1, values)) return true;
+          return false;
+        }
+        value = value && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
+      }
+      for (const pattern of values) if (matches(value, pattern)) return true;
+      return false;
+    };
+    const interpret = (input: SessionStatusInput): StatusDescription => {
+      const branchStatus = input.branchStatus?.checked && input.branchStatus.branch === input.branch ? input.branchStatus : undefined;
+      const known = { ...input, branchStatus };
+      const { rule } = compiledRules.find(({ when }) => when.some((all) => all.every(({ path, values }) => holds(known, path, 0, values))))!;
+      return {
+        id: rule.id,
+        label: rule.label,
+        detail: rule.detail,
+        icon: rule.icon,
+        color: rule.color,
+        tooltip: rule.tooltip,
+        pr: "showsPr" in rule && rule.showsPr ? known.branchStatus?.pr?.number ?? null : null,
+      };
+    };
+
+    // Every official case matches the reference interpreter and returns a frozen description.
+    for (const testCase of cases) {
+      const input = testCase.input as SessionStatusInput;
+      const actual = sessionStatus(input);
+      expect(actual).toEqual(interpret(input));
+      expect(Object.isFrozen(actual)).toBe(true);
+    }
+
+    // Targeted edge cases: PR number 0, undefined checks, merged+uncommitted precedence, unknown activity.
+    const edgeCases: SessionStatusInput[] = [
+      { tabs: [], branch: "f", branchStatus: { branch: "f", checked: true, headMatches: true, pr: { number: 0, state: "OPEN", draft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", checks: "SUCCESS", inMergeQueue: false } } },
+      { tabs: [], branch: "f", branchStatus: { branch: "f", checked: true, headMatches: true, pr: { number: 12, state: "OPEN", draft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", checks: undefined as unknown as null, inMergeQueue: false } } },
+      { tabs: [], branch: "f", work: "uncommitted", branchStatus: { branch: "f", checked: true, headMatches: false, pr: { number: 9, state: "MERGED", draft: false, mergeable: "UNKNOWN", mergeStateStatus: "UNKNOWN", checks: null, inMergeQueue: false } } },
+      { tabs: [{ status: "waiting", activity: "future_unknown" as unknown as AgentActivity }] },
+      { tabs: [{ status: "in_progress", activity: "background" }, { status: "idle", activity: "stopping" }] },
+      { tabs: [{ status: "waiting", activity: "needs_answer" }, { status: "in_progress", activity: "needs_permission" }] },
+      { tabs: [{ status: "in_progress", activity: "background" }] },
+      { tabs: [{ status: "in_progress" }, { status: "in_progress", activity: "going_on" }] },
+      { tabs: [{ status: "completed", activity: "going_on" }, { status: "waiting", activity: "turn_failed" }] },
+      { tabs: [{ status: "completed", activity: "turn_failed" }, { status: "idle", activity: "background" }] },
+      { tabs: [{ status: "completed", activity: "turn_failed" }], work: "uncommitted" },
+      { tabs: [], branch: "f", branchStatus: { branch: "f", checked: true, headMatches: true, pr: { number: 5, state: "OPEN", draft: true, mergeable: "CONFLICTING", mergeStateStatus: "DIRTY", checks: "ERROR", inMergeQueue: true } } },
+      { tabs: [], branch: "f", branchStatus: { branch: "f", checked: true, headMatches: true, pr: { number: 6, state: "OPEN", draft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", checks: "EXPECTED", inMergeQueue: false } } },
+    ];
+    for (const input of edgeCases) {
+      const actual = sessionStatus(input);
+      expect(actual).toEqual(interpret(input));
+      expect(Object.isFrozen(actual)).toBe(true);
+    }
+
+    // Seeded 500-case randomized parity sweep across tabs, PR states, work states, and flags.
+    let seed = 0x10a7beef;
+    const nextInt = (max: number) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed % max;
+    };
+    const pick = <T,>(items: readonly T[]): T => items[nextInt(items.length)]!;
+    const tabStatuses: readonly StatusTab["status"][] = ["idle", "in_progress", "completed", "waiting"];
+    const activities: readonly (AgentActivity | null | undefined)[] = [
+      null, undefined, "needs_permission", "needs_answer", "review_plan", "setup_failed", "stopping", "setting_up", "background", "turn_failed", "going_on",
+    ];
+    const prStates = ["OPEN", "MERGED", "CLOSED"] as const;
+    const mergeables = ["MERGEABLE", "CONFLICTING", "UNKNOWN"] as const;
+    const mergeStates = ["CLEAN", "BLOCKED", "DIRTY", "UNKNOWN"] as const;
+    const checksValues = ["SUCCESS", "FAILURE", "ERROR", "PENDING", "EXPECTED", null] as const;
+    const workValues: readonly (WorkState | null | undefined)[] = ["uncommitted", "committed", "none", null, undefined];
+    const boolOpt = [true, false, null, undefined] as const;
+
+    const generated: SessionStatusInput[] = [];
+    for (let i = 0; i < 500; i += 1) {
+      const tabCount = nextInt(5);
+      const tabs: StatusTab[] = [];
+      for (let t = 0; t < tabCount; t += 1) {
+        const status = pick(tabStatuses);
+        const activity = pick(activities);
+        tabs.push(activity === undefined ? { status } : { status, activity });
+      }
+      const branch = pick(["feat", "main", null, undefined] as const);
+      const hasBs = nextInt(3) !== 0;
+      const hasPr = nextInt(4) !== 0;
+      const branchStatus = hasBs
+        ? {
+            branch: pick(["feat", "other"] as const),
+            checked: nextInt(4) !== 0,
+            headMatches: pick(boolOpt),
+            pr: hasPr
+              ? {
+                  number: nextInt(10) === 0 ? 0 : 1 + nextInt(999),
+                  state: pick(prStates),
+                  draft: nextInt(3) === 0,
+                  mergeable: pick(mergeables),
+                  mergeStateStatus: pick(mergeStates),
+                  checks: pick(checksValues),
+                  inMergeQueue: nextInt(5) === 0,
+                }
+              : null,
+          }
+        : pick([null, undefined] as const);
+      const input: SessionStatusInput = {
+        tabs,
+        branch,
+        branchStatus,
+        work: pick(workValues),
+        started: pick(boolOpt),
+        sharedBranch: pick(boolOpt),
+      };
+      generated.push(input);
+      const actual = sessionStatus(input);
+      expect(actual).toEqual(interpret(input));
+      expect(Object.isFrozen(actual)).toBe(true);
+    }
+
+    // Combined status parity on random slices, preserving tie-breaking by first matching session.
+    for (let i = 0; i < 50; i += 1) {
+      const slice = generated.slice(i * 4, i * 4 + 4);
+      const interpreted = slice.map(interpret);
+      const expected = rules.map((r) => interpreted.find((s) => s.id === r.id)).find(Boolean) ?? interpret({ tabs: [] });
+      expect(combinedSessionStatus(slice)).toEqual(expected);
+    }
   });
 });
 

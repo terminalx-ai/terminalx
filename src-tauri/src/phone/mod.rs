@@ -445,10 +445,23 @@ where
 
 /// How many requests a connection holds while one is answered.
 const UNANSWERED_REQUESTS: usize = 128;
+/// Maximum lightweight read-only liveness/identity probes answered concurrently
+/// on the fast lane so slow RPCs never starve probes while bounding host work.
+const FAST_LANE_LIMIT: usize = 8;
 /// How many queued messages go under one output permit, and for how long a
 /// batch keeps taking more: revocation waits for the permit (#1282).
 const OUTPUT_BATCH: usize = 32;
 const OUTPUT_BATCH_TIME: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Lightweight read-only liveness and host-identity probes that bypass the
+/// serial `answering` queue so a slow RPC never starves the phone's 1.5 s
+/// resume liveness probe (`pairing.getEndpoints`).
+fn is_fast_lane_probe(request: &serde_json::Value) -> bool {
+    matches!(
+        request.get("method").and_then(serde_json::Value::as_str),
+        Some("pairing.getEndpoints" | "status.get" | "host.describe")
+    )
+}
 
 /// Check a request's connection, then answer it. Off the serve loop, so the
 /// loop keeps the phone's queue draining while a slow request runs (#1282).
@@ -462,6 +475,18 @@ where
     connection.opening(&id);
     connection.check_off_runtime(host).await?;
     Ok((id, respond(request).await))
+}
+
+/// Check a fast-lane probe's connection, then answer it without touching
+/// `connection.opening`, since probes never open streams and must not disturb
+/// an in-flight subscription's reply-before-data fence (#1333).
+async fn answer_probe<F, R>(host: &Arc<PhoneHost>, connection: &Arc<rpc::MobileConnection>, respond: &F, request: serde_json::Value) -> Result<serde_json::Value>
+where
+    F: Fn(serde_json::Value) -> R,
+    R: std::future::Future<Output = serde_json::Value>,
+{
+    connection.check_off_runtime(host).await?;
+    Ok(respond(request).await)
 }
 
 /// A host signal not yet read: `Some(None)` when the host dropped the
@@ -531,12 +556,15 @@ where
 
 /// The phone's requests and the host's replies and notifications, until the
 /// phone closes, the host signals, or the connection falls behind. `respond`
-/// answers one request at a time, in the order they came; while it runs the
-/// loop still sends what is queued and reads what the phone sends. Every
-/// reply is checked again after it, so a reply queued meanwhile never
-/// discloses session data after a revocation. A stream the request opens is
-/// held until its reply is sent, so its opening result (a terminal's
-/// snapshot) always comes before its first item (#1333).
+/// answers one ordinary request at a time, in the order they came; lightweight
+/// read-only liveness/identity probes (`pairing.getEndpoints`, `status.get`,
+/// `host.describe`) bypass the serial queue on a bounded fast lane
+/// (`FAST_LANE_LIMIT`) so a slow RPC never starves the phone's resume probe.
+/// While requests run the loop still sends what is queued and reads what the
+/// phone sends. Every reply is checked again after it, so a reply queued
+/// meanwhile never discloses session data after a revocation. A stream the
+/// request opens is held until its reply is sent, so its opening result (a
+/// terminal's snapshot) always comes before its first item (#1333).
 ///
 /// A host signal fences the connection as soon as it is seen, in flight
 /// request or not (#1332): nothing queued, no invalidation and no reply goes
@@ -579,6 +607,8 @@ where
     grant_health.reset();
     let mut waiting: std::collections::VecDeque<serde_json::Value> = std::collections::VecDeque::new();
     let mut answering = None;
+    let mut fast_waiting: std::collections::VecDeque<serde_json::Value> = std::collections::VecDeque::new();
+    let mut fast_answering = futures_util::stream::FuturesUnordered::new();
     // Whether the request being answered is a `pairing.forget`.
     let mut forgetting = false;
     // The host's signal, once seen: the connection is fenced from then on.
@@ -588,15 +618,26 @@ where
             ending = pending_signal(&mut signals);
         }
         if let Some(signal) = ending {
+            if !replies_under_permit(ending) || forgetting {
+                fast_answering.clear();
+            }
             // A forget's acknowledgement, or a reply after a revocation, is
             // waited for; any other request in flight is dropped with the connection.
-            if !(answering.is_some() && (forgetting || replies_under_permit(ending))) {
+            let wait_answering = answering.is_some() && (forgetting || replies_under_permit(ending));
+            let wait_fast = !fast_answering.is_empty() && replies_under_permit(ending);
+            if !wait_answering && !wait_fast {
                 return Ok(end_on_signal(socket, session, connection, signal).await);
             }
-        } else if answering.is_none() {
-            if let Some(request) = waiting.pop_front() {
-                forgetting = request["method"] == "pairing.forget";
-                answering = Some(Box::pin(answer(host, connection, &respond, request)));
+        } else {
+            if answering.is_none() {
+                if let Some(request) = waiting.pop_front() {
+                    forgetting = request["method"] == "pairing.forget";
+                    answering = Some(Box::pin(answer(host, connection, &respond, request)));
+                }
+            }
+            while !forgetting && fast_answering.len() < FAST_LANE_LIMIT {
+                let Some(request) = fast_waiting.pop_front() else { break };
+                fast_answering.push(Box::pin(answer_probe(host, connection, &respond, request)));
             }
         }
         // Check synchronously before awaiting so an already-set overflow/close
@@ -615,6 +656,7 @@ where
             }
             answered = async { answering.as_mut().expect("guarded").await }, if answering.is_some() => {
                 answering = None;
+                let was_forgetting = std::mem::take(&mut forgetting);
                 let (id, response) = match answered {
                     Ok(answered) => answered,
                     Err(error) => {
@@ -628,7 +670,7 @@ where
                 // disclose session data after revocation or account replacement.
                 // Successful self-unpairing deliberately revokes this connection;
                 // its acknowledgement contains no session data.
-                if forgetting && response["ok"] == true {
+                if was_forgetting && response["ok"] == true {
                     tokio::time::timeout(WRITE_TIMEOUT, send_message(socket, session, &response, connection.wire())).await??;
                 } else if replies_under_permit(ending) {
                     match connection.output_permit(host).await {
@@ -653,6 +695,34 @@ where
                 }
                 // Only now may the stream it opened follow it (#1333).
                 connection.opened(&id);
+            }
+            fast_answered = fast_answering.next(), if !fast_answering.is_empty() => {
+                let Some(answered) = fast_answered else { continue };
+                let response = match answered {
+                    Ok(response) => response,
+                    Err(error) => {
+                        let signal = revocation(connection, error).await?;
+                        ending.get_or_insert(signal);
+                        continue;
+                    }
+                };
+                if replies_under_permit(ending) {
+                    match connection.output_permit(host).await {
+                        Ok(_permit) => {
+                            grant_health.reset();
+                            if ending.is_none() {
+                                ending = pending_signal(&mut signals);
+                            }
+                            if replies_under_permit(ending) {
+                                tokio::time::timeout(WRITE_TIMEOUT, send_message(socket, session, &response, connection.wire())).await??;
+                            }
+                        }
+                        Err(error) => {
+                            let signal = revocation(connection, error).await?;
+                            ending.get_or_insert(signal);
+                        }
+                    }
+                }
             }
             _ = connection.invalidations().raised(), if ending.is_none() => {
                 let pending = connection.invalidations().take();
@@ -751,10 +821,17 @@ where
                     Message::Pong(_) | Message::Frame(_) => continue,
                 };
                 let request: serde_json::Value = serde_json::from_slice(&plaintext).context(Fault::Unreadable)?;
-                if waiting.len() >= UNANSWERED_REQUESTS {
+                if waiting.len() + fast_waiting.len() >= UNANSWERED_REQUESTS {
                     return Err(Fault::TooManyRequests.into());
                 }
-                waiting.push_back(request);
+                // Once `pairing.forget` is queued or running, keep later probes
+                // ordered behind it so nothing jumps ahead of self-unpairing.
+                let forget_pending = forgetting || waiting.iter().any(|queued| queued["method"] == "pairing.forget");
+                if is_fast_lane_probe(&request) && !forget_pending {
+                    fast_waiting.push_back(request);
+                } else {
+                    waiting.push_back(request);
+                }
             }
         }
     }

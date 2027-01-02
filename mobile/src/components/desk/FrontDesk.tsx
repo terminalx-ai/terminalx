@@ -1,5 +1,5 @@
 import { typography } from "@mobile/ui/typography";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { ChevronRight } from "lucide-react-native";
 import type { PendingAsk } from "@terminalx/portable/transcript";
@@ -14,7 +14,7 @@ import { lightTap } from "@mobile/ui/haptics";
 import { Button } from "@mobile/ui/primitives";
 import type { RowAction } from "@mobile/ui/row-actions";
 import { StatusPinwheel } from "@mobile/ui/StatusPinwheel";
-import { HEADING_MAX_POINTS, maxScaleFor } from "@mobile/ui/text-size";
+import { HEADING_MAX_POINTS, HEADING_SENTENCE_MAX_POINTS, maxScaleFor } from "@mobile/ui/text-size";
 import { useTheme, type Palette } from "@mobile/ui/theme";
 import { WaitingCard } from "@mobile/ui/WaitingRow";
 import { useDeskRows } from "./desk-rows";
@@ -32,8 +32,20 @@ export const upTo = <T,>(list: readonly T[], limit: number): readonly T[] => (li
 /** What an answer came to, and the request it was for: the next request of the same agent is not answered by it. */
 interface Outcome { requestId: string; words: string }
 
-const chatRowOf = (thing: DeskThing): ChatRow[] => (thing.source === "chat" ? [thing.row] : []);
+/** Scopes a chat row's lookup key by computer so colliding session ids on two computers keep separate ask state and routing. */
+const scopedChat = (hostId: string, row: ChatRow): ChatRow => ({ ...row, key: `host:${hostId}:${row.session.id}` });
+const chatRowOf = (thing: DeskThing): ChatRow[] => (thing.source === "chat" ? [scopedChat(thing.hostId, thing.row)] : []);
 const NO_ROWS: ChatRow[] = [];
+
+/** Unprefixed display testID for a waiting entry when no second computer collides on the same id. */
+function bareSubjectId(thing: DeskThing): string {
+  if (thing.source === "chat") return thing.row.session.id;
+  if (thing.hostId) {
+    const prefix = `host:${thing.hostId}:`;
+    if (thing.id.startsWith(prefix)) return thing.id.slice(prefix.length);
+  }
+  return thing.id;
+}
 
 /** A bot's question in the shape of an agent's, so that one rule decides what a row may answer. */
 function botAsk(thing: DeskThing): WaitingAsk | null {
@@ -56,6 +68,8 @@ function opensFor(thing: DeskThing): string {
 
 export interface FrontDeskProps {
   desk: PhoneDesk;
+  /** Drawn between how things stand and what waits. */
+  glance?: ReactNode;
   /** The computer the page is about: what is on it need not say so. Null when the page is about all of them. */
   hereId: string | null;
   /** The session open beside the list, on a tablet. */
@@ -79,19 +93,39 @@ export interface FrontDeskProps {
  * with the answers it can take here, the finished work with what is known of it, and one line for what goes on. With
  * nothing of that it is the sentence alone.
  */
-export function FrontDesk({ desk, hereId, activeSessionId, readyShown, onReadyShown, actionsFor, onLongPress, onOpen, onOpenReady, onWorking, onLookAgain, onLookAtAll, onAnswered }: FrontDeskProps) {
+export function FrontDesk({ desk, glance, hereId, activeSessionId, readyShown, onReadyShown, actionsFor, onLongPress, onOpen, onOpenReady, onWorking, onLookAgain, onLookAtAll, onAnswered }: FrontDeskProps) {
   const { palette } = useTheme();
   const { things, ready, working, words, loading, unread, others, placeOf } = desk;
   const { rows, moved, still } = useDeskRows(things);
   const [waitingShown, setWaitingShown] = useState(WAITING_SHOWN);
   const shown = upTo(rows, waitingShown);
   const chats = useMemo(() => shown.filter((row) => row.goneAt === null).flatMap((row) => chatRowOf(row.thing)), [shown]);
-  const hostOf = useMemo(() => new Map(shown.flatMap(({ thing }) => (thing.source === "chat" ? [[thing.row.key, thing.hostId] as const] : []))), [shown]);
+  const hostOf = useMemo(() => new Map<string, string>(shown.flatMap(({ thing }) => (thing.source === "chat" ? [[`host:${thing.hostId}:${thing.row.session.id}`, thing.hostId] as const] : []))), [shown]);
+  const collidingWaiting = useMemo(() => {
+    const seen = new Set<string>();
+    const dupes = new Set<string>();
+    for (const { thing } of shown) {
+      const bare = bareSubjectId(thing);
+      if (seen.has(bare)) dupes.add(bare);
+      else seen.add(bare);
+    }
+    return dupes;
+  }, [shown]);
+  const finished = upTo(ready, readyShown);
+  const collidingReady = useMemo(() => {
+    const seen = new Set<string>();
+    const dupes = new Set<string>();
+    for (const thing of finished) {
+      if (thing.source !== "chat") continue;
+      if (seen.has(thing.row.session.id)) dupes.add(thing.row.session.id);
+      else seen.add(thing.row.session.id);
+    }
+    return dupes;
+  }, [finished]);
   // A stable look-up for the reader: which computer a chat is on does not change while it waits.
   const askPlace = useCallback((row: ChatRow): AskPlace | null => { const id = hostOf.get(row.key); return id ? placeOf(id) : null; }, [hostOf, placeOf]);
   const asks = useWaitingAsks({ api: null as unknown as HostApi, hostId: null, connected: false, rows: chats.length ? chats : NO_ROWS, most: chats.length, placeOf: askPlace, onAnswered: (row) => { const id = hostOf.get(row.key); if (id) onAnswered(id); } });
 
-  const finished = upTo(ready, readyShown);
   // Beside the words it belongs to: a computer that was not asked is only named once this one has answered.
   const again = onLookAtAll && others && (!loading || unread.length > 0)
     ? <Button testID="desk-look-at-all" label="Look at all machines" kind="secondary" size="small" onPress={onLookAtAll} />
@@ -100,20 +134,21 @@ export function FrontDesk({ desk, hereId, activeSessionId, readyShown, onReadySh
   return <View testID="front-desk" style={styles.desk}>
     <View style={styles.head} onLayout={moved}>
       <Text testID="desk-title" accessibilityRole="header" accessibilityLiveRegion="polite" maxFontSizeMultiplier={TITLE_MAX_SCALE} style={[styles.title, { color: words.title ? palette.ink : palette.muted }]}>{words.title ?? "Looking at what needs you…"}</Text>
-      {words.note ? <Text testID="desk-note" style={[styles.note, { color: palette.muted }]}>{words.note}</Text> : null}
-      {words.ready ? <Text testID="desk-finished" style={[styles.note, { color: palette.muted }]}>{`${words.ready}.`}</Text> : null}
+      {words.note ? <Text testID="desk-note" maxFontSizeMultiplier={NOTE_MAX_SCALE} style={[styles.note, { color: palette.muted }]}>{words.note}</Text> : null}
+      {words.ready ? <Text testID="desk-finished" maxFontSizeMultiplier={NOTE_MAX_SCALE} style={[styles.note, { color: palette.muted }]}>{`${words.ready}.`}</Text> : null}
       {again ? <View style={styles.again}>{again}</View> : null}
     </View>
+    {glance ? <View onLayout={moved} style={styles.glance}>{glance}</View> : null}
     {rows.length ? <View testID="desk-needs-you" onLayout={moved}>
       <Heading title="Needs you" count={things.length} color={palette.warning} />
-      {shown.map((row, index) => <DeskRow key={row.id} thing={row.thing} gone={row.goneAt !== null} hereId={hereId} placeOf={placeOf} asks={asks} still={still} moved={moved}
+      {shown.map((row, index) => <DeskRow key={row.id} thing={row.thing} gone={row.goneAt !== null} hereId={hereId} colliding={collidingWaiting.has(bareSubjectId(row.thing))} placeOf={placeOf} asks={asks} still={still} moved={moved}
         first={index === 0} last={index === shown.length - 1} active={!!activeSessionId && row.thing.source === "chat" && row.thing.row.session.id === activeSessionId}
         actions={actionsFor(row.thing)} onLongPress={row.thing.source === "chat" ? onLongPress(row.thing.row, row.thing.hostId) : undefined} onOpen={() => onOpen(row.thing)} onAnswered={onAnswered} />)}
       {shown.length < rows.length ? <More testID="desk-more" count={Math.min(MORE, rows.length - shown.length)} onPress={() => setWaitingShown(waitingShown + MORE)} /> : null}
     </View> : null}
     {ready.length ? <View testID="desk-ready" style={rows.length ? styles.after : undefined}>
       <Heading title="Ready to review" count={ready.length} color={palette.ink} />
-      {finished.map((thing, index) => <ReadyRow key={thing.id} thing={thing} place={hereId !== null && thing.hostId === hereId ? null : thing.place} first={index === 0} last={index === finished.length - 1}
+      {finished.map((thing, index) => <ReadyRow key={thing.id} thing={thing} place={hereId !== null && thing.hostId === hereId ? null : thing.place} colliding={thing.source === "chat" && collidingReady.has(thing.row.session.id)} first={index === 0} last={index === finished.length - 1}
         active={!!activeSessionId && thing.source === "chat" && thing.row.session.id === activeSessionId} actions={actionsFor(thing)} onLongPress={thing.source === "chat" ? onLongPress(thing.row, thing.hostId) : undefined} onOpen={() => onOpenReady(thing)} />)}
       {finished.length < ready.length ? <More testID="desk-more-ready" count={Math.min(MORE, ready.length - finished.length)} onPress={() => onReadyShown(readyShown + MORE)} /> : null}
     </View> : null}
@@ -137,12 +172,13 @@ function More({ testID, count, onPress }: { testID: string; count: number; onPre
  * One thing that waits. It is `gone` when it is settled and stands here without its buttons until nothing can be
  * pressed by mistake. What it last asked stays on it meanwhile, or nobody could tell what was settled.
  */
-function DeskRow({ thing, gone, hereId, placeOf, asks, still, moved, first, last, active, actions, onLongPress, onOpen, onAnswered }: {
-  thing: DeskThing; gone: boolean; hereId: string | null; placeOf(hostId: string): AskPlace | null;
+function DeskRow({ thing, gone, hereId, colliding, placeOf, asks, still, moved, first, last, active, actions, onLongPress, onOpen, onAnswered }: {
+  thing: DeskThing; gone: boolean; hereId: string | null; colliding: boolean; placeOf(hostId: string): AskPlace | null;
   asks: ReturnType<typeof useWaitingAsks>; still(): boolean; moved(): void;
   first: boolean; last: boolean; active: boolean; actions: RowAction[]; onLongPress?: () => void; onOpen(): void; onAnswered(hostId: string): void;
 }) {
-  const asked = thing.source === "chat" ? asks.askOf(thing.row) : null;
+  const chat = useMemo(() => (thing.source === "chat" ? scopedChat(thing.hostId, thing.row) : null), [thing]);
+  const asked = chat ? asks.askOf(chat) : null;
   const bot = useMemo(() => botAsk(thing), [thing]);
   const reached = thing.hostId ? placeOf(thing.hostId)?.connected === true : true;
   const now = asked ?? bot;
@@ -184,9 +220,9 @@ function DeskRow({ thing, gone, hereId, placeOf, asks, still, moved, first, last
   const arrived = (id: string, words: string) => { setOutcome({ requestId: id, words }); lightTap(); };
 
   const respond = (optionId: string) => {
-    if (thing.source !== "chat" || !now || !meant()) return;
+    if (!chat || !now || !meant()) return;
     const label = now.ask.options?.find((option) => option.id === optionId)?.label ?? "Your answer";
-    void asks.respond(thing.row, optionId).then((ok) => { if (ok) arrived(now.ask.requestId, `Sent: ${label}`); });
+    void asks.respond(chat, optionId).then((ok) => { if (ok) arrived(now.ask.requestId, `Sent: ${label}`); });
   };
   const answerBot = async (answers: Record<string, string>) => {
     if (thing.source !== "bot" || thing.entry.kind !== "item" || !thing.entry.item.question || botSending.current) return;
@@ -213,15 +249,15 @@ function DeskRow({ thing, gone, hereId, placeOf, asks, still, moved, first, last
   const answer = (answers: Record<string, string>) => {
     if (!now || !meant()) return;
     if (thing.source === "bot") { void answerBot(answers); return; }
-    if (thing.source !== "chat") return;
+    if (!chat) return;
     const label = Object.values(answers)[0] ?? "Your answer";
-    void asks.answer(thing.row, answers).then((ok) => { if (ok) arrived(now.ask.requestId, `Sent: ${label}`); });
+    void asks.answer(chat, answers).then((ok) => { if (ok) arrived(now.ask.requestId, `Sent: ${label}`); });
   };
 
-  const chat = thing.source === "chat" ? thing.row : null;
   const place = hereId !== null && thing.hostId === hereId ? undefined : thing.place;
+  const subjectId = colliding ? thing.id : bareSubjectId(thing);
   return <WaitingCard
-    subject={{ id: chat?.session.id ?? thing.id, title: thing.away ? `Not connected · ${thing.title}` : thing.title, bot: chat?.bot?.name, place, words: thing.words, detail: thing.detail, tabs: chat?.tabs.length, time: thing.since ?? 0 }}
+    subject={{ id: subjectId, title: thing.away ? `Not connected · ${thing.title}` : thing.title, bot: chat?.bot?.name, place, words: thing.words, detail: thing.detail, tabs: chat?.tabs.length, time: thing.since ?? 0 }}
     waiting={waiting} settled={settled} keepHeight={height}
     onLayout={(event) => { moved(); if (!settled) setHeight(event.nativeEvent.layout.height); }}
     busy={chat ? asks.answering === chat.key : botBusy} disabled={!reached || (chat ? asks.answering !== null : botBusy)}
@@ -235,7 +271,7 @@ function DeskRow({ thing, gone, hereId, placeOf, asks, still, moved, first, last
 const toneColor = (tone: FactTone, palette: Palette) => ({ good: palette.success, bad: palette.danger, running: palette.info, warn: palette.warning, plain: palette.muted })[tone];
 
 /** Finished work with what is known of it. It opens; a merge is asked for where the pull request is shown whole. */
-function ReadyRow({ thing, place, first, last, active, actions, onLongPress, onOpen }: { thing: ReadyThing; place: string | null; first: boolean; last: boolean; active: boolean; actions: RowAction[]; onLongPress?: () => void; onOpen(): void }) {
+function ReadyRow({ thing, place, colliding, first, last, active, actions, onLongPress, onOpen }: { thing: ReadyThing; place: string | null; colliding: boolean; first: boolean; last: boolean; active: boolean; actions: RowAction[]; onLongPress?: () => void; onOpen(): void }) {
   const { palette } = useTheme();
   const { title, time, facts } = thing;
   const row = thing.source === "chat" ? thing.row : null;
@@ -243,7 +279,7 @@ function ReadyRow({ thing, place, first, last, active, actions, onLongPress, onO
   const said = row?.session.lastReply?.replace(/\s+/g, " ").trim() || null;
   return <View style={[styles.card, { borderColor: palette.border }, first && styles.top, last && styles.bottom, active && { backgroundColor: palette.selected }]}>
     {first ? null : <View style={[styles.divider, { backgroundColor: palette.border }]} />}
-    <Pressable testID={`session-row-${row?.session.id ?? thing.id}`} accessibilityRole="button" accessibilityLabel={[title, where, ...facts.map((fact) => fact.text), said && `The agent says: ${said}`, spokenTime(time)].filter(Boolean).join(", ")} accessibilityHint={row ? "Opens the conversation" : "Opens the ticket"}
+    <Pressable testID={`session-row-${row && !colliding ? row.session.id : thing.id}`} accessibilityRole="button" accessibilityLabel={[title, where, ...facts.map((fact) => fact.text), said && `The agent says: ${said}`, spokenTime(time)].filter(Boolean).join(", ")} accessibilityHint={row ? "Opens the conversation" : "Opens the ticket"}
       accessibilityActions={actions.map(({ name, label }) => ({ name, label }))} onAccessibilityAction={(event) => actions.find((action) => action.name === event.nativeEvent.actionName)?.run()}
       onLongPress={onLongPress} onPress={onOpen} style={({ pressed }) => [styles.ready, pressed && { backgroundColor: palette.raised }]}>
       <View style={styles.readyLine}>
@@ -265,6 +301,7 @@ function Facts({ facts, palette }: { facts: readonly Fact[]; palette: Palette })
 const styles = StyleSheet.create({
   desk: { paddingBottom: 10 },
   head: { paddingHorizontal: 20, paddingTop: 10, paddingBottom: 14, gap: 4 },
+  glance: { paddingHorizontal: 16, paddingBottom: 14 },
   title: { ...typography.title, fontWeight: "700" },
   note: { ...typography.support },
   again: { flexDirection: "row", marginTop: 8 },
@@ -285,3 +322,4 @@ const styles = StyleSheet.create({
   facts: { flexDirection: "row", flexWrap: "wrap", columnGap: 12, rowGap: 1 },
 });
 const TITLE_MAX_SCALE = maxScaleFor(styles.title.fontSize, HEADING_MAX_POINTS);
+const NOTE_MAX_SCALE = maxScaleFor(styles.note.fontSize, HEADING_SENTENCE_MAX_POINTS);

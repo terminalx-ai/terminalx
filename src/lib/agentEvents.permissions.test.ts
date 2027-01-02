@@ -72,3 +72,19 @@ it("keeps a provider-resolved queued answer retired when its command later compl
     { type: "permission_decided", requestId: "request", allowed: false, label: "Lapsed", automatic: true },
   ]);
 });
+
+it("allows answering a reused request id when a newer permission_requested arrives after a decision or stale error", async () => {
+  applyEvent(request);
+  const firstSend = vi.fn().mockRejectedValueOnce(new Error("that request is no longer open"));
+  expect(await respond(firstSend)).toBe("already_answered");
+  expect(log().permissionResponses?.get("request")).toBe("answered");
+  expect(await respond(firstSend)).toBe("already_answered");
+  applyEvent({ ...request, id: "decision-1", seq: 2, payload: { type: "permission_decided", requestId: "request", allowed: true, label: "Allowed", automatic: false } });
+
+  // Provider restarts and reuses requestId="request" at seq 3.
+  applyEvent({ ...request, id: "request-event-2", seq: 3, payload: { ...request.payload, input: { command: "ls" } } as AgentEvent["payload"] });
+  expect(log().permissionResponses?.has("request")).toBe(false);
+  const secondSend = vi.fn().mockResolvedValueOnce(undefined);
+  expect(await respond(secondSend)).toBe("sent");
+  expect(secondSend).toHaveBeenCalledOnce();
+});

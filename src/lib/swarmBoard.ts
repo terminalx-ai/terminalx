@@ -215,7 +215,7 @@ const MARKERS = { done: marker("done"), blocked: marker("blocked"), failed: mark
 export interface SwarmHeldWake {
   since: string;
   unread: number;
-  reason: "noPlace" | "undelivered" | "restart";
+  reason: "noPlace" | "undelivered" | "restart" | "signedOut";
 }
 
 /** What an agent's state is called on screen, the same on every tab. */
@@ -520,7 +520,7 @@ export function messageMentionsWorker(
   return false;
 }
 
-/** Count unread messages on the board, optionally scoped to messages mentioning a specific worker. */
+/** Count unread messages on the board, or, of the loaded ones, those mentioning a specific worker. */
 export function getUnreadCount(state: SwarmBoardState, forWorker?: string): number {
   let count = 0;
   const target = forWorker ? normalizeHandle(forWorker) : null;
@@ -532,7 +532,10 @@ export function getUnreadCount(state: SwarmBoardState, forWorker?: string): numb
     }
     count += 1;
   }
-  return count;
+  if (target) return count;
+  // The older ones that are not loaded: a board's numbers have no gaps, so the first one loaded says how many are unread.
+  const olderUnread = (state.messages[0]?.seq ?? 0) - 1 - state.lastReadSeq;
+  return count + Math.min(state.earlierMessages ?? 0, Math.max(0, olderUnread));
 }
 
 /** Aggregate live worker roster and unread message counters. */

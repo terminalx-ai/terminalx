@@ -53,7 +53,8 @@ pub fn merged_pr(run: &Run) -> Result<Option<crate::github::BranchPr>> {
 }
 
 pub fn owner(project: &Path, checkout: &Path) -> Option<(Run, SessionRef)> {
-    let session = crate::store::index::load().ok()?.into_iter().find(|s| crate::worktree_control::same_folder(&s.cwd, &checkout.to_string_lossy()))?;
+    let sessions = crate::store::index::stored().ok()?;
+    let session = sessions.iter().find(|s| crate::worktree_control::same_folder(&s.cwd, &checkout.to_string_lossy()))?;
     store::list().ok()?.into_iter().rev().find_map(|run| {
         if !crate::worktree_control::same_folder(&run.project_path, &project.to_string_lossy()) || run.state != RunState::Done { return None; }
         let worker = run.superseded_workers().into_iter().find(|w| w.session_id == session.id)?.clone();

@@ -29,6 +29,8 @@ import { useSessionLifecycle } from "@mobile/data/use-session-lifecycle";
 import { useSessionLifecycleSelection } from "@mobile/data/use-session-lifecycle-selection";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import { pinnedCloudRows } from "@mobile/cloud/pins";
+import { Glance } from "@mobile/components/desk/Glance";
+import { useGlanceFacts } from "@mobile/state/glance";
 import { useApp, type DashboardMode } from "@mobile/state/AppProvider";
 import {
   buildUnifiedDashboard,
@@ -78,7 +80,7 @@ import { paletteTint } from "@mobile/ui/lifecycle/tint";
 import type { RowAction } from "@mobile/ui/row-actions";
 import { useTabBarInset } from "@mobile/ui/tab-bar-inset";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useLargeText, withTextSizePage } from "@mobile/ui/text-size";
+import { BAR_TITLE_MAX_SCALE, useLargeText, withTextSizePage } from "@mobile/ui/text-size";
 import { useTheme } from "@mobile/ui/theme";
 
 const LazySessionDetailView = lazy(() =>
@@ -439,6 +441,7 @@ function SessionsScreen() {
   const apiOf = useCallback((id: string) => app.hostPool?.getApi?.(id) ?? null, [app.hostPool]);
   const [inSight, setInSight] = useState(true);
   useFocusEffect(useCallback(() => { setInSight(true); return () => setInSight(false); }, []));
+  const glanceFacts = useGlanceFacts();
   const desk = usePhoneDesk({ on: deskOn, inSight, unified: isUnified, foreground, pool: poolSnapshot, apiOf, paired, cloud: !app.session ? null : catalog ? snapshot : "asking", cloudApi: catalog?.api ?? null });
   const [readyShown, setReadyShown] = useState(READY_SHOWN);
   // A button over the list would cover part of a command, or the answer to it, on a row where somebody decides.
@@ -1001,12 +1004,12 @@ function SessionsScreen() {
               </View>}
               <View style={styles.hostTitles}>
                 <View style={styles.nameLine}>
-                  <Text numberOfLines={large ? 2 : 1} style={[styles.hostText, { color: palette.ink }]}>All machines and cloud</Text>
+                  <Text numberOfLines={large ? 2 : 1} maxFontSizeMultiplier={BAR_TITLE_MAX_SCALE} style={[styles.hostText, { color: palette.ink }]}>All machines and cloud</Text>
                   <ChevronDown size={16} color={palette.muted} strokeWidth={2} />
                 </View>
                 <View style={styles.unifiedSubtitle}>
                   <View style={[styles.unifiedDot, { backgroundColor: poolSummary.onlineCount > 0 ? palette.success : palette.muted }]} />
-                  <Text numberOfLines={1} style={[styles.unifiedSubtitleText, { color: palette.muted }]}>
+                  <Text numberOfLines={1} maxFontSizeMultiplier={BAR_TITLE_MAX_SCALE} style={[styles.unifiedSubtitleText, { color: palette.muted }]}>
                     <Text style={{ color: palette.muted }}>
                       {`${poolSummary.onlineCount} online`}
                     </Text>
@@ -1036,27 +1039,28 @@ function SessionsScreen() {
               {newInHeader && (state === "waiting" || state === "held") ? null : <MachineGlyph icon={current?.icon ?? "laptop"} color={palette.ink} size={21} />}
               <View style={styles.hostTitles}>
                 <View style={styles.nameLine}>
-                  <Text numberOfLines={large ? 2 : 1} style={[styles.hostText, { color: palette.ink }]}>{hostName}</Text>
+                  <Text numberOfLines={large ? 2 : 1} maxFontSizeMultiplier={BAR_TITLE_MAX_SCALE} style={[styles.hostText, { color: palette.ink }]}>{hostName}</Text>
                   <ChevronDown size={16} color={palette.muted} strokeWidth={2} />
                 </View>
-                <ConnectionLine state={state} />
+                <ConnectionLine state={state} maxFontSizeMultiplier={BAR_TITLE_MAX_SCALE} />
               </View>
             </Pressable>
           )}
-          <View style={styles.flex} />
-          {/* Only once the phone has really failed to reach the Mac: it keeps trying by itself meanwhile. With New session
-              beside it there is no room for its words on a narrow phone: it is then a mark, and still said. */}
-          {!isUnified && state === "waiting" ? newInHeader
-            ? <GlassIconButton label="Try again" size={40} icon={<RotateCw size={18} color={palette.ink} strokeWidth={1.9} />} onPress={app.retryConnection} />
-            : <Button label="Try again" kind="secondary" size="small" onPress={app.retryConnection} /> : null}
-          {!isUnified && state === "held" ? newInHeader
-            ? <GlassIconButton label="Reconnect" size={40} icon={<RotateCw size={18} color={palette.ink} strokeWidth={1.9} />} onPress={reconnect} />
-            : <Button label="Reconnect" kind="secondary" size="small" onPress={reconnect} /> : null}
-          {/* Before search, so that search and the menu stay where they are when it comes and goes. */}
-          {newInHeader && !layout.isSplit && !selection.selecting && !offersNew ? newButton : null}
-          <GlassIconButton label={searching ? "Close search" : "Search sessions"} size={40} icon={searching ? <X size={19} color={palette.ink} strokeWidth={1.8} /> : <Search size={19} color={palette.ink} strokeWidth={1.8} />} onPress={() => (searching ? closeSearch() : setSearching(true))} />
-          {hasMenu ? <GlassIconButton testID="sessions-menu" label="View and more" size={40} icon={<MoreHorizontal size={20} color={palette.ink} strokeWidth={1.8} />} onPress={() => setMenuOpen(true)} /> : null}
-          {layout.isSplit ? newButton : null}
+          <View testID="sessions-top-bar-actions" style={styles.topBarActions}>
+            {/* Only once the phone has really failed to reach the Mac: it keeps trying by itself meanwhile. With New session
+                beside it there is no room for its words on a narrow phone: it is then a mark, and still said. */}
+            {!isUnified && state === "waiting" ? newInHeader
+              ? <GlassIconButton label="Try again" size={40} icon={<RotateCw size={18} color={palette.ink} strokeWidth={1.9} />} onPress={app.retryConnection} />
+              : <Button label="Try again" kind="secondary" size="small" onPress={app.retryConnection} /> : null}
+            {!isUnified && state === "held" ? newInHeader
+              ? <GlassIconButton label="Reconnect" size={40} icon={<RotateCw size={18} color={palette.ink} strokeWidth={1.9} />} onPress={reconnect} />
+              : <Button label="Reconnect" kind="secondary" size="small" onPress={reconnect} /> : null}
+            {/* Before search, so that search and the menu stay where they are when it comes and goes. */}
+            {newInHeader && !layout.isSplit && !selection.selecting && !offersNew ? newButton : null}
+            <GlassIconButton label={searching ? "Close search" : "Search sessions"} size={40} icon={searching ? <X size={19} color={palette.ink} strokeWidth={1.8} /> : <Search size={19} color={palette.ink} strokeWidth={1.8} />} onPress={() => (searching ? closeSearch() : setSearching(true))} />
+            {hasMenu ? <GlassIconButton testID="sessions-menu" label="View and more" size={40} icon={<MoreHorizontal size={20} color={palette.ink} strokeWidth={1.8} />} onPress={() => setMenuOpen(true)} /> : null}
+            {layout.isSplit ? newButton : null}
+          </View>
         </View>
         {bulkEnabled ? <SessionBulkActions selection={selection} count={selectableRows.length} hostName={hostName} /> : null}
         {searching ? (
@@ -1141,6 +1145,9 @@ function SessionsScreen() {
     desk.again();
   };
   const deskRowOf = (thing: DeskThing | ReadyThing): ChatRow | null => (thing.hostId === activeHostId && "row" in thing ? thing.row : null);
+  const glance = glanceFacts.machines || glanceFacts.limit
+    ? <Glance {...glanceFacts} onMachines={() => router.navigate("/(tabs)")} onUsage={() => router.push("/stats")} />
+    : null;
   // With nothing on this computer yet the page is about the first session, and says nothing else.
   const deskShown = deskOn && (isUnified || app.sessions.length > 0 || desk.things.length > 0);
   const frontDesk = deskShown ? (
@@ -1148,6 +1155,7 @@ function SessionsScreen() {
       // Another computer's queue is another queue: its rows do not say that they are no longer waiting.
       key={isUnified ? "all" : activeHostId}
       desk={desk}
+      glance={glance}
       hereId={isUnified ? null : activeHostId}
       activeSessionId={layout.isSplit ? selectedSession?.sessionId : null}
       readyShown={readyShown}
@@ -1504,6 +1512,7 @@ const styles = StyleSheet.create({
   header: { gap: 10, paddingHorizontal: 16, paddingTop: 2, paddingBottom: 8 },
   topBar: { flexDirection: "row", alignItems: "center", gap: 10 },
   topBarWrap: { flexWrap: "wrap" },
+  topBarActions: { flexDirection: "row", alignItems: "center", gap: 10, marginLeft: "auto", flexShrink: 0 },
   hostName: { flexShrink: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 9, minHeight: 44 },
   hostTitles: { flexShrink: 1, minWidth: 0, gap: 1 },
   nameLine: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1, minWidth: 0 },

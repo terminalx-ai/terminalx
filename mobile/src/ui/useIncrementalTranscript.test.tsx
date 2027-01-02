@@ -117,4 +117,39 @@ describe("useIncrementalTranscript (P-13, P-45)", () => {
       pushSpy.mockRestore();
     }
   });
+
+  it("preserves completed ToolCall and WorkItem references within a live turn while keeping earlier snapshots immutable", async () => {
+    let latest: Transcript | null = null;
+    function Probe({ events, live, continuity }: { events: readonly AgentEvent[]; live: boolean; continuity: boolean }) {
+      latest = useIncrementalTranscript(events, live, continuity);
+      return null;
+    }
+
+    let events = mergeAgentEvents([], [
+      makeEvent(1, { type: "user_message", text: "Inspect repo", queued: false }),
+      makeEvent(2, { type: "tool_call_started", callId: "c1", name: "Read", toolType: "file_read", input: { file_path: "a.ts" } }),
+      makeEvent(3, { type: "tool_call_completed", callId: "c1", result: { text: "ok", isError: false } }),
+      makeEvent(4, { type: "tool_call_started", callId: "c2", name: "Bash", toolType: "shell", input: { command: "ls" } }),
+    ]);
+    await act(async () => root.render(<Probe events={events} live={true} continuity={true} />));
+
+    const firstSnap = latest!;
+    const completedItemBefore = firstSnap.turns[0].work[0];
+    const runningItemBefore = firstSnap.turns[0].work[1];
+    expect(completedItemBefore.kind).toBe("tool");
+    expect(runningItemBefore.kind).toBe("tool");
+    expect(runningItemBefore.kind === "tool" && runningItemBefore.call.result).toBeUndefined();
+
+    events = mergeAgentEvents(events, [
+      makeEvent(5, { type: "tool_call_completed", callId: "c2", result: { text: "done", isError: false } }),
+      makeEvent(6, { type: "tool_call_started", callId: "c3", name: "Edit", toolType: "file_edit", input: { file_path: "b.ts" } }),
+    ]);
+    await act(async () => root.render(<Probe events={events} live={true} continuity={true} />));
+
+    // Completed tool item keeps its exact object identity; previously running snapshot item stays immutable.
+    expect(latest!.turns[0].work[0]).toBe(completedItemBefore);
+    expect(runningItemBefore.kind === "tool" && runningItemBefore.call.result).toBeUndefined();
+    const updatedSecond = latest!.turns[0].work[1];
+    expect(updatedSecond.kind === "tool" && updatedSecond.call.result?.text).toBe("done");
+  });
 });

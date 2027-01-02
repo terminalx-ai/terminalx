@@ -191,6 +191,49 @@ describe("swarmBoard (PRO-616)", () => {
     expect(getUnreadCount(state, "p3-rpc")).toBe(0); // p3-rpc sent seq 3, not mentioned in seq 4
   });
 
+  describe("a long board, of which only the newest messages are loaded", () => {
+    const board = (first: number, lastReadSeq: number): SwarmBoardState => ({
+      ...sampleState(),
+      lastReadSeq,
+      messages: Array.from({ length: 5000 - first + 1 }, (_, at) => ({
+        seq: first + at, sender: "p3-rpc", text: "A message", mentions: ["coordinator"], createdAt: "2026-07-01T10:00:00Z",
+      })),
+      earlierMessages: first - 1,
+    });
+
+    it("counts the unread messages that are not loaded yet", () => {
+      expect(getUnreadCount(board(4083, 0))).toBe(5000);
+      expect(getSwarmStatusCounts(board(4083, 0)).unreadMessages).toBe(5000);
+    });
+
+    it("counts of the older ones only those after the last one read", () => {
+      expect(getUnreadCount(board(4083, 1000))).toBe(4000);
+      expect(getUnreadCount(board(4083, 4081))).toBe(919);
+    });
+
+    it("counts only loaded ones where the older ones are read", () => {
+      expect(getUnreadCount(board(4083, 4082))).toBe(918);
+      expect(getUnreadCount(board(4083, 4900))).toBe(100);
+    });
+
+    it("has nothing unread once the board is marked as read", () => {
+      expect(getUnreadCount(markSwarmBoardRead(board(4083, 0)))).toBe(0);
+    });
+
+    it("keeps its number while older messages load", () => {
+      for (const first of [4083, 3000, 2, 1]) expect(getUnreadCount(board(first, 500))).toBe(4500);
+    });
+
+    it("counts no older ones than the board says there are", () => {
+      expect(getUnreadCount({ ...board(4083, 0), earlierMessages: undefined })).toBe(918);
+      expect(getUnreadCount({ ...board(4083, 0), earlierMessages: 7 })).toBe(925);
+    });
+
+    it("counts for one worker only messages that are loaded, as nobody knows yet whom the others mention", () => {
+      expect(getUnreadCount(board(4083, 0), "coordinator")).toBe(918);
+    });
+  });
+
   it("groups messages into goal threads plus General Hive Feed for unthreaded posts", () => {
     const groups = groupMessagesByThread(sampleState());
     expect(groups.map((g) => g.thread.id)).toEqual(["thread-dag", "thread-rpc", GENERAL_THREAD_ID]);

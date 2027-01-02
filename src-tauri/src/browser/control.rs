@@ -99,14 +99,14 @@ fn resolve_worktree(selector: &str) -> Result<String, ControlError> {
 /// `cwd`, else the git checkout root, else `cwd` itself.
 pub fn workspace_for_cwd(cwd: &str) -> Result<String, ControlError> {
     let here = canonical(cwd);
-    let sessions = crate::store::index::load().map_err(|e| ControlError::new("internal", format!("{e:#}"), None))?;
+    let sessions = crate::store::index::stored().map_err(|e| ControlError::new("internal", format!("{e:#}"), None))?;
     let mut best: Option<String> = None;
     let consider = |candidate: String, best: &mut Option<String>| {
         if (Path::new(&here) == Path::new(&candidate) || Path::new(&here).starts_with(&candidate)) && best.as_ref().map(|b| candidate.len() > b.len()).unwrap_or(true) {
             *best = Some(candidate);
         }
     };
-    for session in &sessions {
+    for session in sessions.iter() {
         if !session.worktree_removed {
             consider(canonical(&session.cwd), &mut best);
         }

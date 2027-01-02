@@ -4,11 +4,21 @@ import type { EventsTailPage } from "@/lib/api";
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (event: { payload: unknown }) => void>(),
-  sessions: [] as { id: string; tabs: { id: string; status?: string; resetLogId?: string }[] }[],
+  sessions: [] as {
+    id: string;
+    kind?: string;
+    projectPath?: string;
+    cwd?: string;
+    link?: { path: string } | null;
+    tabs: { id: string; status?: string; resetLogId?: string }[];
+  }[],
   loadEvents: vi.fn(),
   loadEventsTail: vi.fn(),
   listSessions: vi.fn(),
+  adoptAgentTitle: vi.fn(),
   patchTab: vi.fn(),
+  refreshWorkspace: vi.fn(),
+  refreshWorkspaces: vi.fn(),
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -18,12 +28,14 @@ vi.mock("@/lib/api", () => ({
   },
   api: {
     listSessions: mocks.listSessions,
+    adoptAgentTitle: mocks.adoptAgentTitle,
   },
 }));
 vi.mock("@/lib/sessions", () => ({
   getSessions: () => ({ sessions: mocks.sessions }),
   patchTab: mocks.patchTab,
-  refreshWorkspaces: vi.fn(),
+  refreshWorkspace: mocks.refreshWorkspace,
+  refreshWorkspaces: mocks.refreshWorkspaces,
 }));
 vi.mock("@/lib/notify", () => ({ noteStatusChange: vi.fn() }));
 vi.mock("@/lib/appResume", () => ({ onAppResume: vi.fn() }));
@@ -74,7 +86,10 @@ beforeEach(() => {
   mocks.loadEvents.mockReset();
   mocks.loadEventsTail.mockReset();
   mocks.listSessions.mockReset();
+  mocks.adoptAgentTitle.mockReset();
   mocks.patchTab.mockReset();
+  mocks.refreshWorkspace.mockReset();
+  mocks.refreshWorkspaces.mockReset();
   mocks.sessions = [{ id: "s1", tabs: [{ id: "t1" }] }];
 });
 
@@ -446,5 +461,167 @@ describe("liveTab O(1) cache invalidation", () => {
 
     onReset({ payload: { sessionId: "s1", tabId: "t1", generation: "g2" } });
     await vi.waitFor(() => expect(mocks.loadEventsTail).toHaveBeenCalledWith("s1", "t1", undefined));
+  });
+
+  it("treats archived sessions with open tabs identically to active sessions in liveTab", async () => {
+    const store = await import("./agentEvents");
+    mocks.sessions = [
+      { id: "s-active", tabs: [{ id: "t1" }] },
+      { id: "s-archived", archived: true, tabs: [{ id: "t2" }] } as unknown as (typeof mocks.sessions)[number],
+    ];
+    await store.subscribeAgentEvents();
+    const onEvent = mocks.handlers.get("agent_event")!;
+
+    onEvent({ payload: makeEvent(1, { type: "assistant_text", text: "active" }, { sessionId: "s-active", tabId: "t1" }) });
+    onEvent({ payload: makeEvent(1, { type: "assistant_text", text: "archived" }, { sessionId: "s-archived", tabId: "t2" }) });
+    onEvent({ payload: makeEvent(1, { type: "assistant_text", text: "missing" }, { sessionId: "s-archived", tabId: "t-missing" }) });
+
+    expect(store.getTabLog("s-active", "t1").events).toHaveLength(1);
+    expect(store.getTabLog("s-archived", "t2").events).toHaveLength(1);
+    expect(store.getTabLog("s-archived", "t-missing").events).toHaveLength(0);
+  });
+});
+
+describe("applyEvent O(1) eventIds duplicate suppression", () => {
+  it("suppresses duplicates by id across same seq, different seq, out-of-order replay, and resets", async () => {
+    const store = await import("./agentEvents");
+
+    store.applyEvent(makeEvent(1, { type: "assistant_text", text: "one" }, { id: "id-1" }));
+    store.applyEvent(makeEvent(3, { type: "assistant_text", text: "three" }, { id: "id-3" }));
+    store.applyEvent(makeEvent(5, { type: "assistant_text", text: "five" }, { id: "id-5" }));
+
+    // Same id at same seq is ignored.
+    store.applyEvent(makeEvent(3, { type: "assistant_text", text: "dup-same-seq" }, { id: "id-3" }));
+    // Same id at a different seq <= newest seq is ignored.
+    store.applyEvent(makeEvent(4, { type: "assistant_text", text: "dup-diff-seq" }, { id: "id-1" }));
+    expect(store.getTabLog("s1", "t1").events.map((ev) => [ev.id, ev.seq])).toEqual([
+      ["id-1", 1],
+      ["id-3", 3],
+      ["id-5", 5],
+    ]);
+
+    // Out-of-order new event is inserted by seq and tracked in eventIds so a second copy is dropped.
+    store.applyEvent(makeEvent(2, { type: "assistant_text", text: "two" }, { id: "id-2" }));
+    store.applyEvent(makeEvent(2, { type: "assistant_text", text: "two-dup" }, { id: "id-2" }));
+    expect(store.getTabLog("s1", "t1").events.map((ev) => [ev.id, ev.seq])).toEqual([
+      ["id-1", 1],
+      ["id-2", 2],
+      ["id-3", 3],
+      ["id-5", 5],
+    ]);
+
+    // After replaceTabEvents trims/resets the log, dropped ids can be re-admitted while kept ids stay deduplicated.
+    store.replaceTabEvents("s1", "t1", [
+      makeEvent(1, { type: "assistant_text", text: "one" }, { id: "id-1" }),
+      makeEvent(5, { type: "assistant_text", text: "five" }, { id: "id-5" }),
+    ]);
+    store.applyEvent(makeEvent(1, { type: "assistant_text", text: "one-dup" }, { id: "id-1" }));
+    store.applyEvent(makeEvent(2, { type: "assistant_text", text: "two-after-trim" }, { id: "id-2" }));
+    expect(store.getTabLog("s1", "t1").events.map((ev) => [ev.id, ev.seq])).toEqual([
+      ["id-1", 1],
+      ["id-2", 2],
+      ["id-5", 5],
+    ]);
+
+    // After dropTabLog, all prior ids are forgotten and re-accepted.
+    store.dropTabLog("s1", "t1");
+    store.applyEvent(makeEvent(1, { type: "assistant_text", text: "reborn" }, { id: "id-1" }));
+    expect(store.getTabLog("s1", "t1").events.map((ev) => ev.id)).toEqual(["id-1"]);
+  });
+
+  it("keeps eventIds accurate when usage_update coalesces in place", async () => {
+    const store = await import("./agentEvents");
+    store.applyEvent(makeEvent(1, { type: "usage_update", contextUsed: 10 } as Payload, { id: "u-1" }));
+    store.applyEvent(makeEvent(2, { type: "usage_update", contextUsed: 20 } as Payload, { id: "u-2" }));
+    store.applyEvent(makeEvent(3, { type: "assistant_text", text: "done" }, { id: "a-3" }));
+
+    // Coalesced id "u-2" is still present, so a replay of "u-2" is suppressed.
+    store.applyEvent(makeEvent(2, { type: "usage_update", contextUsed: 99 } as Payload, { id: "u-2" }));
+    expect(store.getTabLog("s1", "t1").events.map((ev) => ev.id)).toEqual(["u-2", "a-3"]);
+  });
+});
+
+describe("reconcileAgentEvents indexed lookup parity", () => {
+  it("reconciles added, removed, reset, and updated sessions and tabs without overwriting concurrent live changes", async () => {
+    const store = await import("./agentEvents");
+    const tab1 = { id: "t1", status: "in_progress", resetLogId: "g1" };
+    const tab2 = { id: "t2", status: "in_progress", resetLogId: "g1" };
+    const tab3 = { id: "t3", status: "idle", resetLogId: "g1" };
+    mocks.sessions = [
+      { id: "s1", tabs: [tab1, tab2] },
+      { id: "s-removed", tabs: [{ id: "t-old", status: "in_progress" }] },
+      { id: "s-live-changed", tabs: [tab3] },
+    ];
+    mocks.loadEventsTail.mockResolvedValue({ events: [makeEvent(1)], hasMoreOlder: false, oldestSeq: 1 });
+    await store.loadTab("s1", "t1");
+    await store.loadTab("s1", "t2");
+
+    let finishList!: (sessions: unknown[]) => void;
+    mocks.listSessions.mockImplementationOnce(() => new Promise((resolve) => { finishList = resolve; }));
+    const pending = store.reconcileAgentEvents();
+
+    // Concurrent live update replaces s-live-changed's tab before listSessions resolves.
+    mocks.sessions = [
+      mocks.sessions[0],
+      mocks.sessions[1],
+      { id: "s-live-changed", tabs: [{ id: "t3", status: "waiting", resetLogId: "g1" }] },
+    ];
+
+    finishList([
+      {
+        id: "s1",
+        tabs: [
+          { id: "t1", status: "completed", resetLogId: "g1" },
+          { id: "t2", status: "waiting", resetLogId: "g2" },
+        ],
+      },
+      { id: "s-added", tabs: [{ id: "t-new", status: "in_progress" }] },
+      { id: "s-live-changed", tabs: [{ id: "t3", status: "completed", resetLogId: "g1" }] },
+    ]);
+    await pending;
+
+    // s1/t1 status updated; s1/t2 reset generation patched + reloaded + status updated.
+    expect(mocks.patchTab).toHaveBeenCalledWith("s1", "t1", expect.objectContaining({ status: "completed" }));
+    expect(mocks.patchTab).toHaveBeenCalledWith("s1", "t2", expect.objectContaining({ resetLogId: "g2" }));
+    expect(mocks.patchTab).toHaveBeenCalledWith("s1", "t2", expect.objectContaining({ status: "waiting" }));
+    // Concurrent live change on s-live-changed/t3 was preserved (not overwritten with stale "completed").
+    expect(mocks.patchTab).not.toHaveBeenCalledWith("s-live-changed", "t3", expect.objectContaining({ status: "completed" }));
+    // Added/removed sessions did not spuriously patch status.
+    expect(mocks.patchTab).not.toHaveBeenCalledWith("s-added", "t-new", expect.anything());
+    expect(mocks.patchTab).not.toHaveBeenCalledWith("s-removed", "t-old", expect.anything());
+  });
+});
+
+describe("setTabStatus turn-end workspace refresh", () => {
+  it("refreshes only the session's own worktree when a turn ends", async () => {
+    const store = await import("./agentEvents");
+    mocks.sessions = [
+      {
+        id: "s1",
+        projectPath: "/repos/app",
+        cwd: "/repos/app/.raccoon/worktrees/wt-1",
+        link: { path: "/repos/linked" },
+        tabs: [{ id: "t1", status: "in_progress" }],
+      },
+      {
+        id: "quick",
+        kind: "quick",
+        projectPath: "/tmp/chats",
+        cwd: "/tmp/chats",
+        tabs: [{ id: "qt1", status: "in_progress" }],
+      },
+    ];
+
+    store.setTabStatus("s1", "t1", "completed");
+
+    expect(mocks.refreshWorkspace).toHaveBeenCalledTimes(2);
+    expect(mocks.refreshWorkspace).toHaveBeenNthCalledWith(1, "/repos/app", "/repos/app/.raccoon/worktrees/wt-1");
+    expect(mocks.refreshWorkspace).toHaveBeenNthCalledWith(2, "/repos/linked", "/repos/linked");
+    expect(mocks.refreshWorkspaces).not.toHaveBeenCalled();
+
+    mocks.refreshWorkspace.mockClear();
+    store.setTabStatus("quick", "qt1", "completed");
+    expect(mocks.refreshWorkspace).not.toHaveBeenCalled();
+    expect(mocks.refreshWorkspaces).not.toHaveBeenCalled();
   });
 });
