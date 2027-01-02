@@ -4,12 +4,14 @@ import * as ExpoCrypto from "expo-crypto";
 import type { AgentEvent } from "@terminalx/portable/events";
 import { keepPrefetched } from "./prefetch";
 import {
+  createAsyncStorageOfflineCache,
   createExpoSqliteDriver,
   createSqliteOfflineCache,
   getSealedCachedJson,
   putSealedCachedJson,
   registerOfflineSqliteDriver,
   type ExpoSqliteDatabaseLike,
+  type KeyValueStorageAdapter,
   type OfflineCacheStore,
   type OfflineSqliteDriver,
   type SqliteValue,
@@ -21,10 +23,12 @@ import {
   sealLocalString,
 } from "./local-crypto";
 import {
+  MAX_LAYOUT_CACHE_ENTRIES,
   cacheEpoch,
   clearTranscriptCaches,
   configureTranscriptOfflineCache,
   getActiveTranscriptCacheBackend,
+  getLayoutCacheSizeForTests,
   pruneOfflineTranscriptCache,
   readCache,
   readSaved,
@@ -55,12 +59,15 @@ vi.mock("@react-native-async-storage/async-storage", () => ({
 function createFakeExpoSqlite() {
   const meta = new Map<string, string>();
   const rows = new Map<string, { host_id: string; kind: string; id: string; payload: string; updated_at_ms: number }>();
+  const queries: string[] = [];
 
   const db: ExpoSqliteDatabaseLike = {
     async execAsync(sql: string) {
+      queries.push(sql);
       if (/DROP TABLE IF EXISTS rows/i.test(sql)) rows.clear();
     },
     async runAsync(sql: string, ...params: SqliteValue[]) {
+      queries.push(sql);
       if (/DELETE FROM meta/i.test(sql)) {
         meta.clear();
       } else if (/INSERT INTO meta/i.test(sql)) {
@@ -85,6 +92,7 @@ function createFakeExpoSqlite() {
       }
     },
     async getAllAsync<Row>(sql: string, ...params: SqliteValue[]): Promise<Row[]> {
+      queries.push(sql);
       if (/FROM meta/i.test(sql)) {
         const value = meta.get(String(params[0]));
         return (value !== undefined ? [{ value }] : []) as Row[];
@@ -103,15 +111,19 @@ function createFakeExpoSqlite() {
       const hostId = String(params[0]);
       const kindMatch = sql.match(/kind IN \(([^)]+)\)/i);
       const kindCount = kindMatch ? kindMatch[1].split(",").length : 0;
-      const kinds = new Set(params.slice(1, 1 + kindCount).map(String));
+      const kinds = kindMatch ? new Set(params.slice(1, 1 + kindCount).map(String)) : null;
       const idValues = /AND id IN/i.test(sql) ? new Set(params.slice(1 + kindCount).map(String)) : null;
       const filtered = [...rows.values()].filter((r) => {
         if (r.host_id !== hostId) return false;
-        if (!kinds.has(r.kind)) return false;
+        if (kinds && !kinds.has(r.kind)) return false;
         if (idValues && !idValues.has(r.id)) return false;
         return true;
       });
-      return filtered.sort((a, b) => a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id)) as Row[];
+      const sorted = filtered.sort((a, b) => a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id));
+      if (/^SELECT\s+kind,\s*id\s+FROM\s+rows/i.test(sql.trim())) {
+        return sorted.map((r) => ({ kind: r.kind, id: r.id })) as Row[];
+      }
+      return sorted as Row[];
     },
     async withExclusiveTransactionAsync(task) {
       await task(db);
@@ -119,7 +131,7 @@ function createFakeExpoSqlite() {
   };
 
   const driver: OfflineSqliteDriver = createExpoSqliteDriver(async () => db, "test.db");
-  return { db, driver, meta, rows };
+  return { db, driver, meta, rows, queries };
 }
 
 const event = (seq: number, session = "session", tab = "tab", text = `turn ${seq}`): AgentEvent => ({
@@ -457,5 +469,349 @@ describe("offlineCache encrypted SQLite bridge in transcript-cache", () => {
     // SQLite readCache must fail closed and reject the downgraded plaintext chunk row.
     const read = await readCache("host-sec", "s-sec", "t-sec");
     expect(read.events).toEqual([]);
+  });
+
+  it("reclaims orphan chunks via readIds without selecting transcript payloads on SQLite and handles corrupted/partial rows", async () => {
+    const { driver, rows, queries } = createFakeExpoSqlite();
+    const baseStore = createSqliteOfflineCache(driver);
+    const readKinds: string[][] = [];
+    const trackedStore: OfflineCacheStore = {
+      ...baseStore,
+      read: async (hostId, kinds, ids) => {
+        readKinds.push([...kinds]);
+        return baseStore.read(hostId, kinds, ids);
+      },
+    };
+    configureTranscriptOfflineCache(trackedStore);
+
+    await writeCache("host-r", "s1", "t1", { events: range(1, 80, "s1", "t1"), cursor: cursor(80), hasEarlier: false });
+    await writeCache("host-r", "s-corrupt", "t1", { events: range(1, 60, "s-corrupt", "t1"), cursor: cursor(60), hasEarlier: false });
+    await writeCache("host-other", "s1", "t1", { events: range(1, 10, "s1", "t1"), cursor: cursor(10), hasEarlier: false });
+
+    // Inject: (1) orphan chunk for s1, (2) corrupt checkpoint for s-corrupt, (3) malformed chunk row id, (4) orphan on another host.
+    const orphan1 = `chk:${JSON.stringify(["s1", "t1", "orphan-1"])}`;
+    rows.set(`host-r:transcript:${orphan1}`, {
+      host_id: "host-r",
+      kind: "transcript",
+      id: orphan1,
+      payload: "orphan-payload",
+      updated_at_ms: 1,
+    });
+    const malformedId = "chk:not-valid-json{";
+    rows.set(`host-r:transcript:${malformedId}`, {
+      host_id: "host-r",
+      kind: "transcript",
+      id: malformedId,
+      payload: "malformed",
+      updated_at_ms: 1,
+    });
+    const corruptIdxKey = `host-r:checkpoint:idx:${JSON.stringify(["s-corrupt", "t1"])}`;
+    rows.set(corruptIdxKey, { ...rows.get(corruptIdxKey)!, payload: "{corrupted-envelope" });
+    const otherOrphan = `chk:${JSON.stringify(["s1", "t1", "other-orphan"])}`;
+    rows.set(`host-other:transcript:${otherOrphan}`, {
+      host_id: "host-other",
+      kind: "transcript",
+      id: otherOrphan,
+      payload: "other-host-orphan",
+      updated_at_ms: 1,
+    });
+
+    // Simulate cold process restart so in-memory layouts do not mask the corrupt checkpoint.
+    configureTranscriptOfflineCache(trackedStore);
+    queries.length = 0;
+    readKinds.length = 0;
+
+    // 1 orphan from s1 + 2 chunks under corrupted index s-corrupt = 3 reclaimed.
+    expect(await reclaimOrphanChunks("host-r")).toBe(3);
+
+    // Must never call store.read with "transcript" or execute SQL selecting payload for transcripts.
+    expect(readKinds.some((kinds) => kinds.includes("transcript"))).toBe(false);
+    const idQuery = queries.find((sql) => /SELECT\s+kind,\s*id\s+FROM\s+rows/i.test(sql));
+    expect(idQuery).toBeTruthy();
+    expect(idQuery).not.toMatch(/payload/i);
+
+    // Active chunks for s1 and all rows for host-other remain intact.
+    expect(rows.has(`host-r:transcript:${orphan1}`)).toBe(false);
+    expect([...rows.values()].some((r) => r.host_id === "host-r" && r.kind === "transcript" && r.id.includes('"s-corrupt"'))).toBe(false);
+    expect(rows.has(`host-other:transcript:${otherOrphan}`)).toBe(true);
+    expect((await readCache("host-r", "s1", "t1")).events).toEqual(range(1, 80, "s1", "t1"));
+    expect((await readCache("host-other", "s1", "t1")).events).toEqual(range(1, 10, "s1", "t1"));
+  });
+
+  it("performs zero transcript shard reads during reclaimOrphanChunks and replaceChunksOffline on sharded AsyncStorage", async () => {
+    const kv = new Map<string, string>();
+    const readKeys: string[] = [];
+    const adapter: KeyValueStorageAdapter = {
+      getItem: async (key) => {
+        readKeys.push(key);
+        return kv.get(key) ?? null;
+      },
+      setItem: async (key, value) => { kv.set(key, value); },
+      removeItem: async (key) => { kv.delete(key); },
+      multiGet: async (keys) => {
+        readKeys.push(...keys);
+        return keys.map((k) => [k, kv.get(k) ?? null] as const);
+      },
+      multiSet: async (pairs) => {
+        for (const [k, v] of pairs) kv.set(k, v);
+      },
+      multiRemove: async (keys) => {
+        for (const k of keys) kv.delete(k);
+      },
+    };
+
+    const seededStore = createAsyncStorageOfflineCache(adapter, { storageKey: "tx:test:sharded" });
+    configureTranscriptOfflineCache(seededStore);
+
+    for (let i = 0; i < 6; i++) {
+      await writeCache("host-as", `s-${i}`, "t1", {
+        events: range(1, 70, `s-${i}`, "t1"),
+        cursor: cursor(70),
+        hasEarlier: false,
+      });
+    }
+    // Inject an orphan chunk directly into the sharded AsyncStorage store.
+    await seededStore.apply({
+      deletes: [],
+      upserts: [{
+        hostId: "host-as",
+        kind: "transcript",
+        id: `chk:${JSON.stringify(["s-0", "t1", "orphan-as"])}`,
+        payload: "sealed-orphan-bytes",
+        updatedAtMs: 1,
+      }],
+    });
+
+    // Cold reopen: empty payloads cache & empty layouts cache.
+    const coldStore = createAsyncStorageOfflineCache(adapter, { storageKey: "tx:test:sharded" });
+    await coldStore.open();
+    configureTranscriptOfflineCache(coldStore);
+    readKeys.length = 0;
+
+    expect(await reclaimOrphanChunks("host-as")).toBe(1);
+    // Zero transcript chunk shards were read from AsyncStorage!
+    expect(readKeys.some((key) => key.includes('"transcript"'))).toBe(false);
+    expect((await readCache("host-as", "s-0", "t1")).events).toHaveLength(70);
+
+    // Corrupt s-1's checkpoint so replaceChunksOffline takes the `unreadable = true` cleanup path.
+    const s1IdxShardKey = `tx:test:sharded:row:${JSON.stringify(["host-as", "checkpoint", `idx:${JSON.stringify(["s-1", "t1"])}`])}`;
+    expect(kv.has(s1IdxShardKey)).toBe(true);
+    kv.set(s1IdxShardKey, "{corrupt-checkpoint");
+
+    // Cold reopen again so layouts and payloads are completely empty.
+    const coldStore2 = createAsyncStorageOfflineCache(adapter, { storageKey: "tx:test:sharded" });
+    await coldStore2.open();
+    configureTranscriptOfflineCache(coldStore2);
+    readKeys.length = 0;
+
+    const freshS1 = range(100, 110, "s-1", "t1");
+    await writeCache("host-as", "s-1", "t1", { events: freshS1, cursor: cursor(110), hasEarlier: false });
+    // replaceChunksOffline used readIds -> zero transcript shard reads!
+    expect(readKeys.some((key) => key.includes('"transcript"'))).toBe(false);
+    // Old chunks for s-1 were deleted, fresh chunk is readable, and s-2 was untouched.
+    const s1Chunks = (await coldStore2.readIds!("host-as", ["transcript"])).filter((r) => r.id.includes('"s-1"'));
+    expect(s1Chunks).toHaveLength(1);
+    expect((await readCache("host-as", "s-1", "t1")).events).toEqual(freshS1);
+    expect((await readCache("host-as", "s-2", "t1")).events).toHaveLength(70);
+  });
+
+  it("falls back gracefully to readIndex or read for minimal custom OfflineCacheStore mocks without readIds", async () => {
+    const { driver, rows } = createFakeExpoSqlite();
+    const realStore = createSqliteOfflineCache(driver);
+
+    // 1. Mock omitting `readIds` (uses `readIndex`, never calls `read` for transcripts).
+    const readKindsWithoutReadIds: string[][] = [];
+    const storeWithoutReadIds: OfflineCacheStore = {
+      backend: realStore.backend,
+      open: () => realStore.open(),
+      read: (hostId, kinds, ids) => {
+        readKindsWithoutReadIds.push([...kinds]);
+        return realStore.read(hostId, kinds, ids);
+      },
+      readIndex: () => realStore.readIndex(),
+      apply: (changes) => realStore.apply(changes),
+      deleteHost: (hostId) => realStore.deleteHost(hostId),
+      renameHost: (oldId, newId) => realStore.renameHost(oldId, newId),
+      pruneToMaxBytes: (maxBytes) => realStore.pruneToMaxBytes(maxBytes),
+      clear: () => realStore.clear(),
+    };
+    configureTranscriptOfflineCache(storeWithoutReadIds);
+    await writeCache("host-fb", "s1", "t1", { events: range(1, 10, "s1", "t1"), cursor: cursor(10), hasEarlier: false });
+    const orphanA = `chk:${JSON.stringify(["s1", "t1", "orphan-a"])}`;
+    rows.set(`host-fb:transcript:${orphanA}`, {
+      host_id: "host-fb",
+      kind: "transcript",
+      id: orphanA,
+      payload: "x",
+      updated_at_ms: 1,
+    });
+    readKindsWithoutReadIds.length = 0;
+    expect(await reclaimOrphanChunks("host-fb")).toBe(1);
+    expect(readKindsWithoutReadIds.some((kinds) => kinds.includes("transcript"))).toBe(false);
+
+    // 2. Minimal mock omitting both `readIds` and `readIndex` (falls back to `read`).
+    const storeMinimal = {
+      backend: realStore.backend,
+      open: () => realStore.open(),
+      read: (hostId: string, kinds: readonly ("session" | "transcript" | "workspace" | "checkpoint")[], ids?: readonly string[]) =>
+        realStore.read(hostId, kinds, ids),
+      apply: (changes: Parameters<OfflineCacheStore["apply"]>[0]) => realStore.apply(changes),
+      deleteHost: (hostId: string) => realStore.deleteHost(hostId),
+      renameHost: (oldId: string, newId: string) => realStore.renameHost(oldId, newId),
+      pruneToMaxBytes: (maxBytes: number) => realStore.pruneToMaxBytes(maxBytes),
+      clear: () => realStore.clear(),
+    } as unknown as OfflineCacheStore;
+    configureTranscriptOfflineCache(storeMinimal);
+    const orphanB = `chk:${JSON.stringify(["s1", "t1", "orphan-b"])}`;
+    rows.set(`host-fb:transcript:${orphanB}`, {
+      host_id: "host-fb",
+      kind: "transcript",
+      id: orphanB,
+      payload: "y",
+      updated_at_ms: 1,
+    });
+    expect(await reclaimOrphanChunks("host-fb")).toBe(1);
+    expect((await readCache("host-fb", "s1", "t1")).events).toEqual(range(1, 10, "s1", "t1"));
+  });
+
+  it("caps in-memory layouts LRU and transparently re-hydrates evicted layouts for incremental appends under 250-transcript pressure", async () => {
+    const { driver, rows } = createFakeExpoSqlite();
+    const baseStore = createSqliteOfflineCache(driver);
+    const readChunkIdBatches: string[][] = [];
+    const applyUpsertCounts: number[] = [];
+    const trackedStore: OfflineCacheStore = {
+      ...baseStore,
+      read: async (hostId, kinds, ids) => {
+        if (kinds.includes("transcript") && ids) readChunkIdBatches.push([...ids]);
+        return baseStore.read(hostId, kinds, ids);
+      },
+      apply: async (changes) => {
+        applyUpsertCounts.push(changes.upserts.length);
+        return baseStore.apply(changes);
+      },
+    };
+    configureTranscriptOfflineCache(trackedStore);
+
+    // Seed s-0 with 120 events (3 chunks: 50 + 50 + 20) so incremental append is distinguishable from full rewrite.
+    await writeCache("host-lru", "s-0", "t1", {
+      events: range(1, 120, "s-0", "t1"),
+      cursor: cursor(120),
+      hasEarlier: false,
+    });
+
+    // Write 249 more transcripts (250 total, far exceeding MAX_LAYOUT_CACHE_ENTRIES = 64).
+    for (let i = 1; i < 250; i++) {
+      const sid = `s-${i}`;
+      await writeCache("host-lru", sid, "t1", {
+        events: [event(1, sid, "t1", `msg-${i}`)],
+        cursor: cursor(1),
+        hasEarlier: false,
+      });
+      if (i % 5 === 0) {
+        const orphanId = `chk:${JSON.stringify([sid, "t1", `orphan-${i}`])}`;
+        rows.set(`host-lru:transcript:${orphanId}`, {
+          host_id: "host-lru",
+          kind: "transcript",
+          id: orphanId,
+          payload: "stale-orphan",
+          updated_at_ms: 1,
+        });
+      }
+    }
+
+    // Layout cache stayed strictly bounded at MAX_LAYOUT_CACHE_ENTRIES (64), never 250.
+    expect(getLayoutCacheSizeForTests()).toBe(MAX_LAYOUT_CACHE_ENTRIES);
+
+    // Incremental append to evicted s-0 re-hydrates ONLY the 1 last chunk (not all 3)
+    // and writes ONLY 1 updated chunk + 1 checkpoint row (2 upserts, not 4).
+    readChunkIdBatches.length = 0;
+    applyUpsertCounts.length = 0;
+    const appendedEvents = range(1, 125, "s-0", "t1");
+    await writeCache("host-lru", "s-0", "t1", {
+      events: appendedEvents,
+      cursor: cursor(125),
+      hasEarlier: false,
+    }, undefined, 5);
+
+    expect(readChunkIdBatches).toHaveLength(1);
+    expect(readChunkIdBatches[0]).toHaveLength(1);
+    expect(applyUpsertCounts).toEqual([2]);
+    expect(getLayoutCacheSizeForTests()).toBe(MAX_LAYOUT_CACHE_ENTRIES);
+    expect((await readCache("host-lru", "s-0", "t1")).events).toEqual(appendedEvents);
+
+    // Sweeping all 250 transcripts reclaims all 49 injected orphans with 0 transcript chunk reads.
+    readChunkIdBatches.length = 0;
+    expect(await reclaimOrphanChunks("host-lru", undefined, 250)).toBe(49);
+    expect(readChunkIdBatches).toEqual([]);
+    expect(getLayoutCacheSizeForTests()).toBe(MAX_LAYOUT_CACHE_ENTRIES);
+  });
+
+  it("does not reinsert an unpaired host's layout when clearTranscriptCaches runs during rehydrateLayout", async () => {
+    const { driver, rows } = createFakeExpoSqlite();
+    const baseStore = createSqliteOfflineCache(driver);
+
+    let pauseNextTranscriptRead = false;
+    let enteredReadResolve: (() => void) | null = null;
+    const enteredRead = new Promise<void>((resolve) => { enteredReadResolve = resolve; });
+    let releaseRead: (() => void) | null = null;
+    const readGate = new Promise<void>((resolve) => { releaseRead = resolve; });
+    let transcriptReadCount = 0;
+
+    const gatedStore: OfflineCacheStore = {
+      ...baseStore,
+      read: async (hostId, kinds, ids) => {
+        if (kinds.includes("transcript")) {
+          transcriptReadCount++;
+          if (pauseNextTranscriptRead) {
+            pauseNextTranscriptRead = false;
+            const result = await baseStore.read(hostId, kinds, ids);
+            enteredReadResolve?.();
+            await readGate;
+            return result;
+          }
+        }
+        return baseStore.read(hostId, kinds, ids);
+      },
+    };
+
+    configureTranscriptOfflineCache(gatedStore);
+    const initial = range(1, 5, "s1", "t1");
+    await writeCache("host-race", "s1", "t1", { events: initial, cursor: cursor(5), hasEarlier: false });
+
+    // Cold reopen empties in-memory `layouts` while keeping SQLite rows on disk.
+    configureTranscriptOfflineCache(gatedStore);
+    expect(getLayoutCacheSizeForTests()).toBe(0);
+
+    // 1. Happy-path no-op append (appended=0) rehydrates and caches the layout so a repeat poll skips disk reads.
+    transcriptReadCount = 0;
+    await writeCache("host-race", "s1", "t1", { events: initial, cursor: cursor(5), hasEarlier: false }, undefined, 0);
+    expect(transcriptReadCount).toBe(1);
+    expect(getLayoutCacheSizeForTests()).toBe(1);
+    transcriptReadCount = 0;
+    await writeCache("host-race", "s1", "t1", { events: initial, cursor: cursor(5), hasEarlier: false }, undefined, 0);
+    expect(transcriptReadCount).toBe(0);
+
+    // 2. Cold reopen again and race `clearTranscriptCaches("host-race")` while `rehydrateLayout` awaits disk I/O.
+    configureTranscriptOfflineCache(gatedStore);
+    expect(getLayoutCacheSizeForTests()).toBe(0);
+    pauseNextTranscriptRead = true;
+    const epochBeforeClear = cacheEpoch("host-race");
+    const pendingWrite = writeCache(
+      "host-race",
+      "s1",
+      "t1",
+      { events: [...initial, event(6, "s1", "t1")], cursor: cursor(6), hasEarlier: false },
+      epochBeforeClear,
+      1,
+    );
+
+    await enteredRead;
+    const clearing = clearTranscriptCaches("host-race");
+    releaseRead!();
+    await Promise.all([pendingWrite, clearing]);
+
+    // Unpaired host must not have its layout resurrected in memory or rows left on disk.
+    expect(getLayoutCacheSizeForTests()).toBe(0);
+    expect(rows.size).toBe(0);
   });
 });
