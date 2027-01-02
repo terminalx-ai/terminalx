@@ -1,5 +1,13 @@
 # TerminalX changelog
 
+## 0.2.94
+
+- Bots, teams & session reliability: unified cut-off turn continuation rules and finished remaining bot workflow gaps (#2320); kept signed-out agents in their team, unsent text in step, and unused chats free of false warnings (#2286); and finished front-desk review follow-ups (#2296).
+- Desktop, runtime & PTY performance: scoped turn-end workspace refreshes to one worktree and avoided redundant cold-boot git scans (#2297, #2317); batched `CombinedDiffContents` reads via `git blob_bytes_batch` (#2314); cached bot item/handoff snapshots, remote worktree lookups, cloud mirror manifests, and sidebar branch rows (#2301, #2315, #2316, #2318); offloaded PTY detach snapshots asynchronously with single-copy scrollback framing (#2313); eliminated hot-path O(S^2)/O(N) store overhead, overview cache thrash, quota pace/rollout cache churn, and full JSONL scans (#2304, #2305, #2308, #2309, #2310, #2311); streamed open code fences directly and bounded Shiki highlight caches (#2299, #2307); and reused immutable `TranscriptReducer` item references (#2302).
+- Mobile UX & performance: redesigned mobile fleet and usage screens (#2303), moved mobile cloud OAuth refresh to the background on cold boot (#2300), adopted linear-space Myers diff with virtualized split view in `DiffViewer` (#2306), dropped unsubscribed phone event broadcasts and fast-lane liveness probes (#2319), accelerated `sessionStatus`, mobile `chatRows`, and `mergeAgentEvents` (#2312), and kept mobile orphan sweeps off transcript payloads with bounded cache LRUs (#2298).
+- Build & CI hygiene: symlinked repository root `node_modules` in `scripts/test_compiled_icons.py` so pnpm workspace `expo` shims resolve cleanly during macOS compiled icon verification (#2321).
+- Mobile release: bumped mobile to `0.1.28` (build `32`), aligned across Android APK and iOS TestFlight.
+
 ## 0.2.93
 
 - Attention UX & Dynamic Island: cleared stale **Needs you** tags, improved cross-device attention UX, and added scrolling and scroller hit refinements for the Dynamic Island (#2290).
