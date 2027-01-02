@@ -119,7 +119,7 @@ export function intentOf(actionIdentifier: string, data: Record<string, unknown>
   if (data?.kind === BOT_QUESTION && typeof data.botId === "string" && data.botId && Number.isSafeInteger(data.number)) {
     const where = { botId: data.botId, number: data.number as number, sessionId: sessionId && tabId ? sessionId : null, tabId: sessionId && tabId ? tabId : null };
     const open: NotificationIntent = { type: "botQuestion", hostId, ...where };
-    if (!hostId || !actionIdentifier.startsWith(BOT_ANSWER) || typeof data.question !== "string") return open;
+    if (!hostId || data?.detailsHidden === true || !actionIdentifier.startsWith(BOT_ANSWER) || typeof data.question !== "string") return open;
     const index = Number(actionIdentifier.slice(BOT_ANSWER.length));
     const answers = Array.isArray(data.answers) ? data.answers : [];
     const label = answers[index];
@@ -132,7 +132,7 @@ export function intentOf(actionIdentifier: string, data: Record<string, unknown>
   }
   const requestId = typeof data?.requestId === "string" ? data.requestId : "";
   const open: NotificationIntent = { type: "open", hostId, sessionId, tabId };
-  if (!hostId || !requestId) return open;
+  if (!hostId || !requestId || data?.detailsHidden === true) return open;
   if (actionIdentifier === ALLOW || actionIdentifier === DENY) {
     // A notice from before the phone looked at what it says may still lie there with its buttons.
     if (data?.kind !== "approval" || (actionIdentifier === ALLOW && !(body && commandReads(body)))) return open;

@@ -299,6 +299,18 @@ it("releases a clicked tab's tooltip but leaves keyboard focus on the selected t
   expect(document.activeElement).not.toBe(tab);
 });
 
+it("blurs pointer clicks on New tab and Maximize panel buttons while preserving keyboard focus", () => {
+  render(<RightPanel cwd="/bots/b1" isGit={false} botPage={<p>Its work</p>} sessionId="bot-chat-header-blur" />);
+  for (const testId of ["right-panel-new-tab", "right-panel-maximize"]) {
+    const button = screen.getByTestId(testId);
+    act(() => button.focus());
+    fireEvent.click(button, { detail: 0 });
+    expect(document.activeElement).toBe(button);
+    fireEvent.click(button, { detail: 1 });
+    expect(document.activeElement).not.toBe(button);
+  }
+});
+
 it("opens a bot's chat on the Bot tab, its first, and offers it again in the launcher once closed", () => {
   render(<RightPanel cwd="/bots/b1" isGit={false} gitNote="No repository here" botPage={<p>Its work</p>} browser terminals sessionId="bot-chat" />);
   const tabs = () => within(screen.getByRole("tablist", { name: "Panel views" })).getAllByRole("tab").map((item) => item.textContent);
@@ -1764,4 +1776,73 @@ it("says so when an address from the launcher cannot be opened", async () => {
   fireEvent.click(screen.getByTestId("hub-open-url"));
   await waitFor(() => expect(getErrorToasts().map(({ action, cause }) => [action, cause])).toContainEqual(["Couldn’t open the page", expect.stringContaining("the page process ended")]));
   for (const toast of getErrorToasts()) dismissError(toast.id);
+});
+
+it("caps panelBounds at viewportWidth on very narrow zoomed viewports", () => {
+  expect(panelBounds(260, 0, { maximized: true })).toEqual({ min: 260, max: 260 });
+  expect(panelBounds(260, 0)).toEqual({ min: 200, max: 200 });
+  expect(panelBounds(180, 0)).toEqual({ min: 180, max: 180 });
+});
+
+it("moves focus into the right panel on zoomed takeover open and returns focus to Show panel on close", async () => {
+  const originalMatchMedia = window.matchMedia;
+  const originalRaf = window.requestAnimationFrame;
+  const rafQueue: FrameRequestCallback[] = [];
+  window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+    rafQueue.push(cb);
+    return rafQueue.length;
+  }) as typeof window.requestAnimationFrame;
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: query === "(max-width: 560px)",
+    media: query,
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }));
+
+  try {
+    const { PanelToggleButton } = await import("@/components/ui/PanelToggleButton");
+    const focusPrevented: boolean[] = [];
+    const view = render(
+      <div data-workspace-shell="" data-compact-navigation="true">
+        <div data-inset-sheet-frame="">
+          <PanelToggleButton side="right" open={false} onToggle={() => {}} label="panel" onFocus={(e) => { focusPrevented.push(e.defaultPrevented); }} />
+          <RightPanel cwd="/bots/b1" isGit={false} botPage={<p>Its work</p>} sessionId="zoom-takeover" />
+        </div>
+      </div>,
+    );
+    act(() => {
+      while (rafQueue.length) rafQueue.shift()!(0);
+    });
+    const panel = view.container.querySelector("[data-right-panel]");
+    expect(panel?.contains(document.activeElement)).toBe(true);
+
+    view.rerender(
+      <div data-workspace-shell="" data-compact-navigation="true">
+        <div data-inset-sheet-frame="">
+          <PanelToggleButton side="right" open={false} onToggle={() => {}} label="panel" onFocus={(e) => { focusPrevented.push(e.defaultPrevented); }} />
+        </div>
+      </div>,
+    );
+    act(() => {
+      while (rafQueue.length) rafQueue.shift()!(0);
+    });
+    const showPanel = screen.getByRole("button", { name: "Show panel" });
+    expect(document.activeElement).toBe(showPanel);
+    expect(showPanel.dataset.suppressFocusTooltip).toBeUndefined();
+    expect(focusPrevented).toEqual([true]);
+  } finally {
+    window.matchMedia = originalMatchMedia;
+    window.requestAnimationFrame = originalRaf;
+  }
+});
+
+it("drops right-panel-header min-width inside the 560px compact-navigation takeover rule", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const css = readFileSync(resolve(process.cwd(), "src/styles/app.css"), "utf8");
+  expect(css).toMatch(/@media\s*\(max-width:\s*560px\)[\s\S]*\[data-compact-navigation\]\s*\[data-testid="right-panel-header"\][\s\S]*min-width:\s*0/);
 });

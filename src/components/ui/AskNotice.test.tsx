@@ -273,6 +273,13 @@ describe("an answer that does not arrive", () => {
     expect(screen.getByRole("alert").textContent).toContain("came too late");
     expect(screen.getByText("make deploy")).toBeTruthy();
     expect(answers()).toHaveLength(1);
+    // The next request r2 remains answerable from the notice even while r1's late note is shown.
+    invoke.mockResolvedValue(undefined);
+    expect(button("Allow")).toBeTruthy();
+    fireEvent.click(button("Allow")!);
+    await pass(0);
+    expect(answers()).toHaveLength(2);
+    expect(answers()[1]).toMatchObject({ requestId: "r2", optionId: "yes" });
   });
 
   it("keeps the request and lets the reader try again when sending failed", async () => {
@@ -285,5 +292,19 @@ describe("an answer that does not arrive", () => {
     fireEvent.click(button("Deny")!);
     await pass(0);
     expect(answers().at(-1)).toMatchObject({ optionId: "no" });
+  });
+
+  it("supersedes a prior answer from sendAnswer when a restarted provider reuses the same requestId at a higher seq", async () => {
+    await show(command("make test"));
+    fireEvent.click(button("Allow")!);
+    await pass(0);
+    expect(answers()).toHaveLength(1);
+    act(() => log(command("make test"), decided("r1"), command("make deploy", { requestId: "r1", toolUseId: "u2" })));
+    await pass(ANSWER_AFTER_MS);
+    expect(screen.getByText("make deploy")).toBeTruthy();
+    expect(button("Allow")!.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(button("Allow")!);
+    await pass(0);
+    expect(answers()).toHaveLength(2);
   });
 });

@@ -8,6 +8,9 @@
  */
 import type { AgentLiveActivityPayload, AgentTurnStatus, LiveActivityDismissalPolicy, TxLiveActivitiesNativeModule } from "../../modules/tx-live-activities";
 
+/** Non-serialized symbol carrying the computer's hostId from `live-activities.ts` so entries from different computers never collide. */
+export const LIVE_ACTIVITY_HOST_KEY = Symbol.for("terminalx.liveActivityHostId");
+
 export interface GroupRow {
   sessionId: string;
   title: string;
@@ -26,7 +29,25 @@ export interface GroupPayload extends AgentLiveActivityPayload {
   rows: GroupRow[];
 }
 
-interface Entry { payload: AgentLiveActivityPayload; sinceMs: number }
+interface Entry { payload: AgentLiveActivityPayload; sinceMs: number; key?: string }
+
+function entryKey(given: Record<string, unknown>): string {
+  const sessionId = String(given.sessionId ?? "");
+  const tagged = (given as Record<PropertyKey, unknown>)[LIVE_ACTIVITY_HOST_KEY];
+  const hostId = typeof tagged === "string" && tagged.length > 0
+    ? tagged
+    : typeof given.hostId === "string" && given.hostId.length > 0
+      ? given.hostId
+      : null;
+  return hostId ? `${hostId}\0${sessionId}` : sessionId;
+}
+
+/** Strips internal host-scoping fields before handing payloads to native ActivityKit. */
+function cleanPayload(given: Record<string, unknown>): AgentLiveActivityPayload {
+  const { hostId: _ignored, ...rest } = given;
+  delete (rest as Record<PropertyKey, unknown>)[LIVE_ACTIVITY_HOST_KEY];
+  return rest as unknown as AgentLiveActivityPayload;
+}
 
 /** The widget has room for three under the line beside the camera. */
 const MOST_ROWS = 3;
@@ -44,7 +65,11 @@ const works = (status: AgentTurnStatus) => RANK[status] === 2;
 /** The one payload for these sessions, or null with none. */
 export function groupPayload(entries: readonly Entry[], now: number): GroupPayload | null {
   // The oldest first among equals: it has waited the longest.
-  const order = [...entries].sort((a, b) => RANK[a.payload.status] - RANK[b.payload.status] || a.sinceMs - b.sinceMs || a.payload.sessionId.localeCompare(b.payload.sessionId));
+  const order = [...entries].sort((a, b) =>
+    RANK[a.payload.status] - RANK[b.payload.status]
+    || a.sinceMs - b.sinceMs
+    || a.payload.sessionId.localeCompare(b.payload.sessionId)
+    || (a.key ?? "").localeCompare(b.key ?? ""));
   const lead = order[0];
   if (!lead) return null;
   // Without names a list says no more than its numbers do.
@@ -52,7 +77,7 @@ export function groupPayload(entries: readonly Entry[], now: number): GroupPaylo
   // As old as the oldest thing on it: a computer that answers does not speak for one that does not.
   const heardAt = Math.min(...order.map(({ payload }) => payload.updatedAtMs ?? now));
   return {
-    ...lead.payload,
+    ...cleanPayload(lead.payload as unknown as Record<string, unknown>),
     // Fixed for the life of the activity, and seen on the Lock Screen: it never names a computer.
     hostName: "TerminalX",
     waiting: order.filter(({ payload }) => waits(payload.status)).length,
@@ -88,10 +113,10 @@ export function groupLiveActivities(native: TxLiveActivitiesNativeModule, ask: (
       if (now() - sentAt >= RENEW_AFTER_MS) ask();
     }, LOOK_EVERY_MS);
   };
-  const put = (sessionId: string, next: AgentLiveActivityPayload) => {
-    const before = entries.get(sessionId);
+  const put = (key: string, next: AgentLiveActivityPayload) => {
+    const before = entries.get(key);
     const same = before !== undefined && RANK[before.payload.status] === RANK[next.status];
-    entries.set(sessionId, { payload: next, sinceMs: same ? before.sinceMs : now() });
+    entries.set(key, { key, payload: next, sinceMs: same ? before.sinceMs : now() });
   };
   /** False when the person has dismissed the activity: the controller then starts it again, as for any other. */
   const update = async (): Promise<boolean> => {
@@ -109,38 +134,39 @@ export function groupLiveActivities(native: TxLiveActivitiesNativeModule, ask: (
     canPostPromotedNotifications: () => native.canPostPromotedNotifications?.() ?? false,
     setActiveSessionOnScreen: (sessionId) => native.setActiveSessionOnScreen?.(sessionId),
     async startActivity(given) {
-      const next = given as unknown as AgentLiveActivityPayload;
+      const key = entryKey(given);
+      const next = cleanPayload(given);
       if (!cleared) {
         // What an earlier run of the app left on the Lock Screen: nobody updates it any more.
         cleared = true;
         await native.endAllActivities().catch(() => 0);
       }
-      put(next.sessionId, next);
-      if (shown && await update()) return next.sessionId;
+      put(key, next);
+      if (shown && await update()) return key;
       const first = payload();
       sentAt = now();
       shown = first && await native.startActivity(first);
       if (!shown) {
-        entries.delete(next.sessionId);
+        entries.delete(key);
         return null;
       }
       watch();
-      return next.sessionId;
+      return key;
     },
-    async updateActivity(sessionId, given) {
-      if (!entries.has(sessionId)) return false;
-      put(sessionId, given as unknown as AgentLiveActivityPayload);
+    async updateActivity(activityId, given) {
+      if (!entries.has(activityId)) return false;
+      put(activityId, cleanPayload(given));
       return update();
     },
-    async confirmActivity(sessionId, heardAtMs) {
-      const entry = entries.get(sessionId);
+    async confirmActivity(activityId, heardAtMs) {
+      const entry = entries.get(activityId);
       if (!entry) return;
       entry.payload = { ...entry.payload, updatedAtMs: Math.max(entry.payload.updatedAtMs ?? 0, heardAtMs) };
       // The answer is worth an update only when the shown one is about to run out.
       if (now() - sentAt >= RENEW_AFTER_MS) await update();
     },
-    async endActivity(sessionId: string, policy: LiveActivityDismissalPolicy) {
-      if (!entries.delete(sessionId)) return false;
+    async endActivity(activityId: string, policy: LiveActivityDismissalPolicy) {
+      if (!entries.delete(activityId)) return false;
       if (entries.size) return update();
       const last = shown;
       forget();

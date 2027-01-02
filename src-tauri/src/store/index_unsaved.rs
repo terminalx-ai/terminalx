@@ -163,6 +163,10 @@ pub(super) fn saved(path: &Path, last: u64) {
         log::info!("{before} change(s) to sessions that waited are saved");
         tell(&state, None);
     }
+    // Wake the retry thread so it exits promptly instead of sleeping through its old backoff.
+    if state.kept.is_empty() && state.trying {
+        WAKE.notify_all();
+    }
 }
 
 /// Saving failed. What is kept is tried again until nothing is left.
@@ -186,7 +190,14 @@ fn try_again() {
     let trying = Trying;
     let mut pause = FIRST_RETRY;
     loop {
-        let mut state = WAKE.wait_timeout(state(), pause).unwrap_or_else(|e| e.into_inner()).0;
+        let mut state = state();
+        if state.kept.is_empty() {
+            // In one step with the look: a failure right after it starts another.
+            state.trying = false;
+            std::mem::forget(trying);
+            return;
+        }
+        state = WAKE.wait_timeout(state, pause).unwrap_or_else(|e| e.into_inner()).0;
         if state.kept.is_empty() {
             // In one step with the look: a failure right after it starts another.
             state.trying = false;
@@ -331,5 +342,34 @@ mod tests {
         save_all(&[]).unwrap();
         keep_tab_change("gone", "gone", "status", |_| unreachable!());
         assert_eq!(waiting(), 0);
+    }
+
+    #[test]
+    fn recovery_wakes_and_stops_the_retry_thread_so_a_later_failure_starts_fresh() {
+        let _home = home_with_a_tab();
+        let full = FullDisk::new();
+        keep_tab_change("s", "t", "status", |tab| tab.status = TabStatus::Completed);
+        assert!(state().trying, "the first failure starts the retry thread");
+        drop(full);
+        // Recovered by a regular write while the retry thread is still sleeping.
+        update_tab("s", "t", |tab| { tab.context_max = Some(1); Ok(()) }).unwrap();
+        assert_eq!(waiting(), 0);
+        let deadline = std::time::Instant::now() + Duration::from_millis(500);
+        while state().trying {
+            assert!(std::time::Instant::now() < deadline, "retry thread stayed asleep after external recovery");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Recovered by the retry thread itself: it must also exit promptly instead of sleeping for the next backoff.
+        let full = FullDisk::new();
+        keep_tab_change("s", "t", "status", |tab| tab.status = TabStatus::InProgress);
+        assert!(state().trying);
+        drop(full);
+        WAKE.notify_all();
+        let deadline = std::time::Instant::now() + Duration::from_millis(500);
+        while state().trying {
+            assert!(std::time::Instant::now() < deadline, "retry thread stayed asleep after self recovery");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(get("s").unwrap().tabs[0].status, TabStatus::InProgress);
     }
 }

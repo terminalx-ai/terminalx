@@ -153,3 +153,74 @@ it("says that it is merged when GitHub merged it though the answer was lost, and
   expect(screen.queryByRole("alert")).toBeNull();
   expect(merges()).toHaveLength(2);
 });
+
+it("recovers a lost merge reply and sweeps before holding even if rowStatus flips to MERGED or a refresh fails first", async () => {
+  const usual = mocks.invoke.getMockImplementation()!;
+  const events: string[] = [];
+  let swept = false;
+  let releaseRefresh = () => {};
+  let listCount = 0;
+  mocks.invoke.mockImplementation(async (name: string, args: unknown) => {
+    if (name === "merged_cleanup_settings") return { enabled: true, projects: {}, deleteConversations: false, graceMinutes: 10, cleanStaleNoPr: true, staleGraceHours: 24 };
+    if (name === "merged_cleanup_sweep") { swept = true; events.push("sweep"); return { statuses: [], unreadable: {} }; }
+    if (name === "merged_cleanup_hold") {
+      if (!swept) throw "that workspace is not waiting to be removed";
+      events.push("hold");
+      return null;
+    }
+    if (name === "pr_merge") {
+      events.push("merge");
+      pull = pr({ state: "MERGED", url: "https://github.com/Acme/Shop/pull/7/" });
+      throw "The connection was closed";
+    }
+    if (name === "pr_list") {
+      listCount += 1;
+      if (listCount === 2) throw "transient network outage";
+      if (listCount === 3) {
+        await new Promise<void>((resolve) => { releaseRefresh = resolve; });
+      }
+      return [pull];
+    }
+    if (name === "pr_associations") {
+      return listCount >= 2
+        ? [
+          { url: pull.url, number: 7, head: "coupons", scope: { kind: "local", cwd: "/shop/wt" } },
+          { url: "https://github.com/other/repo/pull/99", number: 99, head: "old", scope: { kind: "local", cwd: "/shop/wt" } },
+        ]
+        : [{ url: pull.url, number: 7, head: "coupons", scope: { kind: "local", cwd: "/shop/wt" } }];
+    }
+    if (name === "pr_details") throw "Other repository unavailable";
+    return usual(name, args);
+  });
+  const { bootMergedCleanup } = await import("@/lib/mergedCleanup");
+  await act(async () => { await bootMergedCleanup(); });
+  events.length = 0;
+  swept = false;
+  const onMerged = vi.fn();
+  const onMergingChange = vi.fn();
+  const entry = thing();
+  const view = render(<TooltipProvider><ul><ReadyRow thing={entry} context={context} onMerged={onMerged} onMergingChange={onMergingChange} /></ul></TooltipProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Merge Coupon codes" }));
+  const dialog = within(await screen.findByTestId("merge-dialog"));
+  const archiveBox = dialog.getByRole("checkbox", { name: "Archive this session after merge" });
+  fireEvent.click(archiveBox);
+  const yes = dialog.getByRole("button", { name: "Squash and merge" });
+  await waitFor(() => expect(yes.getAttribute("aria-disabled")).toBeNull());
+  await act(async () => { fireEvent.click(yes); });
+  expect(events).toEqual(["merge"]);
+  expect((await screen.findByRole("alert")).textContent).toContain("Not merged: The connection was closed");
+  // The transient pr_list failure must not advance readSeq or drop FrontDesk's merging hold.
+  expect(onMergingChange).toHaveBeenLastCalledWith(true);
+  // The 10s rowStatus poll observes MERGED while a subsequent recovery read runs on window return.
+  const mergedRowStatus = { ...session.rowStatus, branchStatus: { ...session.rowStatus.branchStatus, pr: { ...session.rowStatus.branchStatus.pr, state: "MERGED" } } };
+  view.rerender(<TooltipProvider><ul><ReadyRow thing={thing({ rowStatus: mergedRowStatus })} context={context} onMerged={onMerged} onMergingChange={onMergingChange} /></ul></TooltipProvider>);
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+  act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+  await waitFor(() => expect(listCount).toBe(3));
+  await act(async () => { releaseRefresh(); });
+  expect(await screen.findByText("Merged #7")).toBeTruthy();
+  expect(onMerged).toHaveBeenCalledWith(7, true);
+  await waitFor(() => expect(events.slice(0, 3)).toEqual(["merge", "sweep", "hold"]));
+});

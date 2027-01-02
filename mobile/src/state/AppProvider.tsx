@@ -923,7 +923,7 @@ export function AppProvider({ children }: PropsWithChildren) {
   }, []);
 
   // Answered on the desk, in the chat or from a notice: what the notice said is not said of the session's next request.
-  useEffect(() => onAnswered(({ sessionId }) => { void forgetLiveActivityRequest(sessionId); }), []);
+  useEffect(() => onAnswered(({ hostId, sessionId }) => { void forgetLiveActivityRequest(hostId, sessionId); }), []);
 
   useEffect(() => {
     // Before what the activity shows runs out it asks the computer, and is renewed only by an answer.

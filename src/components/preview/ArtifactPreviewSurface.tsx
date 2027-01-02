@@ -22,11 +22,13 @@ export interface ParsedArtifactUri {
   raw: string;
 }
 
+const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F]/;
+
 /** Parse a valid `artifact://<artifactId>/<path>` URI into display segments. */
 export function parseArtifactUri(url: string): ParsedArtifactUri | null {
   const trimmed = url.trim();
-  // Unpaired surrogates cannot be encoded in a URI.
-  if (!isArtifactPreviewUrl(trimmed) || /[\uD800-\uDFFF]/u.test(trimmed)) return null;
+  // Unpaired surrogates cannot be encoded in a URI, and control characters have no place in an artifact address.
+  if (!isArtifactPreviewUrl(trimmed) || CONTROL_CHARS_RE.test(trimmed) || /[\uD800-\uDFFF]/u.test(trimmed)) return null;
   const withoutScheme = trimmed.slice("artifact://".length);
   const slashIdx = withoutScheme.indexOf("/");
   if (slashIdx === -1) {

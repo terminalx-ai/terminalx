@@ -21,6 +21,16 @@ describe("ArtifactPreviewSurface", () => {
     expect(parseArtifactUri("https://example.com")).toBeNull();
     expect(parseArtifactUri("")).toBeNull();
     expect(parseArtifactUri("artifact://demo-app/\uD800")).toBeNull();
+    expect(parseArtifactUri("artifact://demo-app/\u0000index.html")).toBeNull();
+    expect(parseArtifactUri("artifact://demo-app/tab\t.html")).toBeNull();
+    expect(parseArtifactUri("artifact://demo-app/ctrl\u001f.html")).toBeNull();
+    expect(parseArtifactUri("artifact://demo-app/del\u007f.html")).toBeNull();
+  });
+
+  it("rejects artifact URLs containing control characters from rendering an iframe", () => {
+    render(<ArtifactPreviewSurface url={"artifact://demo-app/\u0000index.html"} />);
+    expect(screen.getByTestId("artifact-error-state").textContent).toContain("Invalid artifact URL");
+    expect(screen.queryByTestId("artifact-preview-frame")).toBeNull();
   });
 
   it("builds the frame address from the validated artifact ID and path", () => {

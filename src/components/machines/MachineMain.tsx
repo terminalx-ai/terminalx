@@ -114,7 +114,21 @@ export function MachineMain({ machineKey, sidebarOpen, onToggleSidebar }: { mach
       <header data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center gap-2 px-2" style={{ paddingLeft: sidebarOpen ? 8 : unscaledTitlebarInset(TITLEBAR_INSET) }}>
         {!sidebarOpen && (
           <WithTooltip label="Show sidebar" shortcut="app.toggleSidebar">
-            <Button variant="ghost" size="icon-sm" aria-label="Show sidebar" onClick={onToggleSidebar}>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Show sidebar"
+              onFocus={(event) => {
+                if (event.currentTarget.dataset.suppressFocusTooltip) {
+                  delete event.currentTarget.dataset.suppressFocusTooltip;
+                  event.preventDefault();
+                }
+              }}
+              onClick={(event) => {
+                if (event.detail > 0) event.currentTarget.blur();
+                onToggleSidebar();
+              }}
+            >
               <PanelLeft />
             </Button>
           </WithTooltip>

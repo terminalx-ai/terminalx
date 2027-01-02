@@ -228,3 +228,27 @@ it("takes only the answered request's notice away, not the others of its session
   await dismissAnsweredNotice({ hostId: "mac-1", tabId: "t", sessionId: "sess-a", requestId: "r1" });
   expect(fake.dismissed).toEqual(["id-r1"]);
 });
+
+it("dismisses answered session and bot notices created under stricter lock-screen privacy modes", async () => {
+  const { present } = await import("./filter");
+  const { defaultSettings } = await import("./model");
+  for (const show of ["sessionName", "nothing"] as const) {
+    const settings = { ...defaultSettings(), allow: true, lockScreen: { show, sound: true } };
+    const approval = present(settings, "mac-1", "Studio", {
+      seq: 1, epoch: "e", kind: "approval", title: "Needs approval", body: "Run: rm -rf /tmp/x",
+      sessionId: "sess-a", tabId: "t-1", approval: { requestId: "req-42" },
+    });
+    const bot = present(settings, "mac-1", "Studio", {
+      seq: 2, epoch: "e", kind: "bot_question", title: "Bot asks", body: "Deploy?",
+      sessionId: "home", tabId: "t", botQuestion: { botId: "ada", number: 7, question: "q-9", answers: ["Yes", "No"], recommended: 0 },
+    });
+    fake.presented = [
+      makeNotification(`approval-${show}`, { data: approval.data as Record<string, unknown> }),
+      makeNotification(`bot-${show}`, { data: bot.data as Record<string, unknown> }),
+    ];
+    fake.dismissed = [];
+    await dismissAnsweredNotice({ hostId: "mac-1", sessionId: "sess-a", tabId: "t-1", requestId: "req-42" });
+    await dismissAnsweredNotice({ hostId: "mac-1", sessionId: "", tabId: "ada", requestId: JSON.stringify([7, "q-9"]) });
+    expect(fake.dismissed).toEqual([`approval-${show}`, `bot-${show}`]);
+  }
+});

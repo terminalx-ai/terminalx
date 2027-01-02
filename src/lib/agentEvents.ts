@@ -102,6 +102,8 @@ interface StoredLog extends TabLog {
   eventIds: Set<string>;
   /** Set when an in-place mutation may have broken sorted or unique-id invariants on `events`. */
   needsCanonicalMerge?: boolean;
+  /** The `permission_requested` seq that each entry in `permissionResponses` belongs to, so a reused id at a newer seq is not blocked. */
+  permissionResponseSeqs?: Map<string, number>;
 }
 /** Maximum number of inactive (0-listener, non-streaming) tab logs retained in memory. */
 export const MAX_INACTIVE_TAB_LOGS = 20;
@@ -698,6 +700,7 @@ export function applyEvent(ev: AgentEvent) {
       recordPushedEvent(log, ev);
     }
     log.eventsDirty = true;
+    clearReusedPermissionResponse(log, ev);
     if (!ev.subagent) retirePreviews(log, p, true);
     if (log.firstMessage && recordsFirstMessage(log.firstMessage, ev)) {
       log.firstTurnStartedAt = log.firstMessage.startedAt;
@@ -756,6 +759,7 @@ export function applyEvent(ev: AgentEvent) {
   if (!ev.subagent) retirePreviews(log, p);
   log.events.push(ev);
   recordPushedEvent(log, ev);
+  clearReusedPermissionResponse(log, ev);
   log.eventsDirty = true;
   if (log.firstMessage && recordsFirstMessage(log.firstMessage, ev)) {
     log.firstTurnStartedAt = log.firstMessage.startedAt;
@@ -1042,23 +1046,51 @@ export function getTabLog(sessionId: string, tabId: string): TabLog {
  */
 export type PermissionAnswerOutcome = "sent" | "sending" | "already_answered";
 
+/** Clear any stale `"answered"` mark when a restarted provider emits a new `permission_requested` reusing `requestId` at a higher seq. */
+function clearReusedPermissionResponse(log: StoredLog, ev: AgentEvent) {
+  if (ev.payload.type !== "permission_requested") return;
+  const requestId = ev.payload.requestId;
+  if (log.permissionResponses?.get(requestId) !== "answered") return;
+  const recordedSeq = log.permissionResponseSeqs?.get(requestId);
+  if (recordedSeq !== undefined && ev.seq <= recordedSeq) return;
+  const responses = new Map(log.permissionResponses);
+  responses.delete(requestId);
+  log.permissionResponses = responses;
+  log.permissionResponseSeqs?.delete(requestId);
+}
+
 export async function respondPermissionOnce(
   sessionId: string, tabId: string, requestId: string, send: () => Promise<void>,
 ): Promise<PermissionAnswerOutcome> {
   const k = key(sessionId, tabId);
   const log = getLog(k);
+  let askedSeq = -1;
+  let decidedSeq = -1;
+  for (const ev of log.events) {
+    if (ev.payload.type === "permission_requested" && ev.payload.requestId === requestId && ev.seq > askedSeq) askedSeq = ev.seq;
+    else if (ev.payload.type === "permission_decided" && ev.payload.requestId === requestId && ev.seq > decidedSeq) decidedSeq = ev.seq;
+  }
   const current = log.permissionResponses?.get(requestId);
-  if (current === "answered" || log.events.some(ev => ev.payload.type === "permission_decided" && ev.payload.requestId === requestId)) return "already_answered";
+  const recordedSeq = log.permissionResponseSeqs?.get(requestId);
+  const staleAnswered = current === "answered" && recordedSeq !== undefined && askedSeq > recordedSeq;
+  if ((current === "answered" && !staleAnswered) || (decidedSeq >= 0 && decidedSeq >= askedSeq)) return "already_answered";
   if (current === "sending") return "sending";
-  if (!log.events.some(ev => ev.payload.type === "permission_requested" && ev.payload.requestId === requestId)) return "already_answered";
+  if (askedSeq < 0) return "already_answered";
   // flush replaces the log object, so update only the same cache incarnation.
   const set = (state?: "sending" | "answered") => {
     const latest = logs.get(k);
     if (!latest || latest.admission !== log.admission) return;
     const responses = new Map(latest.permissionResponses);
-    if (state) responses.set(requestId, state);
-    else responses.delete(requestId);
+    const seqs = new Map(latest.permissionResponseSeqs);
+    if (state) {
+      responses.set(requestId, state);
+      seqs.set(requestId, askedSeq);
+    } else {
+      responses.delete(requestId);
+      seqs.delete(requestId);
+    }
     latest.permissionResponses = responses;
+    latest.permissionResponseSeqs = seqs;
     touch(k, true);
   };
   set("sending");
@@ -1176,6 +1208,7 @@ export function mergeTabEvents(sessionId: string, tabId: string, events: AgentEv
       if (ev.seq <= (log.lastProgressSeq ?? 0)) break;
       noteProgress(log, sessionId, tabId, ev);
     }
+    for (const ev of committed) clearReusedPermissionResponse(log, ev);
     log.eventsDirty = true;
     const last = log.events[log.events.length - 1]?.payload;
     if (last?.type === "turn_completed" || (last?.type === "user_message" && !last.queued)) log.stream = [];
@@ -1212,6 +1245,7 @@ export function replaceTabEvents(sessionId: string, tabId: string, events: Agent
     if (ev.seq <= (log.lastProgressSeq ?? 0)) break;
     noteProgress(log, sessionId, tabId, ev);
   }
+  for (const ev of log.events) clearReusedPermissionResponse(log, ev);
   log.eventsDirty = true;
   log.loaded = true;
   touch(k, true);

@@ -154,4 +154,23 @@ describe("CheckLogTab virtualization and ANSI caching", () => {
     expect((input as HTMLInputElement).value).toBe("");
     expect(container.querySelectorAll("mark")).toHaveLength(0);
   });
+
+  it("exposes the check log tab as an accessible region and scales virtual row height at large font scale", () => {
+    const previousScale = document.documentElement.dataset.fontScale;
+    document.documentElement.dataset.fontScale = "lg";
+    try {
+      const summary = makeLargeAnsiLog(5_000, [10]);
+      const { container } = renderLogTab(summary);
+      const tab = screen.getByTestId("check-log-tab");
+      expect(tab.getAttribute("role")).toBe("region");
+      const pre = container.querySelector("pre") as HTMLElement;
+      const lineHeight = Number.parseFloat(pre.style.lineHeight);
+      expect(lineHeight).toBeGreaterThan(CHECK_LOG_ROW_HEIGHT);
+      const firstRow = container.querySelector('[data-line="0"]') as HTMLElement;
+      expect(Number.parseFloat(firstRow.style.height)).toBe(lineHeight);
+    } finally {
+      if (previousScale === undefined) delete document.documentElement.dataset.fontScale;
+      else document.documentElement.dataset.fontScale = previousScale;
+    }
+  });
 });

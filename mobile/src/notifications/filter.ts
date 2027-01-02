@@ -238,8 +238,18 @@ export function present(settings: NotificationSettings, hostId: string, machineN
   const show = settings.lockScreen.show;
   const generic = genericText(event.kind);
   const bot = event.botQuestion;
-  const answer = event.question ? { requestId: event.question.requestId, options: event.question.options } : event.approval ? { requestId: event.approval.requestId }
-    : bot ? { question: bot.question, answers: bot.answers, ...(bot.recommended !== undefined ? { recommended: bot.recommended } : {}) } : {};
+  const answerIds: Partial<NotificationPresentation["data"]> = event.question
+    ? { requestId: event.question.requestId }
+    : event.approval
+      ? { requestId: event.approval.requestId }
+      : bot
+        ? { question: bot.question }
+        : {};
+  const answerDetails: Partial<NotificationPresentation["data"]> = event.question
+    ? { options: event.question.options }
+    : bot
+      ? { answers: bot.answers, ...(bot.recommended !== undefined ? { recommended: bot.recommended } : {}) }
+      : {};
   const routing: Partial<NotificationPresentation["data"]> = {
     ...(event.swarm?.swarmId ? { swarmId: event.swarm.swarmId } : {}),
     ...(event.run?.runId ? { runId: event.run.runId } : {}),
@@ -256,9 +266,11 @@ export function present(settings: NotificationSettings, hostId: string, machineN
     detailsHidden: show !== "everything",
     // Which bot and item is no detail: a tap opens the question in the app, which shows it there.
     ...(bot ? { botId: bot.botId, number: bot.number } : {}),
+    // Opaque request/question ids carry no content, and are needed to dismiss answered notices under stricter lock-screen modes.
+    ...answerIds,
     ...routing,
     // Only attach sensitive question/option/bot answer payloads when "everything" is explicitly chosen (S-58).
-    ...(show === "everything" ? answer : {}),
+    ...(show === "everything" ? answerDetails : {}),
   };
   const route = notificationRoute(baseData);
   const data: NotificationPresentation["data"] = route ? { ...baseData, route } : baseData;

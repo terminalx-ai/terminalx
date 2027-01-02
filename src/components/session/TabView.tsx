@@ -1,4 +1,4 @@
-import { AnswerTab, answeredTo, giveAnswer, requestKey } from "@/lib/requestAnswers";
+import { AnswerTab, answeredTo, clearSupersededAnswer, giveAnswer, requestKey } from "@/lib/requestAnswers";
 import { basename } from "@/lib/paths";
 import { tabLinkFor } from "@/lib/tabDeepLink";
 import { localCommands } from "@/lib/localCommands";
@@ -798,14 +798,28 @@ export function TabView({
   );
   const openPlanAskRef = useRef(openPlanAsk);
   openPlanAskRef.current = openPlanAsk;
+  const answerTab = useMemo(() => ({ prefix: requestKey(backend.key, tab.id, ""), queuedPermissions: local && (tab.harness === "opencode" || tab.transport === "experimentalCodexStdio") }), [backend.key, tab.id, local, tab.harness, tab.transport]);
+  useEffect(() => {
+    for (const ask of transcript.pendingAsks) clearSupersededAnswer(answerTab.prefix + ask.requestId, ask.seq);
+  }, [answerTab.prefix, transcript.pendingAsks]);
   /** Rejects unless the words went out: the composer then has them back. */
   const sendPlanFeedback = useCallback(async (requestId: string, words: string) => {
     setError(null);
     setPermissionNotice(null);
     let outcome: PermissionAnswerOutcome;
     try {
-      outcome = await respondPermissionOnce(backend.logSessionId, tab.id, requestId,
-        () => backend.respondPermission(tab.id, requestId, "deny", words));
+      const ask = pendingAsksRef.current.find((candidate) => candidate.requestId === requestId);
+      const key = answerTab.prefix + requestId;
+      outcome = await giveAnswer(
+        key,
+        { id: "deny", label: "Deny" },
+        () => local
+          ? respondPermissionOnce(backend.logSessionId, tab.id, requestId,
+            () => backend.respondPermission(tab.id, requestId, "deny", words))
+          : backend.respondPermission(tab.id, requestId, "deny", words).then(() => "sent" as const),
+        false,
+        ask?.seq,
+      );
     } catch (e) {
       setError(local ? actionFailure(e, "Couldn’t send your feedback on the plan. It is in the message box; send it again from there.") : commandError(e));
       throw e;
@@ -814,7 +828,7 @@ export function TabView({
     const answered = "This plan was already answered, so your feedback was not sent. Send it again to give it to the agent as a message.";
     setError(answered);
     throw new Error(answered);
-  }, [backend, local, tab.id, setError, commandError]);
+  }, [answerTab.prefix, backend, local, tab.id, setError, commandError]);
   /**
    * After a switch of agent, the first message carries the history the switch held for it. A command goes
    * on its own and the history waits for the next message; a message of only an image or a file carries it.
@@ -1829,7 +1843,6 @@ export function TabView({
     enabled: focused && active && !continuationOpen && !(remoteTerminal && terminalMode),
   });
 
-  const answerTab = useMemo(() => ({ prefix: requestKey(backend.key, tab.id, ""), queuedPermissions: local && (tab.harness === "opencode" || tab.transport === "experimentalCodexStdio") }), [backend.key, tab.id, local, tab.harness, tab.transport]);
   const answerPermission = useCallback(
     async (
       requestId: string,
@@ -1839,7 +1852,8 @@ export function TabView({
     ): Promise<PermissionAnswerOutcome | void> => {
       setPermissionNotice(null);
       try {
-        const option = pendingAsksRef.current.find((ask) => ask.requestId === requestId)?.options?.find((o) => o.id === optionId);
+        const ask = pendingAsksRef.current.find((candidate) => candidate.requestId === requestId);
+        const option = ask?.options?.find((o) => o.id === optionId);
         const id = option?.kind === "allow_once" ? "allow" : option?.kind === "deny" ? "deny" : optionId;
         const key = answerTab.prefix + requestId;
         const outcome = await giveAnswer(key, { id, label: option?.label ?? "Answered" },
@@ -1847,7 +1861,8 @@ export function TabView({
             ? respondPermissionOnce(backend.logSessionId, tab.id, requestId,
               () => backend.respondPermission(tab.id, requestId, optionId, message, secretHandleId))
             : backend.respondPermission(tab.id, requestId, optionId, message, secretHandleId).then(() => "sent" as const),
-          answerTab.queuedPermissions && answeredTo(key)?.state === "sent");
+          answerTab.queuedPermissions && answeredTo(key, ask?.seq)?.state === "sent",
+          ask?.seq);
         if (outcome === "already_answered") {
           setPermissionNotice("This request was already answered or is no longer open.");
         } else if (secretHandleId && local && outcome !== "sending") {
@@ -1869,12 +1884,13 @@ export function TabView({
       setAnswering(true);
       try {
         // Never keep typed answers (which can include secrets) in the window's answer history.
-        const question = pendingAsksRef.current.find((ask) => ask.requestId === requestId)?.questions?.[0];
+        const ask = pendingAsksRef.current.find((candidate) => candidate.requestId === requestId);
+        const question = ask?.questions?.[0];
         const index = question?.options.findIndex((option) => option.label === answers[question.question]) ?? -1;
         await giveAnswer(requestKey(backend.key, tab.id, requestId), { id: index < 0 ? "reply" : String(index), label: "Answered" }, async () => {
           await backend.answerQuestions(tab.id, requestId, answers);
           return "sent";
-        });
+        }, false, ask?.seq);
       } catch (e) {
         setError(local ? actionFailure(e, "Couldn’t send your answers. Try again.") : commandError(e));
         throw e;

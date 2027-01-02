@@ -462,3 +462,23 @@ it("shows no notice for a request that was answered on this phone while the noti
   await local.handleNotificationEvent("mac", notice(2, "p2"));
   expect(fake.scheduled).toHaveLength(1);
 });
+
+it("skips already-dismissed missed notifications during catch-up while still advancing the watermark", async () => {
+  fake.storage.set("terminalx:notifications-enabled:mac", "enabled");
+  fake.storage.set(HOSTS, JSON.stringify([{ id: "mac", hostName: "Studio" }]));
+  fake.storage.set("terminalx:notifications:mac", JSON.stringify({ lastSeenSeq: 0, epoch: "e" }));
+  const { local } = await modules();
+  const { rememberDismissals, resetDismissalLedgerCache } = await import("./dismissal");
+  resetDismissalLedgerCache();
+  await rememberDismissals([{ hostId: "mac", notificationId: "s-1", epoch: "e", seq: 2 }]);
+
+  const state = mac();
+  state.missedEvents = [
+    { seq: 1, epoch: "e", kind: "approval", title: "Already dismissed 1", body: "Run: ls", sessionId: "s-1", tabId: "t-1", approval: { requestId: "r1" } },
+    { seq: 2, epoch: "e", kind: "finished", title: "Already dismissed 2", body: "Done", sessionId: "s-1", tabId: "t-1" },
+    { seq: 3, epoch: "e", kind: "approval", title: "Still new", body: "Run: git status", sessionId: "s-1", tabId: "t-1", approval: { requestId: "r3" } },
+  ];
+  await local.restoreLocalNotifications(state.connection, "mac");
+  expect(fake.scheduled.map((request) => request.content.title)).toEqual(["Still new"]);
+  expect(JSON.parse(fake.storage.get("terminalx:notifications:mac")!)).toEqual({ lastSeenSeq: 3, epoch: "e" });
+});

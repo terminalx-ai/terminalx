@@ -179,13 +179,13 @@ export const openAskKey = ({ sessionId, tabId, ask }: OpenAsk): string => reques
 
 /** Sends one answer. "already_answered": one was given before, or it came too late, and this one was not used. "sending": another place is just answering. */
 export const sendAnswer = (open: OpenAsk, choice: AskChoice): Promise<Delivered> =>
-  giveAnswer(openAskKey(open), choice, () => deliverHere({ ...open, requestId: open.ask.requestId }, choice.answer));
+  giveAnswer(openAskKey(open), choice, () => deliverHere({ ...open, requestId: open.ask.requestId }, choice.answer), false, open.ask.seq);
 
 /** The answers of an open request, on the row or card that shows it. An answer given in another place shows here too. */
 export function AskAnswers({ open, onOpen, className }: { open: OpenAsk; onOpen: () => void; className?: string }) {
   const { ask } = open;
   const choices = askChoices(ask);
-  const answered = useAnsweredTo(openAskKey(open));
+  const answered = useAnsweredTo(openAskKey(open), ask.seq);
   if (!choices) return <Button size="sm" variant="secondary" className={className} onClick={onOpen}>{askOpens(ask)}</Button>;
   // Sent, the row stays busy until the session itself says that it goes on: only then is it answered.
   const busy = busyWith(answered);

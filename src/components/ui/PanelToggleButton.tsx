@@ -43,7 +43,7 @@ export type PanelToggleButtonProps = Omit<ButtonProps, "onClick" | "children" | 
  * these at a time; the terminal drawer's stays in the session's header, open or closed.
  */
 export const PanelToggleButton = forwardRef<HTMLButtonElement, PanelToggleButtonProps>(function PanelToggleButton(
-  { side, open, onToggle, label, shortcut, compact = false, badge, className, ...rest },
+  { side, open, onToggle, label, shortcut, compact = false, badge, className, onFocus, ...rest },
   ref,
 ) {
   const icons = ICONS[side];
@@ -69,6 +69,13 @@ export const PanelToggleButton = forwardRef<HTMLButtonElement, PanelToggleButton
           className,
         )}
         onClick={onToggle}
+        onFocus={(event) => {
+          if (event.currentTarget.dataset.suppressFocusTooltip === "1") {
+            delete event.currentTarget.dataset.suppressFocusTooltip;
+            event.preventDefault();
+          }
+          onFocus?.(event);
+        }}
         {...rest}
       >
         <Icon aria-hidden data-icon={open ? icons.openName : icons.closedName} />

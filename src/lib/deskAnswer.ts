@@ -7,15 +7,17 @@ import { botRequestKey, giveAnswer, requestKey, useAnsweredTo, type Answered, ty
 
 /** Where an answer goes: the agent of a chat here, one on another computer or in a VM, or a bot's question. */
 export type AnswerTo =
-  | { at: "here"; sessionId: string; tabId: string; requestId: string }
-  | { at: "remote"; session: RemoteSession; tabId: string; requestId: string }
+  | { at: "here"; sessionId: string; tabId: string; requestId: string; seq?: number }
+  | { at: "remote"; session: RemoteSession; tabId: string; requestId: string; seq?: number }
   | { at: "bot"; botId: string; number: number; requestId: string };
 
 export function answerKey(to: AnswerTo): string {
   return to.at === "bot" ? botRequestKey(to.botId, to.number, to.requestId) : requestKey(to.at === "here" ? to.sessionId : to.session.key, to.tabId, to.requestId);
 }
 
-export const useAnswered = (to: AnswerTo | null): Answered | null => useAnsweredTo(to && answerKey(to));
+const seqOf = (to: AnswerTo | null): number | undefined => (to && to.at !== "bot" ? to.seq : undefined);
+
+export const useAnswered = (to: AnswerTo | null): Answered | null => useAnsweredTo(to && answerKey(to), seqOf(to));
 
 async function deliver(to: AnswerTo, choice: AskChoice): Promise<Delivered> {
   const { answer } = choice;
@@ -35,7 +37,7 @@ async function deliver(to: AnswerTo, choice: AskChoice): Promise<Delivered> {
 /** Sends one answer to one request. Whether it arrived; `useAnswered` says what became of it otherwise. */
 export async function answerOnce(to: AnswerTo, choice: AskChoice, again = false): Promise<boolean> {
   try {
-    const outcome = await giveAnswer(answerKey(to), choice, () => deliver(to, choice), again);
+    const outcome = await giveAnswer(answerKey(to), choice, () => deliver(to, choice), again, seqOf(to));
     // A bot's question is also in the bots' own list, which hears of a session's answer only by reading again.
     if (outcome !== "sending") refreshNeedsYou();
     return outcome === "sent";
