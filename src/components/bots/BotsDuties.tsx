@@ -17,6 +17,7 @@ import { BotAvatar } from "./BotAvatar";
 import { BotDuty } from "./BotDuty";
 import { BotDutyEditor } from "./BotDutyEditor";
 import { useDutyRuns, useDutyState, wakeIcon } from "./BotDuties";
+import { DutiesUnreadable } from "./DutiesUnreadable";
 import { DutiesCalendar, DutiesViewSwitch, type DutiesView, type Slot } from "./DutiesCalendar";
 
 /** The view last chosen here, kept while the app runs. */
@@ -226,9 +227,11 @@ function AllDuties({ bots, onOpen }: { bots: readonly Bot[]; onOpen: (bot: Bot, 
   const runs = useDutyRuns(rows.map(({ duty }) => duty));
   const lead = (id: string) => bots.find((bot) => bot.id === id)?.name ?? null;
   if (!automations.loaded) return <p className="flex items-center gap-2 px-6 py-6 text-support text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading the duties…</p>;
+  if (!rows.length && automations.error) return <DutiesUnreadable className="px-4 @min-[640px]/page:px-8" />;
   if (!rows.length) return <Blank icon={CalendarClock} title="No bot has a duty yet">A duty is work a bot does by itself, on a schedule or when something happens. Add one, or ask a bot in chat.</Blank>;
   return (
     <div className="min-h-0 flex-1 overflow-auto px-4 pb-6 scrollbar-thin @min-[640px]/page:px-8">
+      <DutiesUnreadable className="mb-3" />
       <table className="w-full min-w-[640px] table-fixed border-collapse text-body" aria-label="Every bot's duties" data-testid="bots-duties-list">
         <thead>
           <tr className="border-b border-hairline text-left text-support text-faint">

@@ -429,6 +429,15 @@ describe("a bot's page", () => {
     expect(screen.getByTestId("session-view").dataset.noNewTab).toBe("true");
   });
 
+  it("says in the panel that the duties cannot be read, and not that there are none", () => {
+    mocks.automations = { ...mocks.automations, automations: [], error: "the runtime does not answer" } as typeof mocks.automations;
+    view();
+    const why = screen.getByTestId("inspector-duties-unreadable");
+    expect(why.textContent).toContain("Couldn't read the duties: the runtime does not answer");
+    expect(within(why).getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(screen.queryByText(/None yet\. Ask/)).toBeNull();
+  });
+
   it("lists its duties with a switch and Run on each, says which runs now and which waits to be checked, and links to the calendar", async () => {
     const runningDuty: Automation = {
       id: "d1", name: "CI Watch", enabled: true, projectPath: "/bots/b1", harness: "claude", model: "", mode: "bypassPermissions",

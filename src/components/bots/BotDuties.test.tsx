@@ -6,11 +6,12 @@ import type { Automation, AutomationRun } from "@/types/automations";
 import type { Bot } from "@/types/bots";
 
 const mocks = vi.hoisted(() => ({
-  automations: { loaded: true, automations: [] as Automation[], runs: {} as Record<string, AutomationRun[]>, loadingRuns: {}, issueStates: {} },
+  automations: { loaded: true, error: null as string | null, automations: [] as Automation[], runs: {} as Record<string, AutomationRun[]>, loadingRuns: {}, issueStates: {} },
   bots: { loaded: true, bots: [] as Bot[], revision: 1, unreadable: 0, error: null, templates: null },
   sessions: { sessions: [] as unknown[] },
   invoke: vi.fn(),
   loadRuns: vi.fn(async () => []),
+  refresh: vi.fn(async () => undefined as void),
   confirm: vi.fn(async () => true),
   restart: vi.fn(async () => undefined),
 }));
@@ -23,7 +24,7 @@ vi.mock("@/lib/api", () => ({
 }));
 vi.mock("@/lib/issueOps", () => ({ issueOps: { options: vi.fn(async () => ({ states: [], members: [] })) } }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
-vi.mock("@/lib/automations", () => ({ useAutomationStore: () => mocks.automations, loadAutomationRuns: mocks.loadRuns }));
+vi.mock("@/lib/automations", () => ({ useAutomationStore: () => mocks.automations, loadAutomationRuns: mocks.loadRuns, refreshAutomations: mocks.refresh }));
 vi.mock("@/lib/bots", () => ({ useBotStore: () => mocks.bots }));
 vi.mock("@/lib/sessions", () => ({ useSessionStore: () => mocks.sessions }));
 vi.mock("@/lib/runFamily", () => ({ sessionSpend: () => 0.21 }));
@@ -66,7 +67,7 @@ const plain = { ...duty("a1", "An ordinary automation"), bot: undefined };
 
 beforeEach(() => {
   mocks.automations = {
-    loaded: true, automations: [stalled, queue, off, theirs, plain], loadingRuns: {}, issueStates: {},
+    loaded: true, error: null, automations: [stalled, queue, off, theirs, plain], loadingRuns: {}, issueStates: {},
     runs: {
       d1: [
         run("d1", { status: "skippedPrecheck", repeatCount: 3, endedAt: today(13, 20), lastRepeatAt: today(13, 20), precheck: { exitCode: 0, stdoutTail: "", stderrTail: "", truncated: false, timedOut: false, durationMs: 400 } }),
@@ -607,5 +608,40 @@ describe("a duty's page after review (PRO-492)", () => {
     expect(screen.getByTestId("bot-duty")).toBeTruthy();
     fireEvent.click(screen.getByTestId("duty-edit"));
     expect(screen.getByTestId("duty-editor")).toBeTruthy();
+  });
+});
+
+describe("duties that cannot be read", () => {
+  afterEach(() => { mocks.automations = { ...mocks.automations, error: null }; });
+
+  it("are not said to be none in the list of every bot, and can be read again", async () => {
+    mocks.bots = { ...mocks.bots, bots: [argus, atlas] };
+    mocks.automations = { ...mocks.automations, automations: [], runs: {}, error: "the runtime does not answer" };
+    const { rerender } = render(<BotsDuties />);
+    fireEvent.click(screen.getByRole("radio", { name: "List" }));
+    expect(screen.getByRole("alert").textContent).toContain("the runtime does not answer");
+    expect(screen.queryByText("No bot has a duty yet")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(mocks.refresh).toHaveBeenCalledTimes(1);
+
+    // What was read before stays, under the reason it may be old.
+    mocks.automations = { ...mocks.automations, automations: [duty("d1", "Failed jobs")] };
+    rerender(<BotsDuties />);
+    expect(screen.getByTestId("bots-duties-row").textContent).toContain("Failed jobs");
+    expect(screen.getByTestId("duties-unreadable")).toBeTruthy();
+
+    mocks.automations = { ...mocks.automations, automations: [], error: null };
+    rerender(<BotsDuties />);
+    expect(screen.getByText("No bot has a duty yet")).toBeTruthy();
+    expect(screen.queryByTestId("duties-unreadable")).toBeNull();
+  });
+
+  it("are not said to be none on the bot's own tab", async () => {
+    mocks.automations = { ...mocks.automations, automations: [], runs: {}, error: "the runtime does not answer" };
+    render(<BotDuties bot={argus} onOpenSession={vi.fn()} />);
+    fireEvent.click(screen.getByRole("radio", { name: "List" }));
+    expect((await screen.findByTestId("duties-unreadable")).textContent).toContain("the runtime does not answer");
+    expect(screen.queryByText(/has no duties yet/)).toBeNull();
+    expect(screen.queryByText(/Nothing has run/)).toBeNull();
   });
 });

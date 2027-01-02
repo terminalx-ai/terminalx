@@ -968,7 +968,7 @@ impl SessionManager {
 
     /// When this chat goes on by itself after its limit, where its queue may
     /// go with it. `None` with no such timer. Locks no tab.
-    fn goes_on_after_limit(&self, session: &str, tab: &str) -> Option<i64> {
+    pub(super) fn goes_on_after_limit(&self, session: &str, tab: &str) -> Option<i64> {
         let timer = self.auto_resume.get(session, tab).filter(|timer| timer.cut_off.is_none() && timer.status.is_pending())?;
         match self.work_may_go_on(session, tab) {
             Ok(may) => may.then_some(timer.resume_at_ms),
