@@ -364,7 +364,13 @@ mod tests {
         keep_tab_change("s", "t", "status", |tab| tab.status = TabStatus::InProgress);
         assert!(state().trying);
         drop(full);
-        WAKE.notify_all();
+        // A wake is lost while the thread does not wait yet, so it is woken until it has saved, and then no more.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while waiting() > 0 {
+            assert!(std::time::Instant::now() < deadline, "nobody tried again");
+            WAKE.notify_all();
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let deadline = std::time::Instant::now() + Duration::from_millis(500);
         while state().trying {
             assert!(std::time::Instant::now() < deadline, "retry thread stayed asleep after self recovery");
