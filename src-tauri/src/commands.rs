@@ -8683,6 +8683,17 @@ pub async fn list_workspaces(project_path: String) -> CmdResult<Vec<crate::works
     tauri::async_runtime::spawn_blocking(move || crate::workspaces::list(Path::new(&project_path)).map_err(err)).await.map_err(err)?
 }
 
+#[tauri::command]
+pub async fn get_workspace(project_path: String, path: String) -> CmdResult<Option<crate::workspaces::Workspace>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::git_limiter::with_lane(crate::git_limiter::GitLane::BackgroundPoll, || {
+            crate::workspaces::find_by_path(Path::new(&project_path), Path::new(&path)).map_err(err)
+        })
+    })
+    .await
+    .map_err(err)?
+}
+
 /// What earlier deletes left on disk: worktrees no session uses, agent data
 /// for worktrees that are gone, and `raccoon/*` branches with no worktree.
 /// Reads only, apart from fetching each project's default branch.

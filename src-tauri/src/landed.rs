@@ -685,6 +685,172 @@ fn known_default_branch(project: &Path) -> Option<String> {
     ["main", "master"].into_iter().find(|name| git::run(project, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{name}")]).is_ok()).map(String::from)
 }
 
+/// Snapshot of a repository's branch, remote, tag, and stash refs read in a
+/// single `git for-each-ref` call so workspace listing resolves the default
+/// base, remote branch tips, stash presence, and provably-pushed commits
+/// without per-worktree or multi-command prologue spawns.
+#[derive(Debug, Default)]
+pub(crate) struct RepoRefs {
+    pub(crate) ok: bool,
+    ref_oids: std::collections::HashMap<String, String>,
+    symrefs: std::collections::HashMap<String, String>,
+    remote_or_tag_oids: std::collections::HashSet<String>,
+    local_branch_oid_counts: std::collections::HashMap<String, (u32, String)>,
+    has_stash: bool,
+}
+
+impl RepoRefs {
+    pub(crate) fn read(project: &Path) -> Self {
+        let Ok(out) = git::run(
+            project,
+            &[
+                "for-each-ref",
+                "--format=%(refname)\t%(objectname)\t%(*objectname)\t%(symref)",
+                "refs/heads/",
+                "refs/remotes/",
+                "refs/tags/",
+                "refs/stash",
+            ],
+        ) else {
+            return Self::default();
+        };
+        let mut refs = Self { ok: true, ..Default::default() };
+        for line in out.lines() {
+            if line.is_empty() {
+                continue;
+            }
+            let mut parts = line.split('\t');
+            let Some(refname) = parts.next().filter(|s| !s.is_empty()) else { continue };
+            let oid = parts.next().unwrap_or_default();
+            let peeled = parts.next().unwrap_or_default();
+            let symref = parts.next().unwrap_or_default();
+            if refname == "refs/stash" {
+                refs.has_stash = true;
+                continue;
+            }
+            let commit_oid = if !peeled.is_empty() { peeled } else { oid };
+            if !oid.is_empty() {
+                refs.ref_oids.insert(refname.to_string(), commit_oid.to_string());
+            }
+            if !symref.is_empty() {
+                refs.symrefs.insert(refname.to_string(), symref.to_string());
+            }
+            if refname.starts_with("refs/remotes/") || refname.starts_with("refs/tags/") {
+                if !commit_oid.is_empty() {
+                    refs.remote_or_tag_oids.insert(commit_oid.to_string());
+                }
+            } else if let Some(branch) = refname.strip_prefix("refs/heads/") {
+                if !commit_oid.is_empty() {
+                    refs.local_branch_oid_counts
+                        .entry(commit_oid.to_string())
+                        .and_modify(|(count, _)| *count += 1)
+                        .or_insert_with(|| (1, branch.to_string()));
+                }
+            }
+        }
+        refs
+    }
+
+    pub(crate) fn ref_oid(&self, full_ref: &str) -> Option<&str> {
+        self.ref_oids.get(full_ref).map(String::as_str)
+    }
+
+    /// True when `oid` is directly pointed to by any remote ref, any tag
+    /// (including peeled annotated tags), or any local branch other than
+    /// `own_branch`. In every such case `git rev-list --count HEAD --not
+    /// --exclude=<own_branch> --branches --remotes --tags` is provably `0`.
+    pub(crate) fn has_other_ref_at_oid(&self, oid: &str, own_branch: &str) -> bool {
+        if self.remote_or_tag_oids.contains(oid) {
+            return true;
+        }
+        match self.local_branch_oid_counts.get(oid) {
+            Some((count, _)) if *count >= 2 => true,
+            Some((_, only_branch)) => only_branch != own_branch,
+            None => false,
+        }
+    }
+
+    /// True when `upstream` (from `git status --porcelain=v2` `# branch.upstream`)
+    /// names a remote tracking branch or a distinct local branch included in
+    /// `--branches --remotes --tags` after `--exclude=<own_branch>`. Combined
+    /// with `ahead == 0`, this proves `unpushed == 0` while refusing
+    /// self-tracking local branches (`branch.<name>.remote = .`).
+    pub(crate) fn upstream_is_other_ref(&self, upstream: &str, own_branch: &str) -> bool {
+        self.ref_oids.contains_key(&format!("refs/remotes/{upstream}"))
+            || (upstream != own_branch && self.ref_oids.contains_key(&format!("refs/heads/{upstream}")))
+    }
+}
+
+/// Fast check for whether a standard repository root's `.git/config` directly
+/// declares a non-empty `[remote "origin"] url = ...`, avoiding a `git remote
+/// get-url` spawn on normal repositories while falling back to `git` for any
+/// other layout or config shape.
+fn has_direct_origin_url(project: &Path) -> bool {
+    if std::env::var_os("GIT_DIR").is_some()
+        || std::env::var_os("GIT_WORK_TREE").is_some()
+        || std::env::var_os("GIT_COMMON_DIR").is_some()
+    {
+        return false;
+    }
+    let config_path = project.join(".git").join("config");
+    let Ok(config) = std::fs::read_to_string(&config_path) else {
+        return false;
+    };
+    let mut in_origin = false;
+    for line in config.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            let mut parts = inner.trim().splitn(2, char::is_whitespace);
+            let section = parts.next().unwrap_or_default();
+            let subsection = parts.next().unwrap_or_default().trim();
+            in_origin = section.eq_ignore_ascii_case("remote") && subsection == "\"origin\"";
+            continue;
+        }
+        if in_origin {
+            if let Some((key, value)) = trimmed.split_once('=') {
+                if key.trim().eq_ignore_ascii_case("url") {
+                    let value = value.split(['#', ';']).next().unwrap_or_default().trim();
+                    if !value.is_empty() {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn known_default_branch_from_refs(project: &Path, refs: &RepoRefs) -> Option<String> {
+    if let Some(target) = refs.symrefs.get("refs/remotes/origin/HEAD") {
+        let short = target
+            .strip_prefix("refs/remotes/origin/")
+            .or_else(|| target.strip_prefix("refs/remotes/"))
+            .or_else(|| target.strip_prefix("refs/heads/"))
+            .unwrap_or(target);
+        if !short.is_empty() {
+            return Some(short.to_string());
+        }
+    } else if !refs.ref_oids.contains_key("refs/remotes/origin/HEAD") {
+        // `git for-each-ref` omits a dangling `refs/remotes/origin/HEAD` symref;
+        // fall back to `symbolic-ref` only when a loose file exists on disk or
+        // the layout is non-standard (e.g. linked worktree passed as project).
+        let dot_git = project.join(".git");
+        let standard = dot_git.is_dir()
+            && std::env::var_os("GIT_DIR").is_none()
+            && std::env::var_os("GIT_COMMON_DIR").is_none();
+        if !standard || dot_git.join("refs/remotes/origin/HEAD").exists() {
+            return known_default_branch(project);
+        }
+    }
+    ["main", "master"]
+        .into_iter()
+        .find(|name| refs.ref_oids.contains_key(&format!("refs/heads/{name}")))
+        .map(String::from)
+}
+
 /// What every workspace of one project shares when their states are worked
 /// out for a list: read once, not once per workspace.
 pub struct ListContext {
@@ -700,12 +866,60 @@ impl ListContext {
     pub fn base(&self) -> Option<&str> {
         self.base.as_deref()
     }
+
+    /// The pinned commit OID of [`Self::base`], when known.
+    pub(crate) fn base_commit(&self) -> Option<&str> {
+        self.base_commit.as_deref()
+    }
+}
+
+pub(crate) fn list_context_from_refs(project: &Path, refs: &RepoRefs) -> ListContext {
+    if !refs.ok {
+        let (base, _, _) = base_for(project, Fetch::Skip);
+        let base_commit = base
+            .as_deref()
+            .and_then(|base| git::run(project, &["rev-parse", "--verify", "--quiet", &format!("{base}^{{commit}}")]).ok())
+            .map(|sha| sha.trim().to_string());
+        return ListContext { base, base_commit, stash_subjects: stash_list(project) };
+    }
+    let (base, base_commit) = match known_default_branch_from_refs(project, refs) {
+        None => (None, None),
+        Some(default) => {
+            let has_remote = has_direct_origin_url(project) || git::remote_url(project).is_some();
+            if has_remote {
+                let full_ref = format!("refs/remotes/origin/{default}");
+                match refs.ref_oid(&full_ref) {
+                    Some(oid) => (Some(format!("origin/{default}")), Some(oid.to_string())),
+                    None => (None, None),
+                }
+            } else {
+                let full_ref = format!("refs/heads/{default}");
+                match refs.ref_oid(&full_ref) {
+                    Some(oid) => (Some(default), Some(oid.to_string())),
+                    None => (None, None),
+                }
+            }
+        }
+    };
+    let stash_subjects = {
+        #[cfg(test)]
+        let force_fail = STASH_LIST_FAILS.with(|fails| fails.get());
+        #[cfg(not(test))]
+        let force_fail = false;
+        if force_fail {
+            None
+        } else if refs.has_stash {
+            stash_list(project)
+        } else {
+            Some(String::new())
+        }
+    };
+    ListContext { base, base_commit, stash_subjects }
 }
 
 pub fn list_context(project: &Path) -> ListContext {
-    let (base, _, _) = base_for(project, Fetch::Skip);
-    let base_commit = base.as_deref().and_then(|base| git::run(project, &["rev-parse", "--verify", "--quiet", &format!("{base}^{{commit}}")]).ok()).map(|sha| sha.trim().to_string());
-    ListContext { base, base_commit, stash_subjects: stash_list(project) }
+    let refs = RepoRefs::read(project);
+    list_context_from_refs(project, &refs)
 }
 
 /// How a commit stands against a base commit never changes, so it is worked
@@ -794,6 +1008,9 @@ pub fn state_in_list(context: &ListContext, path: &Path, branch: Option<&str>, h
         return State::Uncommitted;
     }
     let (Some(_base), Some(base_commit), Some(head)) = (&context.base, &context.base_commit, head) else { return State::Unmerged };
+    if head == base_commit {
+        return State::Clean;
+    }
     let Some(merged) = merged_for_list(path, (head.to_string(), base_commit.clone())) else { return State::Unknown };
     match merged {
         None => State::Unmerged,

@@ -4,11 +4,21 @@ import type { EventsTailPage } from "@/lib/api";
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (event: { payload: unknown }) => void>(),
-  sessions: [] as { id: string; tabs: { id: string; status?: string; resetLogId?: string }[] }[],
+  sessions: [] as {
+    id: string;
+    kind?: string;
+    projectPath?: string;
+    cwd?: string;
+    link?: { path: string } | null;
+    tabs: { id: string; status?: string; resetLogId?: string }[];
+  }[],
   loadEvents: vi.fn(),
   loadEventsTail: vi.fn(),
   listSessions: vi.fn(),
+  adoptAgentTitle: vi.fn(),
   patchTab: vi.fn(),
+  refreshWorkspace: vi.fn(),
+  refreshWorkspaces: vi.fn(),
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -18,12 +28,14 @@ vi.mock("@/lib/api", () => ({
   },
   api: {
     listSessions: mocks.listSessions,
+    adoptAgentTitle: mocks.adoptAgentTitle,
   },
 }));
 vi.mock("@/lib/sessions", () => ({
   getSessions: () => ({ sessions: mocks.sessions }),
   patchTab: mocks.patchTab,
-  refreshWorkspaces: vi.fn(),
+  refreshWorkspace: mocks.refreshWorkspace,
+  refreshWorkspaces: mocks.refreshWorkspaces,
 }));
 vi.mock("@/lib/notify", () => ({ noteStatusChange: vi.fn() }));
 vi.mock("@/lib/appResume", () => ({ onAppResume: vi.fn() }));
@@ -74,7 +86,10 @@ beforeEach(() => {
   mocks.loadEvents.mockReset();
   mocks.loadEventsTail.mockReset();
   mocks.listSessions.mockReset();
+  mocks.adoptAgentTitle.mockReset();
   mocks.patchTab.mockReset();
+  mocks.refreshWorkspace.mockReset();
+  mocks.refreshWorkspaces.mockReset();
   mocks.sessions = [{ id: "s1", tabs: [{ id: "t1" }] }];
 });
 
@@ -574,5 +589,39 @@ describe("reconcileAgentEvents indexed lookup parity", () => {
     // Added/removed sessions did not spuriously patch status.
     expect(mocks.patchTab).not.toHaveBeenCalledWith("s-added", "t-new", expect.anything());
     expect(mocks.patchTab).not.toHaveBeenCalledWith("s-removed", "t-old", expect.anything());
+  });
+});
+
+describe("setTabStatus turn-end workspace refresh", () => {
+  it("refreshes only the session's own worktree when a turn ends", async () => {
+    const store = await import("./agentEvents");
+    mocks.sessions = [
+      {
+        id: "s1",
+        projectPath: "/repos/app",
+        cwd: "/repos/app/.raccoon/worktrees/wt-1",
+        link: { path: "/repos/linked" },
+        tabs: [{ id: "t1", status: "in_progress" }],
+      },
+      {
+        id: "quick",
+        kind: "quick",
+        projectPath: "/tmp/chats",
+        cwd: "/tmp/chats",
+        tabs: [{ id: "qt1", status: "in_progress" }],
+      },
+    ];
+
+    store.setTabStatus("s1", "t1", "completed");
+
+    expect(mocks.refreshWorkspace).toHaveBeenCalledTimes(2);
+    expect(mocks.refreshWorkspace).toHaveBeenNthCalledWith(1, "/repos/app", "/repos/app/.raccoon/worktrees/wt-1");
+    expect(mocks.refreshWorkspace).toHaveBeenNthCalledWith(2, "/repos/linked", "/repos/linked");
+    expect(mocks.refreshWorkspaces).not.toHaveBeenCalled();
+
+    mocks.refreshWorkspace.mockClear();
+    store.setTabStatus("quick", "qt1", "completed");
+    expect(mocks.refreshWorkspace).not.toHaveBeenCalled();
+    expect(mocks.refreshWorkspaces).not.toHaveBeenCalled();
   });
 });
