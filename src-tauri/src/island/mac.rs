@@ -12,22 +12,22 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObjectProtocol};
 use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAccessibility, NSAttributedStringNSExtendedStringDrawing, NSBackingStoreType, NSBezelStyle, NSBorderType, NSButton, NSColor, NSEvent, NSFont, NSFontAttributeName, NSFontWeightMedium, NSFontWeightRegular,
+    NSAccessibility, NSAttributedStringNSExtendedStringDrawing, NSBackingStoreType, NSBezelStyle, NSBorderType, NSButton, NSColor, NSEvent, NSEventModifierFlags, NSFont, NSFontAttributeName, NSFontWeightMedium, NSFontWeightRegular,
     NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage, NSImageScaling, NSImageView, NSLineBreakMode, NSPanel, NSScreen, NSScrollElasticity, NSScrollView, NSScrollerKnobStyle, NSScrollerStyle, NSStringDrawingOptions, NSTextAlignment, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior, NSWindowOrderingMode, NSWindowStyleMask,
     NSWorkspace,
 };
 use objc2_core_foundation::{CGAffineTransform, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGColor, CGMutablePath};
-use objc2_foundation::{NSArray, NSAttributedString, NSData, NSDictionary, NSMutableDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString, NSValue};
+use objc2_foundation::{NSArray, NSAttributedString, NSData, NSDictionary, NSMutableAttributedString, NSMutableDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString, NSValue};
 use objc2_quartz_core::{
     kCACornerCurveContinuous, kCAFillModeBackwards, kCAGradientLayerRadial, kCALineCapRound, kCALineJoinRound, kCAMediaTimingFunctionEaseInEaseOut, kCAMediaTimingFunctionEaseOut, CABasicAnimation,
     CACurrentMediaTime, CAFrameRateRange, CAGradientLayer, CAKeyframeAnimation, CALayer, CAMediaTiming, CAMediaTimingFunction, CAShapeLayer, CASpringAnimation, CATransaction,
 };
 
 use super::layout::{self, Font, Ink, Item, Kind, Look, Measure, Panel, Rect};
-use super::model::{Action, Tone, View};
+use super::model::{Action, List, Tone, View};
 use super::shape::{self, Edge, Shape, Spring, WINDOW};
-use super::state::{Clock, Effect, Guard, Machine, Shown};
+use super::state::{clamp_selected, decode_key, handle_key, Clock, Effect, Guard, KeyOutcome, Machine, Shown};
 
 /// Above the menu bar (24) and its extras, below what the system puts over everything.
 const LEVEL: isize = 27;
@@ -82,6 +82,37 @@ fn styled(text: &str, face: &NSFont, tint: &NSColor) -> Retained<NSAttributedStr
     let attributes: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::from_slices(&keys, &values);
     // SAFETY: the keys take a font and a colour, which is what they are given.
     unsafe { NSAttributedString::new_with_attributes(&NSString::from_str(text), &attributes) }
+}
+
+fn styled_with_hint(label: &str, hint: &str, face: &NSFont, tint: &NSColor, hint_tint: &NSColor) -> Retained<NSAttributedString> {
+    let out = NSMutableAttributedString::new();
+    out.appendAttributedString(&styled(label, face, tint));
+    let hint_font = NSFont::monospacedDigitSystemFontOfSize_weight(11.5, unsafe { NSFontWeightMedium });
+    out.appendAttributedString(&styled(&format!("  {hint}"), &hint_font, hint_tint));
+    Retained::into_super(out)
+}
+
+fn keycap_view(mtm: MainThreadMarker, frame: NSRect, text: &str) -> Retained<NSView> {
+    let view = Sheet::new(mtm);
+    view.setFrame(frame);
+    view.setWantsLayer(true);
+    view.setAccessibilityElement(false);
+    if let Some(layer) = view.layer() {
+        layer.setBackgroundColor(Some(&white(0.09).CGColor()));
+        layer.setBorderColor(Some(&white(0.15).CGColor()));
+        layer.setBorderWidth(0.5);
+        layer.setCornerRadius(5.5);
+        layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
+    }
+    let label = NSTextField::labelWithString(&NSString::from_str(text), mtm);
+    label.setSelectable(false);
+    label.setAlignment(NSTextAlignment::Center);
+    label.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(11.0, unsafe { NSFontWeightSemibold })));
+    label.setTextColor(Some(&white(0.72)));
+    label.setFrame(NSRect::new(NSPoint::new(0.0, (frame.size.height - 14.0) / 2.0), NSSize::new(frame.size.width, 14.0)));
+    label.setAccessibilityElement(false);
+    view.addSubview(&label);
+    Retained::into_super(view)
 }
 
 struct Ruler;
@@ -430,6 +461,7 @@ struct PressIvars {
     card: Option<String>,
     look: Look,
     off: bool,
+    selected: bool,
 }
 
 define_class!(
@@ -453,7 +485,7 @@ define_class!(
 
         #[unsafe(method(mouseExited:))]
         fn exited(&self, _event: &NSEvent) {
-            self.paint(false);
+            self.paint(self.ivars().selected);
         }
     }
 
@@ -490,6 +522,8 @@ struct SurfaceIvars {
     tracking: RefCell<Option<Retained<NSTrackingArea>>>,
     /// What the mark was last told to be: it goes on with its movement while that stays the same.
     marked: Cell<Option<Tone>>,
+    /// The row currently highlighted via keyboard arrow keys.
+    selected: Cell<Option<usize>>,
     report: Report,
 }
 
@@ -620,6 +654,9 @@ define_class!(
             if card.is_none() {
                 // The list has done its work once something on it was opened.
                 self.run(|machine| machine.fold());
+            } else {
+                self.run(|machine| machine.resign_keyboard());
+                self.release_key();
             }
             (self.ivars().report)(Action { card, action: id });
         }
@@ -630,6 +667,18 @@ define_class!(
             self.place();
             let shown = self.ivars().machine.borrow().shown;
             self.show(shown, false);
+        }
+
+        /// The keyboard-opened panel lost focus because the reader clicked outside it.
+        #[unsafe(method(islandResignKey:))]
+        fn resign_key(&self, _note: Option<&AnyObject>) {
+            if let Some(window) = self.window() {
+                if let Some(panel) = window.downcast_ref::<Window>() {
+                    panel.ivars().takes_key.set(false);
+                }
+            }
+            self.ivars().selected.set(None);
+            self.run(|machine| machine.resign_keyboard());
         }
     }
 
@@ -653,6 +702,7 @@ impl Surface {
             guard: RefCell::default(),
             tracking: RefCell::default(),
             marked: Cell::new(None),
+            selected: Cell::new(None),
             report,
         });
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(WINDOW.0, WINDOW.1));
@@ -750,13 +800,25 @@ impl Surface {
         let (panel, tone, mark, count) = {
             let machine = ivars.machine.borrow();
             let view = &machine.view;
+            if shown != Shown::List {
+                ivars.selected.set(None);
+            }
             match shown {
                 Shown::Card => (view.card.as_ref().map(|card| layout::card(card, edge.head(), edge.notch_width, &Ruler)), view.card.as_ref().map(|card| card.tone), view.card.as_ref().map(|card| card.tone), 0),
-                Shown::List => (view.list.as_ref().map(|list| layout::list(list, now(), edge.head(), edge.notch_width, &Ruler)), view.list.as_ref().map(|list| list.tone), view.list.as_ref().map(|list| list.tone), 0),
+                Shown::List => {
+                    let empty = List { word: "Island".into(), tone: Tone::Working, note: None, rows: Vec::new() };
+                    let target = view.list.as_ref().unwrap_or(&empty);
+                    let selected = clamp_selected(ivars.selected.get(), target.rows.len());
+                    ivars.selected.set(selected);
+                    (Some(layout::list(target, now(), edge.head(), edge.notch_width, selected, &Ruler)), Some(target.tone), Some(target.tone), 0)
+                }
                 Shown::Rest => (None, None, None, 0),
                 Shown::Folded | Shown::Swell => (None, None, view.mark, view.count),
             }
         };
+        if !ivars.machine.borrow().is_keyboard() {
+            self.release_key();
+        }
         let to = Shape::of(shown, edge, panel.as_ref().map_or((0.0, 0.0), |panel| (panel.width, panel.height)));
         let from = ivars.shape.replace(to);
         let Some(window) = self.window() else { return };
@@ -1020,13 +1082,15 @@ impl Surface {
                 }
                 Retained::into_super(view)
             }
-            Kind::Button { id, label, look, busy, off } => self.press(id, label, *look, *busy, *off, frame),
+            Kind::Keycap(text) => keycap_view(mtm, frame, text),
+            Kind::Button { id, label, look, busy, off, shortcut, selected } => self.press(id, label, *look, *busy, *off, shortcut.as_deref(), *selected, frame),
         }
     }
 
-    fn press(&self, id: &str, label: &str, look: Look, busy: bool, off: bool, frame: NSRect) -> Retained<NSView> {
+    #[allow(clippy::too_many_arguments)]
+    fn press(&self, id: &str, label: &str, look: Look, busy: bool, off: bool, shortcut: Option<&str>, selected: bool, frame: NSRect) -> Retained<NSView> {
         let mtm = self.mtm();
-        let press = Press::alloc(mtm).set_ivars(PressIvars { id: id.into(), card: self.ivars().machine.borrow().card_shown().map(str::to_owned), look, off: off || busy });
+        let press = Press::alloc(mtm).set_ivars(PressIvars { id: id.into(), card: self.ivars().machine.borrow().card_shown().map(str::to_owned), look, off: off || busy, selected });
         // SAFETY: NSButton's initialiser.
         let press: Retained<Press> = unsafe { msg_send![super(press), initWithFrame: frame] };
         press.setBezelStyle(NSBezelStyle::Push);
@@ -1040,13 +1104,28 @@ impl Surface {
             (true, _) => label.to_string(),
             (false, _) => String::new(),
         };
-        press.setAttributedTitle(&styled(&words, &font(Font::Name), &tint));
+        if shows_words && look != Look::Choice {
+            if let Some(hint) = shortcut {
+                let hint_tint = if look == Look::Solid { colour((0.0, 0.0, 0.0), 0.55) } else { white(if off { 0.25 } else { 0.55 }) };
+                press.setAttributedTitle(&styled_with_hint(&words, hint, &font(Font::Name), &tint, &hint_tint));
+            } else {
+                press.setAttributedTitle(&styled(&words, &font(Font::Name), &tint));
+            }
+        } else {
+            press.setAttributedTitle(&styled(&words, &font(Font::Name), &tint));
+        }
         if look == Look::Choice {
             press.setAlignment(NSTextAlignment::Left);
+            if let Some(hint) = shortcut.filter(|_| !busy) {
+                let badge = keycap_view(mtm, NSRect::new(NSPoint::new(frame.size.width - 28.0, (frame.size.height - 20.0) / 2.0), NSSize::new(20.0, 20.0)), hint);
+                press.addSubview(&badge);
+            }
         }
         press.setAccessibilityLabel(Some(&NSString::from_str(&if busy { format!("{label}, sending") } else { label.to_string() })));
-        if matches!(look, Look::Fold | Look::Open) {
-            press.setToolTip(Some(&NSString::from_str(label)));
+        if look == Look::Fold {
+            press.setToolTip(Some(&NSString::from_str("Fold (Esc)")));
+        } else if look == Look::Open {
+            press.setToolTip(Some(&NSString::from_str("Open session (O)")));
         }
         // SAFETY: the surface outlives its buttons, and the method takes the button that was pressed.
         unsafe {
@@ -1080,12 +1159,95 @@ impl Surface {
                 }
             }
         }
-        press.paint(false);
+        press.paint(selected);
         let options = NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::ActiveAlways | NSTrackingAreaOptions::InVisibleRect;
         // SAFETY: the button is the owner and lives as long as its area.
         let area = unsafe { NSTrackingArea::initWithRect_options_owner_userInfo(NSTrackingArea::alloc(), NSRect::ZERO, options, Some(&press), None) };
         press.addTrackingArea(&area);
         Retained::into_super(Retained::into_super(Retained::into_super(press)))
+    }
+
+    /// Release WindowServer key focus back to the previously focused app without calling the
+    /// forbidden `resignKeyWindow()`, keeping the panel visible if it stays on screen (e.g. Folded).
+    fn release_key(&self) {
+        let Some(window) = self.window() else { return };
+        if let Some(panel) = window.downcast_ref::<Window>() {
+            panel.ivars().takes_key.set(false);
+        }
+        if window.isKeyWindow() {
+            let visible = window.isVisible();
+            window.orderOut(None);
+            if visible {
+                window.orderFrontRegardless();
+            }
+        }
+    }
+
+    fn scroll_row_into_view(&self, index: usize) {
+        let Some(panel) = &*self.ivars().panel.borrow() else { return };
+        for view in panel.subviews().iter() {
+            if let Some(scroll) = view.downcast_ref::<NSScrollView>() {
+                let row_h = 48.0;
+                let top = index as f64 * row_h;
+                let bottom = top + row_h;
+                let clip = scroll.contentView();
+                let bounds = clip.bounds();
+                let mut next_y = bounds.origin.y;
+                if top < bounds.origin.y {
+                    next_y = top;
+                } else if bottom > bounds.origin.y + bounds.size.height {
+                    next_y = (bottom - bounds.size.height).max(0.0);
+                }
+                if (next_y - bounds.origin.y).abs() > 0.5 {
+                    clip.scrollToPoint(NSPoint::new(0.0, next_y));
+                    scroll.reflectScrolledClipView(&clip);
+                }
+                break;
+            }
+        }
+    }
+
+    fn handle_key(&self, event: &NSEvent) -> bool {
+        let flags = event.modifierFlags();
+        let has_command_modifier = flags.intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Control | NSEventModifierFlags::Option);
+        let chars = event.charactersIgnoringModifiers().map(|s| s.to_string());
+        let Some(key) = decode_key(event.keyCode(), chars.as_deref(), flags.contains(NSEventModifierFlags::Shift), has_command_modifier) else {
+            return false;
+        };
+        let card_ready = self.ivars().guard.borrow().takes_press(Instant::now());
+        let outcome = {
+            let machine = self.ivars().machine.borrow();
+            handle_key(machine.shown, &machine.view, self.ivars().selected.get(), key, card_ready)
+        };
+        match outcome {
+            KeyOutcome::Ignored => false,
+            KeyOutcome::Fold => {
+                self.ivars().selected.set(None);
+                self.run(|machine| machine.fold());
+                self.release_key();
+                true
+            }
+            KeyOutcome::SelectRow(index) => {
+                self.ivars().selected.set(Some(index));
+                self.show(Shown::List, false);
+                self.scroll_row_into_view(index);
+                true
+            }
+            KeyOutcome::Trigger(action) => {
+                if self.ivars().machine.borrow().card_shown() != action.card.as_deref() {
+                    return false;
+                }
+                self.ivars().selected.set(None);
+                if action.card.is_none() {
+                    self.run(|machine| machine.fold());
+                } else {
+                    self.run(|machine| machine.resign_keyboard());
+                }
+                self.release_key();
+                (self.ivars().report)(action);
+                true
+            }
+        }
     }
 
     /// The pointer is heard on the island as it will be, not on the window.
@@ -1136,11 +1298,18 @@ impl Sheet {
     }
 }
 
+struct WindowIvars {
+    /// True only while opened via the system-wide keyboard shortcut, so hover and notifications never steal focus.
+    takes_key: Cell<bool>,
+    surface: RefCell<Option<Retained<Surface>>>,
+}
+
 define_class!(
-    /// A panel that may stand over the menu bar and never takes the keyboard from the app in front.
+    /// A panel that may stand over the menu bar and only takes the keyboard when explicitly opened by shortcut.
     #[unsafe(super(NSPanel))]
     #[thread_kind = MainThreadOnly]
     #[name = "TerminalXIslandPanel"]
+    #[ivars = WindowIvars]
     struct Window;
 
     impl Window {
@@ -1151,12 +1320,21 @@ define_class!(
 
         #[unsafe(method(canBecomeKeyWindow))]
         fn can_become_key(&self) -> Bool {
-            Bool::NO
+            Bool::new(self.ivars().takes_key.get())
         }
 
         #[unsafe(method(canBecomeMainWindow))]
         fn can_become_main(&self) -> Bool {
             Bool::NO
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            if self.ivars().takes_key.get() {
+                if let Some(surface) = self.ivars().surface.borrow().as_ref() {
+                    surface.handle_key(event);
+                }
+            }
         }
     }
 );
@@ -1164,14 +1342,14 @@ define_class!(
 /// The island of this app. Made on the main thread at the first news, and kept.
 pub struct Island {
     surface: Retained<Surface>,
-    _window: Retained<Window>,
+    window: Retained<Window>,
 }
 
 impl Island {
     pub fn new(mtm: MainThreadMarker, report: Report) -> Island {
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(WINDOW.0, WINDOW.1));
         let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
-        let window = Window::alloc(mtm).set_ivars(());
+        let window = Window::alloc(mtm).set_ivars(WindowIvars { takes_key: Cell::new(false), surface: RefCell::new(None) });
         // SAFETY: NSPanel's designated initialiser.
         let window: Retained<Window> = unsafe { msg_send![super(window), initWithContentRect: frame, styleMask: style, backing: NSBackingStoreType::Buffered, defer: false] };
         // SAFETY: the `Retained` here owns the window; AppKit must not let go of it as well.
@@ -1186,6 +1364,7 @@ impl Island {
             NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary | NSWindowCollectionBehavior::Stationary | NSWindowCollectionBehavior::IgnoresCycle,
         );
         let surface = Surface::new(mtm, report);
+        window.ivars().surface.replace(Some(surface.clone()));
         let ground = Sheet::new(mtm);
         ground.setFrame(frame);
         // Given its layer before it asks for one, a view leaves the layer to its owner.
@@ -1198,20 +1377,39 @@ impl Island {
         content.addSubview_positioned_relativeTo(&surface, NSWindowOrderingMode::Above, Some(&ground));
         // SAFETY: the surface is never let go of, so the centre never calls a view that is gone.
         unsafe {
-            objc2_foundation::NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+            let center = objc2_foundation::NSNotificationCenter::defaultCenter();
+            center.addObserver_selector_name_object(
                 &surface,
                 sel!(islandScreens:),
                 Some(objc2_app_kit::NSApplicationDidChangeScreenParametersNotification),
                 None,
             );
+            center.addObserver_selector_name_object(
+                &surface,
+                sel!(islandResignKey:),
+                Some(objc2_app_kit::NSWindowDidResignKeyNotification),
+                Some(&window),
+            );
         }
         surface.place();
         surface.show(Shown::Rest, false);
-        Island { surface, _window: window }
+        Island { surface, window }
     }
 
     pub fn tell(&self, view: View) {
         self.surface.run(|machine| machine.tell(view));
+    }
+
+    /// Open or close the island from its system-wide shortcut, taking keyboard shortcuts while open.
+    pub fn toggle_keyboard(&self, allow_empty_list: bool) {
+        self.surface.run(|machine| machine.toggle_keyboard(allow_empty_list));
+        let keyboard = self.surface.ivars().machine.borrow().is_keyboard();
+        if keyboard {
+            self.window.ivars().takes_key.set(true);
+            self.window.makeKeyAndOrderFront(None);
+        } else {
+            self.surface.release_key();
+        }
     }
 
     /// The agents' marks, drawn by the window once: PNG at three times twenty points.

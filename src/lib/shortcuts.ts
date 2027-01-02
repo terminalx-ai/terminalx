@@ -653,7 +653,7 @@ export function bindingsOf(id: ShortcutId): string[] {
 }
 
 /** The other action that has `binding`, if any. */
-export function conflictOf(binding: string, id: ShortcutId, keymap: Keymap = currentKeymap()): ShortcutAction | null {
+export function conflictOf(binding: string, id: ShortcutId | null, keymap: Keymap = currentKeymap()): ShortcutAction | null {
   const wanted = normalizeBinding(binding);
   return ALL_SHORTCUT_ACTIONS.find((action) => action.id !== id && shortcutOffered(action) && keymap[action.id].includes(wanted)) ?? null;
 }

@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { lookupAgent } from "@terminalx/portable/agentMarks";
 import { GOES_ON_KNOWN_MS, tabNeedsPerson } from "@terminalx/portable/goesOn";
-import { ticketTitle } from "@/components/dashboard/overviewTickets";
+import { ticketSessions, ticketTitle } from "@/components/dashboard/overviewTickets";
 import { openAskKey, openWaits, sendAnswer } from "@/components/dashboard/askInPlace";
 import { getTabLog, loadTab, subscribeTabLog } from "@/lib/agentEvents";
 import { appWindow, inAppWindow } from "@/lib/appWindow";
@@ -69,7 +69,8 @@ const muted = (session: SessionEntry, tabId: string) => isTabMuted(session, tabI
  * (a Focus, a card that did not come), calls `banner`. A request is always told of once, by one of the two.
  */
 export function islandTakes(sessionId: string, tabId: string, banner: () => void): boolean {
-  if (!started || !supported || getPrefs().island === "off") return false;
+  const prefs = getPrefs();
+  if (!started || !supported || prefs.island === "off" || !prefs.islandShowNeedsYou) return false;
   const key = tabKey(sessionId, tabId);
   dropBanner(key);
   banners.set(key, { send: banner, timer: setTimeout(() => sendBanner(key), BANNER_MS) });
@@ -139,16 +140,26 @@ export function islandOthers(things: readonly DeskThing[], sessions: readonly Se
       const { session } = thing;
       const here = local.get(session.id);
       const agent = (session.tabs.find((tab) => tabNeedsPerson(tab)) ?? session.tabs[0])?.harness ?? "";
-      if (!here) return [{ ...about, agent, title: session.title, project: remotePlaceLabel(session) }];
+      if (!here) {
+        const isIssue = !session.tabs.some((tab) => tabNeedsPerson(tab)) && session.pipeline?.group === "needs";
+        return [{ ...about, agent, title: session.title, project: remotePlaceLabel(session), sessionIds: [session.id], ...(isIssue ? { isIssue: true } : {}) }];
+      }
       const waiting = here.tabs.filter((tab) => tabNeedsPerson(tab));
       // Followed already, muted, or gone on since the queue was put together.
       if (followed.has(here.id) || (waiting.length ? waiting.every((tab) => muted(here, tab.id)) : session.tabs.some((tab) => tabNeedsPerson(tab)))) return [];
-      const autopilot = !waiting.length && session.pipeline?.group === "needs" ? "Autopilot" : "";
+      const isIssue = !waiting.length && session.pipeline?.group === "needs";
+      const autopilot = isIssue ? "Autopilot" : "";
       const project = [projectName(here), autopilot].filter(Boolean).join(" · ");
-      return [{ ...about, agent, title: conversationTitle(here), project }];
+      return [{ ...about, agent, title: conversationTitle(here), project, sessionIds: [here.id], ...(isIssue ? { isIssue: true } : {}) }];
     }
     if (thing.source === "run") return [{ ...about, agent: thing.lead.tabs[0]?.harness ?? "", title: conversationTitle(thing.lead), project: [projectName(thing.lead), "Run"].filter(Boolean).join(" · ") }];
-    if (thing.source === "ticket") return [{ ...about, agent: thing.view.session?.tabs[0]?.harness ?? "", title: ticketTitle(thing.view.ticket), project: "Autopilot" }];
+    if (thing.source === "ticket") {
+      const fromTicket = Array.isArray(thing.view.ticket.sessions)
+        ? ticketSessions({ ...thing.view.ticket, others: Array.isArray(thing.view.ticket.others) ? thing.view.ticket.others : [] })
+        : [];
+      const sessionIds = [...new Set([...fromTicket, ...(thing.view.session ? [thing.view.session.id] : [])])];
+      return [{ ...about, agent: thing.view.session?.tabs[0]?.harness ?? "", title: ticketTitle(thing.view.ticket), project: "Autopilot", isIssue: true, ...(sessionIds.length ? { sessionIds } : {}) }];
+    }
     return [{ ...about, agent: "", title: thing.entry.kind === "item" ? thing.entry.item.title : thing.entry.sessionTitle || "A chat", project: thing.bot.name }];
   });
 }
@@ -234,8 +245,16 @@ function flush() {
   const unread = [...watched].filter(([key]) => !waits.has(key)).map(([, { sessionId, tabId }]) => `${sessionId}:${tabId}:`);
   for (const card of put) if (!open.has(card) && !unread.some((start) => card.startsWith(start)) && !(news && newsCardId(news) === card)) put.delete(card);
   if (failed && !open.has(failed.card)) failed = null;
+  const prefs = getPrefs();
   const { view, request: about, told } = islandView({
-    shows: getPrefs().island, sessions, waits, workingSince, news, away: isAway, put, failed, muted,
+    shows: prefs.island,
+    display: {
+      running: prefs.islandShowRunning,
+      needsYou: prefs.islandShowNeedsYou,
+      recentCompleted: prefs.islandShowRecentCompleted,
+      issues: prefs.islandShowIssues,
+    },
+    sessions, waits, workingSince, news, away: isAway, put, failed, muted,
     uncertain: (ask) => answeredTo(openAskKey(ask), ask.ask.seq)?.state === "unknown",
     busy: (ask) => busyWith(answeredTo(openAskKey(ask), ask.ask.seq)),
     projectName, others: islandOthers(getDeskThings(), sessions, followed, projectName),

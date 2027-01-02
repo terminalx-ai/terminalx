@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::model::View;
+use super::model::{Action, View};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shown {
@@ -69,17 +69,23 @@ pub struct Machine {
     pub view: View,
     pub shown: Shown,
     pointer: bool,
+    /// Open because the reader pressed the island's system-wide shortcut, taking keyboard shortcuts until closed.
+    keyboard: bool,
     /// The card that was folded away or went by itself; it does not open again.
     closed: Option<String>,
 }
 
 impl Default for Machine {
     fn default() -> Self {
-        Machine { view: View::default(), shown: Shown::Rest, pointer: false, closed: None }
+        Machine { view: View::default(), shown: Shown::Rest, pointer: false, keyboard: false, closed: None }
     }
 }
 
 impl Machine {
+    pub fn is_keyboard(&self) -> bool {
+        self.keyboard
+    }
+
     fn small(&self) -> Shown {
         if self.view.mark.is_some() { Shown::Folded } else { Shown::Rest }
     }
@@ -103,23 +109,24 @@ impl Machine {
             self.closed = None;
         }
         let Some((id, leaves)) = self.open_card().map(|card| (card.id.clone(), card.leaves_after_ms)) else {
-            // Someone reading the list keeps it while there is one.
-            if self.shown == Shown::List && self.view.list.is_some() {
+            // Someone reading the list keeps it while there is one, or while opened via the keyboard shortcut.
+            if self.shown == Shown::List && (self.view.list.is_some() || self.keyboard) {
                 return vec![Effect::Show(Shown::List)];
             }
+            self.keyboard = false;
             let small = self.small();
             return vec![Effect::Stop(Clock::Card), Effect::Stop(Clock::Dwell), self.show(small)];
         };
         let is_new = before.as_ref() != Some(&id);
-        // News does not take the list from under a pointer; it opens when the reader is done with it.
-        if self.shown == Shown::List && self.pointer {
+        // News does not take the list from under a pointer or keyboard reader; it opens when they are done with it.
+        if self.shown == Shown::List && (self.pointer || self.keyboard) {
             return vec![Effect::Show(Shown::List)];
         }
         let mut effects = vec![Effect::Stop(Clock::Dwell), Effect::Stop(Clock::Leave), self.show(Shown::Card)];
         if is_new {
             effects.push(Effect::Stop(Clock::Card));
         }
-        if let (true, false, Some(ms)) = (is_new, self.pointer, leaves) {
+        if let (true, false, Some(ms)) = (is_new, self.pointer || self.keyboard, leaves) {
             effects.push(Effect::Start(Clock::Card, ms));
         }
         effects
@@ -148,6 +155,9 @@ impl Machine {
 
     pub fn pointer_out(&mut self) -> Vec<Effect> {
         self.pointer = false;
+        if self.keyboard {
+            return Vec::new();
+        }
         match self.shown {
             Shown::Swell => {
                 let small = self.small();
@@ -165,8 +175,8 @@ impl Machine {
     pub fn rang(&mut self, clock: Clock) -> Vec<Effect> {
         match (clock, self.shown) {
             (Clock::Dwell, Shown::Swell) => vec![self.show(Shown::List)],
-            (Clock::Leave, Shown::List) if !self.pointer => self.close_list(),
-            (Clock::Card, Shown::Card) if !self.pointer => match self.open_card().map(|card| card.id.clone()) {
+            (Clock::Leave, Shown::List) if !self.pointer && !self.keyboard => self.close_list(),
+            (Clock::Card, Shown::Card) if !self.pointer && !self.keyboard => match self.open_card().map(|card| card.id.clone()) {
                 Some(id) => {
                     self.closed = Some(id.clone());
                     let small = self.small();
@@ -195,8 +205,51 @@ impl Machine {
         }
     }
 
+    /// Opened or closed by the reader's system-wide shortcut.
+    /// `allow_empty_list` is false in `"nothing"` mode so pressing the shortcut does not open an
+    /// empty list that contradicts the folded mark/count pill.
+    pub fn toggle_keyboard(&mut self, allow_empty_list: bool) -> Vec<Effect> {
+        if self.keyboard && matches!(self.shown, Shown::List | Shown::Card) {
+            return self.fold();
+        }
+        if self.shown == Shown::Card && self.open_card().is_some() {
+            self.keyboard = true;
+            return vec![Effect::Stop(Clock::Card), self.show(Shown::Card)];
+        }
+        if self.view.list.is_some() {
+            self.keyboard = true;
+            return vec![Effect::Stop(Clock::Dwell), Effect::Stop(Clock::Leave), self.show(Shown::List)];
+        }
+        if self.open_card().is_some() {
+            self.keyboard = true;
+            return vec![Effect::Stop(Clock::Dwell), Effect::Stop(Clock::Leave), Effect::Stop(Clock::Card), self.show(Shown::Card)];
+        }
+        if allow_empty_list && self.view.mark.is_none() {
+            self.keyboard = true;
+            return vec![Effect::Stop(Clock::Dwell), Effect::Stop(Clock::Leave), self.show(Shown::List)];
+        }
+        Vec::new()
+    }
+
+    /// The keyboard-opened panel lost focus because the reader clicked outside it.
+    pub fn resign_keyboard(&mut self) -> Vec<Effect> {
+        if !self.keyboard {
+            return Vec::new();
+        }
+        self.keyboard = false;
+        match self.shown {
+            Shown::List => self.close_list(),
+            Shown::Card => match self.open_card().and_then(|card| card.leaves_after_ms) {
+                Some(ms) if !self.pointer => vec![Effect::Start(Clock::Card, ms)],
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
+    }
+
     /// The reader put it away.
     pub fn fold(&mut self) -> Vec<Effect> {
+        self.keyboard = false;
         match self.shown {
             Shown::Card => {
                 let id = self.open_card().map(|card| card.id.clone());
@@ -208,10 +261,127 @@ impl Machine {
             }
             Shown::List => {
                 self.pointer = false;
-                vec![Effect::Stop(Clock::Leave), self.show(Shown::Folded)]
+                let small = self.small();
+                vec![Effect::Stop(Clock::Leave), self.show(small)]
             }
             _ => Vec::new(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyInput {
+    Escape,
+    Up,
+    Down,
+    Enter,
+    Digit(u8),
+    Char(char),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyOutcome {
+    Fold,
+    SelectRow(usize),
+    Trigger(Action),
+    Ignored,
+}
+
+/// Clamp a keyboard selection index when the list shrinks, clearing it when empty.
+pub fn clamp_selected(selected: Option<usize>, len: usize) -> Option<usize> {
+    if len == 0 {
+        None
+    } else {
+        selected.map(|index| index.min(len - 1))
+    }
+}
+
+/// Map a macOS key event into a `KeyInput`, rejecting Command, Control, and Option chords so
+/// system or app shortcuts like Cmd+A or Cmd+D never trigger island actions.
+pub fn decode_key(key_code: u16, chars: Option<&str>, shift: bool, has_command_modifier: bool) -> Option<KeyInput> {
+    if has_command_modifier {
+        return None;
+    }
+    match key_code {
+        53 => Some(KeyInput::Escape),
+        126 => Some(KeyInput::Up),
+        125 => Some(KeyInput::Down),
+        36 | 76 => Some(KeyInput::Enter),
+        48 => Some(if shift { KeyInput::Up } else { KeyInput::Down }),
+        _ => {
+            let ch = chars?.chars().next()?;
+            if let Some(digit) = ch.to_digit(10).filter(|&d| (1..=9).contains(&d)) {
+                Some(KeyInput::Digit(digit as u8))
+            } else if ch.is_ascii_alphabetic() {
+                Some(KeyInput::Char(ch))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// What a key press does on the open island panel. Pure so every platform tests it.
+/// `card_ready` reflects `Guard::takes_press`: while false, card actions are ignored so a newly
+/// shown or swapped permission card cannot catch an input meant for what was there moments earlier.
+pub fn handle_key(shown: Shown, view: &View, selected: Option<usize>, key: KeyInput, card_ready: bool) -> KeyOutcome {
+    if key == KeyInput::Escape && matches!(shown, Shown::List | Shown::Card) {
+        return KeyOutcome::Fold;
+    }
+    match shown {
+        Shown::List => {
+            let rows = view.list.as_ref().map_or(&[][..], |list| list.rows.as_slice());
+            let selected = clamp_selected(selected, rows.len());
+            match key {
+                KeyInput::Digit(d @ 1..=9) => rows
+                    .get((d - 1) as usize)
+                    .map_or(KeyOutcome::Ignored, |row| KeyOutcome::Trigger(Action { card: None, action: row.id.clone() })),
+                KeyInput::Down if !rows.is_empty() => KeyOutcome::SelectRow(selected.map_or(0, |index| (index + 1) % rows.len())),
+                KeyInput::Up if !rows.is_empty() => KeyOutcome::SelectRow(selected.map_or(rows.len() - 1, |index| (index + rows.len() - 1) % rows.len())),
+                KeyInput::Enter => rows
+                    .get(selected.unwrap_or(0))
+                    .map_or(KeyOutcome::Ignored, |row| KeyOutcome::Trigger(Action { card: None, action: row.id.clone() })),
+                KeyInput::Char('o' | 'O') => KeyOutcome::Trigger(Action { card: None, action: "overview".into() }),
+                KeyInput::Char('n' | 'N') => KeyOutcome::Trigger(Action { card: None, action: "newSession".into() }),
+                _ => KeyOutcome::Ignored,
+            }
+        }
+        Shown::Card => {
+            if !card_ready {
+                return KeyOutcome::Ignored;
+            }
+            let Some(card) = &view.card else { return KeyOutcome::Ignored };
+            if matches!(key, KeyInput::Char('o' | 'O')) {
+                return KeyOutcome::Trigger(Action { card: Some(card.id.clone()), action: "open".into() });
+            }
+            if card.sending.is_some() {
+                return KeyOutcome::Ignored;
+            }
+            match key {
+                KeyInput::Digit(d @ 1..=9) if card.stacked => card
+                    .buttons
+                    .get((d - 1) as usize)
+                    .map_or(KeyOutcome::Ignored, |button| KeyOutcome::Trigger(Action { card: Some(card.id.clone()), action: button.id.clone() })),
+                KeyInput::Enter => card
+                    .buttons
+                    .iter()
+                    .find(|button| button.solid)
+                    .or_else(|| (card.buttons.len() == 1).then(|| &card.buttons[0]))
+                    .map_or(KeyOutcome::Ignored, |button| KeyOutcome::Trigger(Action { card: Some(card.id.clone()), action: button.id.clone() })),
+                KeyInput::Char('a' | 'A') => card
+                    .buttons
+                    .iter()
+                    .find(|button| button.id == "allow")
+                    .map_or(KeyOutcome::Ignored, |button| KeyOutcome::Trigger(Action { card: Some(card.id.clone()), action: button.id.clone() })),
+                KeyInput::Char('d' | 'D') => card
+                    .buttons
+                    .iter()
+                    .find(|button| button.id == "deny")
+                    .map_or(KeyOutcome::Ignored, |button| KeyOutcome::Trigger(Action { card: Some(card.id.clone()), action: button.id.clone() })),
+                _ => KeyOutcome::Ignored,
+            }
+        }
+        _ => KeyOutcome::Ignored,
     }
 }
 
@@ -354,5 +524,123 @@ mod tests {
         let mut island = Machine::default();
         island.tell(view(Some(Tone::Waiting), Some(card("a", None))));
         assert_eq!(shows(&island.tell(View::default())), Some(Shown::Rest));
+    }
+
+    #[test]
+    fn keyboard_toggle_opens_the_list_even_from_rest_and_stays_open_when_the_pointer_leaves() {
+        let mut island = Machine::default();
+        assert_eq!(shows(&island.toggle_keyboard(true)), Some(Shown::List));
+        assert!(island.is_keyboard());
+        assert!(island.pointer_out().is_empty());
+        assert_eq!(shows(&island.toggle_keyboard(true)), Some(Shown::Rest));
+        assert!(!island.is_keyboard());
+
+        island.tell(view(Some(Tone::Working), None));
+        assert_eq!(shows(&island.toggle_keyboard(true)), Some(Shown::List));
+        assert_eq!(shows(&island.resign_keyboard()), Some(Shown::Folded));
+        assert!(!island.is_keyboard());
+    }
+
+    #[test]
+    fn keyboard_toggle_does_not_open_an_empty_list_when_nothing_mode_hides_session_names() {
+        let mut island = Machine::default();
+        island.tell(View { mark: Some(Tone::Working), count: 2, card: None, list: None });
+        assert!(island.toggle_keyboard(false).is_empty());
+        assert!(!island.is_keyboard());
+        assert_eq!(island.shown, Shown::Folded);
+        // Even with allow_empty_list=true, an active mark without a list must not show "No active sessions".
+        assert!(island.toggle_keyboard(true).is_empty());
+        assert_eq!(island.shown, Shown::Folded);
+
+        // A privacy-redacted card in "nothing" mode still takes keyboard focus when toggled.
+        island.tell(View { mark: Some(Tone::Waiting), count: 1, card: Some(card("c1", None)), list: None });
+        assert_eq!(shows(&island.toggle_keyboard(false)), Some(Shown::Card));
+        assert!(island.is_keyboard());
+    }
+
+    #[test]
+    fn keyboard_selection_clamps_when_rows_shrink_and_modifier_chords_are_ignored() {
+        use super::super::model::Row;
+        let row = |id: &str| Row { id: id.into(), agent: "codex".into(), title: id.into(), project: "app".into(), state: "Working".into(), tone: Tone::Working, since: None };
+        let shrunk = View {
+            mark: Some(Tone::Working),
+            count: 2,
+            card: None,
+            list: Some(List { word: "2 working".into(), tone: Tone::Working, note: None, rows: vec![row("s1"), row("s2")] }),
+        };
+        assert_eq!(clamp_selected(Some(4), 2), Some(1));
+        assert_eq!(clamp_selected(Some(0), 0), None);
+        assert_eq!(handle_key(Shown::List, &shrunk, Some(4), KeyInput::Enter, true), KeyOutcome::Trigger(Action { card: None, action: "s2".into() }));
+        assert_eq!(handle_key(Shown::List, &shrunk, Some(4), KeyInput::Down, true), KeyOutcome::SelectRow(0));
+        assert_eq!(handle_key(Shown::List, &shrunk, Some(4), KeyInput::Up, true), KeyOutcome::SelectRow(0));
+
+        // Command, Control, and Option chords are rejected before reaching handle_key.
+        assert_eq!(decode_key(0, Some("a"), false, true), None);
+        assert_eq!(decode_key(2, Some("d"), false, true), None);
+        assert_eq!(decode_key(18, Some("1"), false, true), None);
+        assert_eq!(decode_key(53, None, false, true), None);
+        assert_eq!(decode_key(0, Some("a"), false, false), Some(KeyInput::Char('a')));
+        assert_eq!(decode_key(18, Some("1"), false, false), Some(KeyInput::Digit(1)));
+        assert_eq!(decode_key(48, None, true, false), Some(KeyInput::Up));
+    }
+
+    #[test]
+    fn keyboard_card_actions_respect_the_anti_accidental_approval_guard() {
+        use super::super::model::Button;
+        let start = Instant::now();
+        let mut guard = Guard::default();
+        guard.shows(Some("c1"), start);
+
+        let mut approval = card("c1", None);
+        approval.buttons = vec![Button { id: "deny".into(), label: "Deny".into(), solid: false }, Button { id: "allow".into(), label: "Allow".into(), solid: true }];
+        let card_view = View { mark: Some(Tone::Waiting), count: 1, card: Some(approval), list: None };
+
+        // Inside the 400ms guard window: Allow, Deny, and Open are ignored, while Escape still folds.
+        let too_soon = guard.takes_press(start + Duration::from_millis(100));
+        assert!(!too_soon);
+        assert_eq!(handle_key(Shown::Card, &card_view, None, KeyInput::Enter, too_soon), KeyOutcome::Ignored);
+        assert_eq!(handle_key(Shown::Card, &card_view, None, KeyInput::Char('a'), too_soon), KeyOutcome::Ignored);
+        assert_eq!(handle_key(Shown::Card, &card_view, None, KeyInput::Char('d'), too_soon), KeyOutcome::Ignored);
+        assert_eq!(handle_key(Shown::Card, &card_view, None, KeyInput::Char('o'), too_soon), KeyOutcome::Ignored);
+        assert_eq!(handle_key(Shown::Card, &card_view, None, KeyInput::Escape, too_soon), KeyOutcome::Fold);
+
+        // Once the guard window elapses, keyboard card actions proceed normally.
+        let ready = guard.takes_press(start + GUARD);
+        assert!(ready);
+        assert_eq!(handle_key(Shown::Card, &card_view, None, KeyInput::Enter, ready), KeyOutcome::Trigger(Action { card: Some("c1".into()), action: "allow".into() }));
+    }
+
+    #[test]
+    fn keyboard_shortcuts_open_rows_navigate_and_answer_cards() {
+        use super::super::model::{Button, Row};
+        let row = |id: &str| Row { id: id.into(), agent: "codex".into(), title: id.into(), project: "app".into(), state: "Working".into(), tone: Tone::Working, since: None };
+        let list_view = View {
+            mark: Some(Tone::Working),
+            count: 2,
+            card: None,
+            list: Some(List { word: "2 working".into(), tone: Tone::Working, note: None, rows: vec![row("s1"), row("s2")] }),
+        };
+        assert_eq!(handle_key(Shown::List, &list_view, None, KeyInput::Digit(1), true), KeyOutcome::Trigger(Action { card: None, action: "s1".into() }));
+        assert_eq!(handle_key(Shown::List, &list_view, None, KeyInput::Digit(2), true), KeyOutcome::Trigger(Action { card: None, action: "s2".into() }));
+        assert_eq!(handle_key(Shown::List, &list_view, None, KeyInput::Digit(3), true), KeyOutcome::Ignored);
+        assert_eq!(handle_key(Shown::List, &list_view, None, KeyInput::Down, true), KeyOutcome::SelectRow(0));
+        assert_eq!(handle_key(Shown::List, &list_view, Some(0), KeyInput::Down, true), KeyOutcome::SelectRow(1));
+        assert_eq!(handle_key(Shown::List, &list_view, Some(1), KeyInput::Enter, true), KeyOutcome::Trigger(Action { card: None, action: "s2".into() }));
+        assert_eq!(handle_key(Shown::List, &list_view, None, KeyInput::Char('o'), true), KeyOutcome::Trigger(Action { card: None, action: "overview".into() }));
+        assert_eq!(handle_key(Shown::List, &list_view, None, KeyInput::Char('n'), true), KeyOutcome::Trigger(Action { card: None, action: "newSession".into() }));
+        assert_eq!(handle_key(Shown::List, &list_view, None, KeyInput::Escape, true), KeyOutcome::Fold);
+
+        let mut approval = card("c1", None);
+        approval.buttons = vec![Button { id: "deny".into(), label: "Deny".into(), solid: false }, Button { id: "allow".into(), label: "Allow".into(), solid: true }];
+        let card_view = View { mark: Some(Tone::Waiting), count: 1, card: Some(approval), list: None };
+        assert_eq!(handle_key(Shown::Card, &card_view, None, KeyInput::Enter, true), KeyOutcome::Trigger(Action { card: Some("c1".into()), action: "allow".into() }));
+        assert_eq!(handle_key(Shown::Card, &card_view, None, KeyInput::Char('d'), true), KeyOutcome::Trigger(Action { card: Some("c1".into()), action: "deny".into() }));
+        assert_eq!(handle_key(Shown::Card, &card_view, None, KeyInput::Char('o'), true), KeyOutcome::Trigger(Action { card: Some("c1".into()), action: "open".into() }));
+
+        let mut stacked = card("c2", None);
+        stacked.stacked = true;
+        stacked.buttons = vec![Button { id: "0".into(), label: "First".into(), solid: false }, Button { id: "1".into(), label: "Second".into(), solid: false }];
+        let stacked_view = View { mark: Some(Tone::Waiting), count: 1, card: Some(stacked), list: None };
+        assert_eq!(handle_key(Shown::Card, &stacked_view, None, KeyInput::Digit(2), true), KeyOutcome::Trigger(Action { card: Some("c2".into()), action: "1".into() }));
     }
 }

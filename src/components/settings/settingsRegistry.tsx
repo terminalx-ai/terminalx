@@ -1229,6 +1229,30 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.island" },
   }),
   defineSetting({
+    id: "notifications.island.needsYou", section: "notifications", title: "Needs you", macOnly: true,
+    description: "Sessions waiting for your approval, answer or attention in the island.",
+    searchTerms: ["island", "notch", "dynamic island", "needs you", "approval", "waiting", "sessions"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.islandShowNeedsYou" }, layout: "content",
+  }),
+  defineSetting({
+    id: "notifications.island.running", section: "notifications", title: "Running sessions", macOnly: true,
+    description: "Sessions where an agent is working in the island.",
+    searchTerms: ["island", "notch", "dynamic island", "running", "working", "sessions"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.islandShowRunning" }, layout: "content",
+  }),
+  defineSetting({
+    id: "notifications.island.recentCompleted", section: "notifications", title: "Recently completed sessions", macOnly: true,
+    description: "Sessions that finished recently, ready to open from the island.",
+    searchTerms: ["island", "notch", "dynamic island", "completed", "finished", "recent", "done", "sessions"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.islandShowRecentCompleted" }, layout: "content",
+  }),
+  defineSetting({
+    id: "notifications.island.issues", section: "notifications", title: "Autopilot issues and tickets", macOnly: true,
+    description: "Stopped Linear and GitHub Autopilot tickets waiting for you in the island.",
+    searchTerms: ["island", "notch", "dynamic island", "linear", "tickets", "issues", "autopilot", "stopped"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.islandShowIssues" }, layout: "content",
+  }),
+  defineSetting({
     id: "general.sounds", section: "notifications", title: "Sounds",
     description: "A short tone when an agent finishes or needs you.",
     searchTerms: ["mute", "silence", "noise", "quiet", "notifications", "general", "sounds", "completion", "sound", "volume", "chime", "audio", "bell"], scope: "user",
@@ -1690,6 +1714,12 @@ export const SETTINGS_ROWS = [
     description: "Show or hide the floating chat window from any app.",
     searchTerms: ["shortcuts", "system-wide", "shortcut"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#floating.shortcut" }, layout: "content",
+  }),
+  defineSetting({
+    id: "shortcuts.islandToggle", section: "shortcuts", title: "Open or close the island", macOnly: true,
+    description: "Open or close the island beside the notch from any app, then press 1–9 to jump to a session.",
+    searchTerms: ["shortcuts", "system-wide", "shortcut", "island", "notch", "dynamic island", "sessions"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#island.shortcut" }, layout: "content",
   }),
   defineSetting({
     id: "shortcuts.reset", section: "shortcuts", title: "Reset shortcuts",

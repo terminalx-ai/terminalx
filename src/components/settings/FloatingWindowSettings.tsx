@@ -6,12 +6,15 @@ import { Segmented, Switch } from "@/components/ui/controls";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { bootFloating, saveFloatingSettings, useFloating } from "@/lib/floating";
+import { bootIslandShortcut, saveIslandShortcutSettings, useIslandShortcut } from "@/lib/islandShortcut";
 import { suspendHotkeys } from "@/lib/hotkeys";
-import { bindingText, chordOf, conflictOf, isMac, isModifierKey, useKeymap } from "@/lib/shortcuts";
+import { bindingText, chordOf, conflictOf, isMac, isModifierKey, useKeymap, type ShortcutId } from "@/lib/shortcuts";
 import { ChordCap, SHORTCUT_CARD, SHORTCUT_GROUP_TITLE } from "./Keycap";
 
 /** What the window's shortcut is when the reader has not chosen one; the same default the backend has. */
 export const DEFAULT_FLOATING_SHORTCUT = "alt+shift+space";
+/** What the island's shortcut is on macOS when the reader has not chosen one; the same default the backend has. */
+export const DEFAULT_ISLAND_SHORTCUT = "alt+shift+i";
 
 /** A chord the system could register for every app: it needs a modifier other than Shift. */
 function systemWideProblem(chord: string): string | null {
@@ -22,24 +25,33 @@ function systemWideProblem(chord: string): string | null {
   return null;
 }
 
-/**
- * Settings → Shortcuts → System-wide: the one shortcut that works from any
- * app. It shows and hides the floating chat window. Unlike the shortcuts
- * below it, the system registers it, so it can be refused (another app has
- * it, or the desktop does not allow it): that is said here, and the shortcut
- * can be changed or turned off.
- */
-export function SystemShortcutSection() {
-  const { status } = useFloating();
+function SystemShortcutRow({
+  dataId,
+  title,
+  description,
+  defaultShortcut,
+  ignoreAction,
+  shortcut,
+  shortcutError,
+  ready,
+  onSave,
+}: {
+  dataId: string;
+  title: string;
+  description: string;
+  defaultShortcut: string;
+  ignoreAction: ShortcutId | null;
+  shortcut: string | null;
+  shortcutError: string | null;
+  ready: boolean;
+  onSave: (shortcut: string) => Promise<void>;
+}) {
   const keymap = useKeymap();
   const [recording, setRecording] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const recorder = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
-    void bootFloating();
-  }, []);
   // The app's own shortcuts stay out of the way while keys are being recorded.
   useEffect(() => {
     if (!recording) return;
@@ -47,11 +59,11 @@ export function SystemShortcutSection() {
     return suspendHotkeys();
   }, [recording]);
 
-  const apply = async (shortcut: string) => {
+  const apply = async (nextShortcut: string) => {
     setSaving(true);
     setProblem(null);
     try {
-      await saveFloatingSettings({ shortcut });
+      await onSave(nextShortcut);
       setRecording(false);
     } catch (e) {
       setProblem(errorMessage(e));
@@ -78,17 +90,14 @@ export function SystemShortcutSection() {
     void apply(chord);
   };
 
-  const shortcut = status?.shortcut ?? null;
   // Registered for every app, it is pressed before the window's own shortcuts see it.
-  const shadowed = shortcut ? conflictOf(shortcut, "app.quickChat", keymap) : null;
+  const shadowed = shortcut ? conflictOf(shortcut, ignoreAction, keymap) : null;
   return (
-    <RegisteredSetting setting="shortcuts.systemWide"><section aria-label="System-wide shortcuts" data-testid="system-shortcuts">
-      <div className={SHORTCUT_GROUP_TITLE}>System-wide</div>
-      <div className={SHORTCUT_CARD}>
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2" data-system-shortcut="floating.toggle">
+    <div className="px-4 py-2" data-system-shortcut={dataId}>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="min-w-0 flex-1 basis-56">
-          <div className="text-body font-medium text-foreground">Show or hide the floating chat window</div>
-          <div className="mt-0.5 text-support leading-relaxed text-muted-foreground">Works from any app, whether or not TerminalX has the focus.</div>
+          <div className="text-body font-medium text-foreground">{title}</div>
+          <div className="mt-0.5 text-support leading-relaxed text-muted-foreground">{description}</div>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {recording ? (
@@ -104,14 +113,14 @@ export function SystemShortcutSection() {
             </button>
           ) : shortcut ? (
             <button type="button" onClick={() => setRecording(true)} className="flex items-center gap-1 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/40" aria-label={`Change ${bindingText(shortcut)}`} title="Click to change">
-              <ChordCap binding={shortcut} className={cn(status?.shortcutError && "text-warning")} />
+              <ChordCap binding={shortcut} className={cn(shortcutError && "text-warning")} />
             </button>
           ) : (
             <span className="text-support text-faint">Off</span>
           )}
           {!recording && (
             <>
-              <Button size="sm" variant="outline" disabled={!status || saving} onClick={() => setRecording(true)}>
+              <Button size="sm" variant="outline" disabled={!ready || saving} onClick={() => setRecording(true)}>
                 {shortcut ? "Change" : "Set"}
               </Button>
               {shortcut ? (
@@ -119,25 +128,76 @@ export function SystemShortcutSection() {
                   Turn off
                 </Button>
               ) : (
-                <Button size="sm" variant="ghost" disabled={!status || saving} onClick={() => void apply(DEFAULT_FLOATING_SHORTCUT)}>
-                  Use {bindingText(DEFAULT_FLOATING_SHORTCUT)}
+                <Button size="sm" variant="ghost" disabled={!ready || saving} onClick={() => void apply(defaultShortcut)}>
+                  Use {bindingText(defaultShortcut)}
                 </Button>
               )}
             </>
           )}
         </div>
       </div>
-      </div>
-      {(problem || status?.shortcutError) && (
+      {(problem || shortcutError) && (
         <p role="alert" className="mt-2 rounded-md bg-warning/10 px-2.5 py-1.5 text-body leading-relaxed text-warning" data-testid="system-shortcut-error">
-          {problem ?? status?.shortcutError}
+          {problem ?? shortcutError}
         </p>
       )}
-      {!problem && !status?.shortcutError && shadowed && shortcut && (
+      {!problem && !shortcutError && shadowed && shortcut && (
         <p className="mt-2 text-support leading-relaxed text-muted-foreground">
           {bindingText(shortcut)} is also “{shadowed.label}” inside TerminalX. The system-wide shortcut is pressed first, so that one will not run.
         </p>
       )}
+    </div>
+  );
+}
+
+/**
+ * Settings → Shortcuts → System-wide: shortcuts that work from any app.
+ * Unlike the shortcuts below them, the system registers them, so one can be
+ * refused (another app has it, or the desktop does not allow it): that is said
+ * here, and each shortcut can be changed or turned off.
+ */
+export function SystemShortcutSection() {
+  const { status } = useFloating();
+  const { status: islandStatus } = useIslandShortcut();
+
+  useEffect(() => {
+    void bootFloating();
+    if (isMac) void bootIslandShortcut();
+  }, []);
+
+  return (
+    <RegisteredSetting setting="shortcuts.systemWide"><section aria-label="System-wide shortcuts" data-testid="system-shortcuts">
+      <div className={SHORTCUT_GROUP_TITLE}>System-wide</div>
+      <div className={cn(SHORTCUT_CARD, "divide-y divide-border/50")}>
+        <SystemShortcutRow
+          dataId="floating.toggle"
+          title="Show or hide the floating chat window"
+          description="Works from any app, whether or not TerminalX has the focus."
+          defaultShortcut={DEFAULT_FLOATING_SHORTCUT}
+          ignoreAction="app.quickChat"
+          shortcut={status?.shortcut ?? null}
+          shortcutError={status?.shortcutError ?? null}
+          ready={!!status}
+          onSave={async (shortcut) => { await saveFloatingSettings({ shortcut }); }}
+        />
+        {isMac && (
+          <RegisteredSetting setting="shortcuts.islandToggle">
+            <div>
+              <SystemShortcutRow
+                dataId="island.toggle"
+                title="Open or close the island"
+                description="Works from any app. Press 1–9 to open a session, or Esc to close."
+                defaultShortcut={DEFAULT_ISLAND_SHORTCUT}
+                ignoreAction={null}
+                shortcut={islandStatus?.shortcut ?? null}
+                shortcutError={islandStatus?.shortcutError ?? null}
+                ready={!!islandStatus}
+                onSave={async (shortcut) => { await saveIslandShortcutSettings({ shortcut }); }}
+              />
+            </div>
+          </RegisteredSetting>
+        )}
+      </div>
     </section></RegisteredSetting>
   );
 }

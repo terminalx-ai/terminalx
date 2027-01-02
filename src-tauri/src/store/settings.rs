@@ -53,6 +53,9 @@ pub struct Settings {
     /// The floating chat window. The system-wide shortcut is registered, and
     /// the window made, by the Rust side, so these live here.
     pub floating: FloatingSettings,
+    /// The island beside the notch on macOS (`island`): its system-wide
+    /// shortcut is registered by the Rust side, so it lives here.
+    pub island: IslandSettings,
     /// Removing a workspace once its pull request has merged. The Rust side
     /// does the removing, and reads for itself which projects it is on for.
     pub merged_cleanup: MergedCleanupSettings,
@@ -1663,6 +1666,20 @@ impl Default for FloatingSettings {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IslandSettings {
+    /// The system-wide shortcut that opens and closes the island on macOS,
+    /// written as the app writes bindings (`alt+shift+i`). `None` is turned off.
+    pub shortcut: Option<String>,
+}
+
+impl Default for IslandSettings {
+    fn default() -> Self {
+        Self { shortcut: Some("alt+shift+i".into()) }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum StatusPercent {
@@ -1748,6 +1765,7 @@ impl Default for Settings {
             transcription_mute: false,
             status_bar: StatusBarSettings::default(),
             floating: FloatingSettings::default(),
+            island: IslandSettings::default(),
             merged_cleanup: MergedCleanupSettings::default(),
             work_status: WorkStatusSettings::default(),
             machine_name: None,
@@ -1798,6 +1816,7 @@ impl std::fmt::Debug for Settings {
             .field("transcription_mute", &self.transcription_mute)
             .field("status_bar", &self.status_bar)
             .field("floating", &self.floating)
+            .field("island", &self.island)
             .field("merged_cleanup", &self.merged_cleanup)
             .field("work_status", &self.work_status)
             .field("machine_name", &self.machine_name)

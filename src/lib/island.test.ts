@@ -121,7 +121,73 @@ describe("what the island says", () => {
     const sessions = [session("done", "completed"), session("s", "waiting")];
     expect(islandView(input({ sessions: sessions.slice(0, 1), news })).view).toMatchObject({ mark: "done", card: { word: "Done", note: "12m", leavesAfterMs: 5000 } });
     expect(islandView(input({ sessions, news, waits: new Map([["s/t", [wait(command("ls"))]]]) })).view.card?.word).toBe("Needs you");
-    expect(islandView(input({ sessions: sessions.slice(0, 1), news, put: new Set([newsCardId(news)]) })).view).toEqual({});
+    // Once dismissed, an unread completed session stays listed when recentCompleted is on, and clears when it is off.
+    expect(islandView(input({ sessions: sessions.slice(0, 1), news, put: new Set([newsCardId(news)]) })).view).toMatchObject({
+      mark: "done",
+      count: 1,
+      list: { word: "1 done", tone: "done", rows: [{ id: "done", state: "Done", tone: "done" }] },
+    });
+    expect(islandView(input({ sessions: sessions.slice(0, 1), news, put: new Set([newsCardId(news)]), display: { recentCompleted: false } })).view).toEqual({});
+  });
+
+  it("orders Needs you first, then running sessions, then recently completed sessions, and hides Linear issues by default", () => {
+    const now = Date.parse("2027-01-02T12:00:00Z");
+    const sessions = [
+      session("done-old", "idle", { hasMessages: true, lastMessageAt: "2027-01-01T08:00:00Z" }),
+      session("done-read", "idle", { hasMessages: true, lastMessageAt: "2027-01-02T11:30:00Z" }),
+      session("done-unread", "completed", { modified: "2027-01-02T11:45:00Z" }),
+      session("run", "in_progress"),
+      session("wait", "waiting"),
+    ];
+    const others = [
+      { id: "remote:1", agent: "claude", title: "Remote task", project: "api · dev-server", since: 1, failed: false, state: "Needs approval" },
+      { id: "ticket:lin-1", agent: "claude", title: "PRO-42 Stopped Linear ticket", project: "Autopilot", since: 2, failed: true, state: "Stopped", isIssue: true },
+    ];
+    const { view } = islandView(input({ sessions, others, now }));
+    expect(view).toMatchObject({ mark: "waiting", count: 2, list: { word: "2 need you", note: "1 working" } });
+    expect(view.list?.rows.map((row) => [row.id, row.state])).toEqual([
+      ["wait", "Needs you"],
+      ["desk:remote:1", "Needs approval"],
+      ["run", "Working"],
+      ["done-unread", "Done"],
+      ["done-read", "Done"],
+    ]);
+
+    // Turning issues on brings Linear/Autopilot tickets back; turning categories off filters them out cleanly.
+    const withIssues = islandView(input({ sessions, others, now, display: { issues: true } })).view;
+    expect(withIssues.count).toBe(3);
+    expect(withIssues.list?.rows.map((row) => row.id)).toContain("desk:ticket:lin-1");
+
+    const runningOnly = islandView(input({ sessions, others, now, display: { needsYou: false, recentCompleted: false, issues: false } })).view;
+    expect(runningOnly).toMatchObject({ mark: "working", count: 1, list: { word: "1 working", rows: [{ id: "run", state: "Working" }] } });
+    expect(runningOnly.card).toBeUndefined();
+  });
+
+  it("keeps recently completed read sessions in the shortcut list without lighting the folded notch pill", () => {
+    const now = Date.parse("2027-01-02T12:00:00Z");
+    const sessions = [session("done-read", "idle", { hasMessages: true, lastMessageAt: "2027-01-02T11:30:00Z" })];
+    const { view } = islandView(input({ sessions, now }));
+    expect(view.mark).toBeUndefined();
+    expect(view.list).toMatchObject({ word: "1 done", tone: "done", rows: [{ id: "done-read", state: "Done" }] });
+  });
+
+  it("never leaks stopped Autopilot or ticket-backed local sessions into recently completed rows or duplicates them", () => {
+    const now = Date.parse("2027-01-02T12:00:00Z");
+    const sessions = [
+      session("auto-session", "completed", { modified: "2027-01-02T11:50:00Z" }),
+      session("ticket-session", "completed", { modified: "2027-01-02T11:40:00Z" }),
+      session("normal-done", "completed", { modified: "2027-01-02T11:30:00Z" }),
+    ];
+    const others = [
+      { id: "auto-session", agent: "codex", title: "Autopilot stop", project: "storefront · Autopilot", since: 1, failed: true, state: "Stopped", isIssue: true, sessionIds: ["auto-session"] },
+      { id: "ticket:lin-1", agent: "claude", title: "PRO-42 Stopped ticket", project: "Autopilot", since: 2, failed: true, state: "Stopped", isIssue: true, sessionIds: ["ticket-session"] },
+    ];
+    const hidden = islandView(input({ sessions, others, now })).view;
+    expect(hidden.list?.rows.map((row) => row.id)).toEqual(["normal-done"]);
+    expect(hidden).toMatchObject({ mark: "done", count: 1 });
+
+    const shown = islandView(input({ sessions, others, now, display: { issues: true } })).view;
+    expect(shown.list?.rows.map((row) => row.id)).toEqual(["normal-done", "desk:auto-session", "desk:ticket:lin-1"]);
   });
 
   it("lets no folded request hide another, in the same tab or in another tab of its session", () => {

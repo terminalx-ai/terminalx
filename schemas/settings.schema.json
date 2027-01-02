@@ -541,6 +541,19 @@
       },
       "type": "object"
     },
+    "island": {
+      "additionalProperties": false,
+      "properties": {
+        "shortcut": {
+          "description": "Open or close the island beside the notch from any app, then press 1–9 to jump to a session.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "linearApiKey": {
       "description": "Connect Linear with OAuth or a personal API key for Linear issues.",
       "type": [
@@ -1467,6 +1480,22 @@
             "off"
           ],
           "type": "string"
+        },
+        "islandShowIssues": {
+          "description": "Stopped Linear and GitHub Autopilot tickets waiting for you in the island.",
+          "type": "boolean"
+        },
+        "islandShowNeedsYou": {
+          "description": "Sessions waiting for your approval, answer or attention in the island.",
+          "type": "boolean"
+        },
+        "islandShowRecentCompleted": {
+          "description": "Sessions that finished recently, ready to open from the island.",
+          "type": "boolean"
+        },
+        "islandShowRunning": {
+          "description": "Sessions where an agent is working in the island.",
+          "type": "boolean"
         },
         "linkActions": {
           "description": "The menu of a link lists TerminalX’s browser and your own.",

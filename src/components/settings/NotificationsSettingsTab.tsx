@@ -17,6 +17,18 @@ import { CompletionSoundControl } from "./GeneralBehaviorSettings";
 import { SettingsCardGroup, SettingsCardRow, SettingsSelect } from "./SettingsCard";
 import { RegisteredSetting } from "./settingsRegistry";
 
+/** What the island beside the notch can display, in the order rows appear. */
+const ISLAND_DISPLAY_ROWS: {
+  setting: "notifications.island.needsYou" | "notifications.island.running" | "notifications.island.recentCompleted" | "notifications.island.issues";
+  key: "islandShowNeedsYou" | "islandShowRunning" | "islandShowRecentCompleted" | "islandShowIssues";
+  label: string;
+}[] = [
+  { setting: "notifications.island.needsYou", key: "islandShowNeedsYou", label: "Needs you" },
+  { setting: "notifications.island.running", key: "islandShowRunning", label: "Running sessions" },
+  { setting: "notifications.island.recentCompleted", key: "islandShowRecentCompleted", label: "Recently completed sessions" },
+  { setting: "notifications.island.issues", key: "islandShowIssues", label: "Autopilot issues and tickets" },
+];
+
 /** What a phone can be told about, in the order of how much it needs the person. */
 const MOBILE_PUSH_KIND_ROWS: { key: MobilePushKindKey; label: string }[] = [
   { key: "question", label: "An agent asks a question" },
@@ -108,6 +120,23 @@ export function NotificationsSettingsTab() {
             </SettingsSelect>
           }
         />}
+        {isMac && ISLAND_DISPLAY_ROWS.map((row) => (
+          <RegisteredSetting key={row.key} setting={row.setting}>
+            <SettingsCardRow
+              className="py-2.5 ps-8"
+              disabled={prefs.island === "off"}
+              label={<span className="font-normal">{row.label}</span>}
+              control={
+                <Switch
+                  aria-label={`Island: ${row.label}`}
+                  checked={prefs[row.key]}
+                  disabled={prefs.island === "off"}
+                  onCheckedChange={(checked) => setPrefs({ [row.key]: checked })}
+                />
+              }
+            />
+          </RegisteredSetting>
+        ))}
         <RegisteredSetting
           setting="notifications.readyToMerge"
           control={

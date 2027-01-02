@@ -202,6 +202,7 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
     whole("floating.retentionDays", 0, super::MAX_RETENTION_DAYS, "expected days from 0 to 3650"),
     // Turned off is written as null, and null is not "use the default".
     Constraint { key: "floating.shortcut", rule: Rule::StringOrNull, why: "expected a string" },
+    Constraint { key: "island.shortcut", rule: Rule::StringOrNull, why: "expected a string" },
     // PRO-487: where a machine listens, and whether public callers are answered. Unset until someone chooses.
     Constraint { key: "machines.listen", rule: Rule::KnownWords(&["relay", "tailscale", "lan", "all"]), why: "expected one of relay, tailscale, lan or all" },
     Constraint { key: "machines.allowPublic", rule: Rule::BoolOrNull, why: "expected true or false" },

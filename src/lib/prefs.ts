@@ -134,6 +134,14 @@ export interface Prefs {
   readyToMergeNotifications: boolean;
   /** The island beside the notch, and how much it says. macOS only; elsewhere it is kept and does nothing. */
   island: "everything" | "sessionName" | "nothing" | "off";
+  /** Show running sessions in the island. */
+  islandShowRunning: boolean;
+  /** Show sessions that need approval, an answer, or attention in the island. */
+  islandShowNeedsYou: boolean;
+  /** Show recently completed sessions in the island. */
+  islandShowRecentCompleted: boolean;
+  /** Show stopped Autopilot issues and Linear/GitHub tickets in the island. */
+  islandShowIssues: boolean;
   animations: boolean;
   fontScale: "sm" | "md" | "lg";
   /** App-wide webview zoom percentage (50–300 in 10% steps, PRO-165). */
@@ -389,6 +397,10 @@ const DEFAULTS: Prefs = {
   mentionNotifications: true,
   readyToMergeNotifications: true,
   island: "everything",
+  islandShowRunning: true,
+  islandShowNeedsYou: true,
+  islandShowRecentCompleted: true,
+  islandShowIssues: false,
   animations: true,
   fontScale: "md",
   appZoom: 100,
@@ -623,6 +635,10 @@ function load(legacyOnly = false): Prefs {
     prefs.followUps = prefs.followUps === "hold" ? "hold" : "now";
     prefs.sendKey = prefs.sendKey === "mod+enter" ? "mod+enter" : "enter";
     prefs.island = prefs.island === "sessionName" || prefs.island === "nothing" || prefs.island === "off" ? prefs.island : "everything";
+    prefs.islandShowRunning = prefs.islandShowRunning !== false;
+    prefs.islandShowNeedsYou = prefs.islandShowNeedsYou !== false;
+    prefs.islandShowRecentCompleted = prefs.islandShowRecentCompleted !== false;
+    prefs.islandShowIssues = prefs.islandShowIssues === true;
     prefs.completionSound = isCompletionSoundId(prefs.completionSound) ? prefs.completionSound : (prefs.sounds === false ? "none" : DEFAULT_COMPLETION_SOUND);
     prefs.soundVolume = typeof prefs.soundVolume === "number" && Number.isFinite(prefs.soundVolume)
       ? Math.max(0, Math.min(100, Math.round(prefs.soundVolume)))
