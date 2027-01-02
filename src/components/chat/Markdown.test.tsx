@@ -6,6 +6,8 @@ import { fs, type LocalPathInfo } from "@/lib/api";
 import { openBrowserPage, openBrowserTab } from "@/lib/browser";
 import { openPanelFile } from "@/lib/editors";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
+import * as codexCitations from "@/lib/codexCitations";
+import * as textLinksMod from "@terminalx/portable/textLinks";
 import { codePlugin, Markdown } from "./Markdown";
 import { setPrefs } from "@/lib/prefs";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -22,6 +24,7 @@ const context = { sessionId: "render-origin", cwd: "/workspace" };
 const textFile = (path: string, rel: string): LocalPathInfo => ({ path, root: path.slice(0, -rel.length - 1), rel, kind: "file", text: true });
 
 beforeEach(() => {
+  if (!Element.prototype.scrollTo) Element.prototype.scrollTo = () => {};
   vi.clearAllMocks();
   setPrefs({ linkBrowser: "system" });
   vi.mocked(fs.inspectPath).mockImplementation(async (_base, path) => path.startsWith("/")
@@ -440,3 +443,101 @@ it("stops colouring a long block of code when it leaves the screen, and finishes
   await new Promise((done) => setTimeout(done, 1_000));
   expect(end("leaves")).toHaveLength(1);
 }, 12_000);
+
+describe("streaming open code fence fast path", () => {
+  it("renders a streaming open code fence directly without re-running completeStreamingMarkdown on appends and transitions cleanly on close", async () => {
+    const completeSpy = vi.spyOn(codexCitations, "completeStreamingMarkdown");
+    const intro = "Here is the implementation:\n\n";
+    const { container, rerender } = render(
+      <Markdown text={`${intro}\`\`\`typescript\nconst line0 = 0;\n`} streaming linkContext={context} />,
+    );
+    expect(container.querySelector('[data-streamdown="code-block-header"]')?.textContent).toContain("typescript");
+    expect(container.querySelector("pre code")?.textContent).toBe("const line0 = 0;");
+    expect(screen.getByText("Here is the implementation:")).toBeTruthy();
+
+    // Settled prose above the open fence is rendered statically once; appending code lines
+    // must NOT invoke completeStreamingMarkdown (remend) or re-mount the prose paragraph.
+    const proseEl = screen.getByText("Here is the implementation:");
+    completeSpy.mockClear();
+    let acc = `${intro}\`\`\`typescript\nconst line0 = 0;\n`;
+    for (let i = 1; i <= 10; i++) {
+      acc += `const line${i} = ${i};\n`;
+      rerender(<Markdown text={acc} streaming linkContext={context} />);
+    }
+    expect(completeSpy).not.toHaveBeenCalled();
+    expect(screen.getByText("Here is the implementation:")).toBe(proseEl);
+    expect(container.querySelector("pre code")?.textContent).toContain("const line10 = 10;");
+
+    // Once the closing fence arrives, it hands back cleanly to full Streamdown rendering.
+    const closed = `${acc}\`\`\`\n`;
+    rerender(<Markdown text={closed} streaming linkContext={context} />);
+    expect(completeSpy).toHaveBeenCalled();
+    expect(container.querySelector("pre code")?.textContent).toContain("const line10 = 10;");
+
+    // Flipping streaming -> false produces the identical settled code block.
+    rerender(<Markdown text={closed} streaming={false} linkContext={context} />);
+    expect(container.querySelector('[data-streamdown="code-block-header"]')?.textContent).toContain("typescript");
+    expect(container.querySelector("pre code")?.textContent).toContain("const line10 = 10;");
+    completeSpy.mockRestore();
+  });
+
+  it("detects URLs incrementally while a streaming open code fence grows and skips textLinks when absent", async () => {
+    const textLinksSpy = vi.spyOn(textLinksMod, "textLinks");
+    const hasLinkSpy = vi.spyOn(textLinksMod, "hasTextLink");
+
+    const prefix = "```ts\nconst a = 1;\n";
+    const { rerender } = render(<Markdown text={prefix} streaming linkContext={context} />);
+    expect(screen.queryByRole("link")).toBeNull();
+    // No URLs in code: LinkedCode Part skips textLinks completely.
+    expect(textLinksSpy).not.toHaveBeenCalled();
+
+    // Appending a URL split across two frames is still detected and rendered as a clickable link.
+    rerender(<Markdown text={`${prefix}const docs = "htt`} streaming linkContext={context} />);
+    expect(screen.queryByRole("link")).toBeNull();
+
+    rerender(<Markdown text={`${prefix}const docs = "https://example.test/docs";\n`} streaming linkContext={context} />);
+    const link = await screen.findByRole("link", { name: "https://example.test/docs" });
+    fireEvent.click(link);
+    expect(openUrl).toHaveBeenCalledWith("https://example.test/docs");
+
+    // Once a URL is confirmed on a completed line, further appended lines skip hasTextLink re-scans.
+    hasLinkSpy.mockClear();
+    rerender(<Markdown text={`${prefix}const docs = "https://example.test/docs";\nconst b = 2;\n`} streaming linkContext={context} />);
+    expect(hasLinkSpy).not.toHaveBeenCalled();
+    expect(screen.getByRole("link", { name: "https://example.test/docs" })).toBeTruthy();
+
+    textLinksSpy.mockRestore();
+    hasLinkSpy.mockRestore();
+  });
+
+  it("respects webLinksOnly inside a streaming open code fence", () => {
+    render(
+      <Markdown
+        text={"```text\nfile:///Applications/Terminal.app\nhttps://example.test/docs\n"}
+        streaming
+        webLinksOnly
+        linkContext={context}
+      />,
+    );
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  it("renders streaming diff and mermaid open fences cleanly as code and keeps list/blockquote fences in Streamdown", () => {
+    const { container, rerender } = render(
+      <Markdown text={"```diff\n-const oldVal = 1;\n+const newVal = 2;\n"} streaming linkContext={context} />,
+    );
+    expect(container.querySelector('[data-streamdown="code-block-header"]')?.textContent).toContain("diff");
+    expect(container.querySelector("pre code")?.textContent).toContain("+const newVal = 2;");
+
+    rerender(<Markdown text={"```mermaid\ngraph TD\n  A --> B\n"} streaming linkContext={context} />);
+    expect(container.querySelector('[data-streamdown="code-block-header"]')?.textContent).toContain("mermaid");
+    expect(container.querySelector("pre code")?.textContent).toContain("A --> B");
+
+    // Fences inside lists and blockquotes stay in Streamdown so their container markup renders intact.
+    rerender(<Markdown text={"- item\n  ```ts\n  const x = 1;\n"} streaming linkContext={context} />);
+    expect(container.querySelector("ul li pre code")?.textContent).toContain("const x = 1;");
+
+    rerender(<Markdown text={"> ```ts\n> const y = 2;\n"} streaming linkContext={context} />);
+    expect(container.querySelector("blockquote pre code")?.textContent).toContain("const y = 2;");
+  });
+});
