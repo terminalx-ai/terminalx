@@ -1280,3 +1280,234 @@ describe("harness list refresh semantics", () => {
     expect(mocks.invoke).toHaveBeenCalledWith("list_harnesses");
   });
 });
+
+describe("O(1) session lookup helpers and incremental activity sync parity", () => {
+  it("keeps getSessionById and hasLiveTab in sync across active, archived, updated, and removed sessions", async () => {
+    const s1: SessionEntry = {
+      ...attached,
+      id: "lookup/1",
+      archived: false,
+      tabs: [
+        { ...attached.tabs[0], id: "tab-a", status: "idle" },
+        { ...attached.tabs[0], id: "tab-b", status: "in_progress" },
+      ],
+    };
+    const s2: SessionEntry = {
+      ...attached,
+      id: "lookup/2",
+      archived: true,
+      tabs: [{ ...attached.tabs[0], id: "tab-archived", status: "idle" }],
+    };
+
+    sessions.upsertSession(s1);
+    sessions.upsertSession(s2);
+
+    expect(sessions.getSessionById("lookup/1")).toMatchObject({ id: "lookup/1" });
+    expect(sessions.getSessionById("lookup/2")).toMatchObject({ id: "lookup/2", archived: true });
+    expect(sessions.getSessionById("missing")).toBeUndefined();
+
+    // Active and archived sessions both report their existing tabs as live, matching liveTab semantics.
+    expect(sessions.hasLiveTab("lookup/1", "tab-a")).toBe(true);
+    expect(sessions.hasLiveTab("lookup/1", "tab-b")).toBe(true);
+    expect(sessions.hasLiveTab("lookup/1", "tab-missing")).toBe(false);
+    expect(sessions.hasLiveTab("lookup/2", "tab-archived")).toBe(true);
+    expect(sessions.hasLiveTab("lookup", "1/tab-a")).toBe(false);
+    expect(sessions.hasLiveTab("missing", "tab-a")).toBe(false);
+
+    // patchTab updates tab fields while keeping lookup parity.
+    sessions.patchTab("lookup/1", "tab-a", { status: "waiting" });
+    expect(sessions.getSessionById("lookup/1")?.tabs.find((t) => t.id === "tab-a")?.status).toBe("waiting");
+    expect(sessions.hasLiveTab("lookup/1", "tab-a")).toBe(true);
+
+    // patchSession removing a tab immediately reflects in hasLiveTab.
+    sessions.patchSession("lookup/1", { tabs: [s1.tabs[0]] });
+    expect(sessions.hasLiveTab("lookup/1", "tab-a")).toBe(true);
+    expect(sessions.hasLiveTab("lookup/1", "tab-b")).toBe(false);
+
+    // upsertSessions batch updates and removeSessions maintain exact index parity.
+    sessions.upsertSessions([{ ...s2, archived: false, tabs: [...s2.tabs, { ...attached.tabs[0], id: "tab-added" }] }]);
+    expect(sessions.getSessionById("lookup/2")?.archived).toBe(false);
+    expect(sessions.hasLiveTab("lookup/2", "tab-added")).toBe(true);
+
+    sessions.removeSessions(["lookup/1"]);
+    expect(sessions.getSessionById("lookup/1")).toBeUndefined();
+    expect(sessions.hasLiveTab("lookup/1", "tab-a")).toBe(false);
+    expect(sessions.getSessionById("lookup/2")).toBeDefined();
+    expect(sessions.hasLiveTab("lookup/2", "tab-archived")).toBe(true);
+  });
+
+  it("keeps idleUpdate activity identical to full scans across upsertSession, patchTab, patchSession, and removeSessions", async () => {
+    const idleUpdate = await import("./idleUpdate");
+    idleUpdate.clearTabHeldCounts();
+
+    const harnesses = ["claude", "codex", "gemini"] as const;
+    const statuses = ["idle", "in_progress", "waiting", "completed"] as const;
+    let seed = 0x51a7e123;
+    const rand = () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T,>(items: readonly T[]): T => items[Math.floor(rand() * items.length)];
+
+    let tabCounter = 1;
+    let sessionCounter = 1;
+    const seenTabs: string[] = [attached.tabs[0].id];
+
+    const assertMatchesFullScan = () => {
+      const current = sessions.getSessionStore().sessions;
+      const copy = current.slice();
+      expect(idleUpdate.hasWorkingTabs()).toBe(idleUpdate.hasWorkingTabs(copy));
+      expect(idleUpdate.isAppIdleForUpdate()).toBe(idleUpdate.isAppIdleForUpdate(copy));
+      for (const h of harnesses) {
+        expect(idleUpdate.workingTabsOf(h)).toBe(idleUpdate.workingTabsOf(h, copy));
+      }
+      for (const s of current) {
+        expect(sessions.getSessionById(s.id)).toBe(s);
+        expect(idleUpdate.sessionHeldCount(s.id)).toBe(idleUpdate.sessionHeldCount(s.id, copy));
+        for (const tab of s.tabs) {
+          expect(sessions.hasLiveTab(s.id, tab.id)).toBe(true);
+        }
+      }
+    };
+
+    try {
+      for (let step = 0; step < 200; step++) {
+        const list = sessions.getSessionStore().sessions;
+        const op = rand();
+        if (list.length < 3 || (op < 0.18 && list.length < 12)) {
+          const id = `rand-s-${sessionCounter++}`;
+          const tId = `rand-t-${tabCounter++}`;
+          seenTabs.push(tId);
+          sessions.upsertSession({
+            ...attached,
+            id,
+            archived: rand() < 0.2,
+            tabs: [{ ...attached.tabs[0], id: tId, harness: pick(harnesses), status: pick(statuses) }],
+          });
+        } else if (op < 0.5) {
+          const target = pick(list);
+          if (target.tabs.length > 0) {
+            const tab = pick(target.tabs);
+            sessions.patchTab(target.id, tab.id, {
+              status: pick(statuses),
+              harness: rand() < 0.3 ? pick(harnesses) : tab.harness,
+            });
+          }
+        } else if (op < 0.72) {
+          const target = pick(list);
+          const nextTabs = target.tabs.slice();
+          if (rand() < 0.3 && nextTabs.length > 0) {
+            nextTabs.splice(Math.floor(rand() * nextTabs.length), 1);
+          } else if (rand() < 0.4 && nextTabs.length < 3) {
+            const tId = `rand-t-${tabCounter++}`;
+            seenTabs.push(tId);
+            nextTabs.push({ ...attached.tabs[0], id: tId, harness: pick(harnesses), status: pick(statuses) });
+          }
+          if (rand() < 0.5) {
+            sessions.upsertSession({
+              ...target,
+              archived: rand() < 0.3 ? !target.archived : target.archived,
+              tabs: nextTabs,
+            });
+          } else {
+            sessions.patchSession(target.id, {
+              archived: rand() < 0.3 ? !target.archived : target.archived,
+              tabs: nextTabs,
+            });
+          }
+        } else if (op < 0.85) {
+          const tabId = pick(seenTabs);
+          idleUpdate.noteTabHeldCount(tabId, rand() < 0.4 ? 0 : 1 + Math.floor(rand() * 3));
+        } else if (op < 0.92 && list.length > 1) {
+          const target = pick(list);
+          sessions.removeSessions([target.id]);
+        } else {
+          idleUpdate.clearTabHeldCounts();
+        }
+        assertMatchesFullScan();
+      }
+    } finally {
+      idleUpdate.clearTabHeldCounts();
+    }
+  });
+
+  it("wires agentEvents liveTab and reconcileAgentEvents directly against the real sessions index", async () => {
+    const events = await import("./agentEvents");
+    await events.subscribeAgentEvents();
+
+    const active: SessionEntry = {
+      ...attached,
+      id: "e2e-active",
+      archived: false,
+      tabs: [{ ...attached.tabs[0], id: "e2e-t1", status: "idle" }],
+    };
+    const archived: SessionEntry = {
+      ...attached,
+      id: "e2e-archived",
+      archived: true,
+      tabs: [{ ...attached.tabs[0], id: "e2e-t2", status: "idle" }],
+    };
+    sessions.upsertSession(active);
+    sessions.upsertSession(archived);
+
+    const onAgentEvent = mocks.listeners.get("agent_event")!;
+    onAgentEvent({
+      payload: {
+        id: "ev-active",
+        sessionId: "e2e-active",
+        tabId: "e2e-t1",
+        harness: "codex",
+        seq: 1,
+        ts: "2027-01-01T00:00:00.000Z",
+        payload: { type: "assistant_text", text: "from active" },
+      },
+    });
+    onAgentEvent({
+      payload: {
+        id: "ev-archived",
+        sessionId: "e2e-archived",
+        tabId: "e2e-t2",
+        harness: "codex",
+        seq: 1,
+        ts: "2027-01-01T00:00:00.000Z",
+        payload: { type: "assistant_text", text: "from archived" },
+      },
+    });
+    onAgentEvent({
+      payload: {
+        id: "ev-ghost",
+        sessionId: "e2e-active",
+        tabId: "e2e-missing",
+        harness: "codex",
+        seq: 1,
+        ts: "2027-01-01T00:00:00.000Z",
+        payload: { type: "assistant_text", text: "ghost" },
+      },
+    });
+
+    expect(events.getTabLog("e2e-active", "e2e-t1").events.map((e) => e.id)).toEqual(["ev-active"]);
+    expect(events.getTabLog("e2e-archived", "e2e-t2").events.map((e) => e.id)).toEqual(["ev-archived"]);
+    expect(events.getTabLog("e2e-active", "e2e-missing").events).toHaveLength(0);
+
+    // Removing the session immediately stops new events from being admitted.
+    sessions.removeSessions(["e2e-archived"]);
+    onAgentEvent({
+      payload: {
+        id: "ev-after-remove",
+        sessionId: "e2e-archived",
+        tabId: "e2e-t2",
+        harness: "codex",
+        seq: 2,
+        ts: "2027-01-01T00:00:00.000Z",
+        payload: { type: "assistant_text", text: "ignored" },
+      },
+    });
+    expect(events.getTabLog("e2e-archived", "e2e-t2").events.map((e) => e.id)).toEqual(["ev-archived"]);
+
+    events.dropTabLog("e2e-active", "e2e-t1");
+    events.dropTabLog("e2e-archived", "e2e-t2");
+    sessions.removeSessions(["e2e-active"]);
+  });
+});

@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { agent, api, type EventsTailPage, type HeldSnapshot } from "@/lib/api";
-import { getSessions, patchTab, refreshWorkspaces } from "@/lib/sessions";
+import * as sessionStore from "@/lib/sessions";
 import { noteStatusChange } from "@/lib/notify";
 import { noteLocalComposerProgress } from "./composerSends";
 import { refreshSessionRowSoon, syncSessionTabStatus } from "./sessionRowStatus";
@@ -112,6 +112,20 @@ const ALL_OLDER_PAGE_TURNS = 50;
 /** Cap simultaneous local history IPC reads so startup bursts never exhaust runtime slots. */
 export const MAX_CONCURRENT_HISTORY_READS = 3;
 const logs = new Map<string, StoredLog>();
+/** Most-recently-inserted key in `logs`, so repeated hits on the same tab skip delete+set Map churn. */
+let lastLogKey: string | null = null;
+
+function deleteLogKey(k: string) {
+  logs.delete(k);
+  if (lastLogKey === k) lastLogKey = null;
+}
+
+function promoteLogKey(k: string, log: StoredLog) {
+  if (lastLogKey === k) return;
+  logs.delete(k);
+  logs.set(k, log);
+  lastLogKey = k;
+}
 const historyGenerations = new Map<string, string | undefined>();
 const listeners = new Map<string, Set<() => void>>();
 const dirty = new Set<string>();
@@ -192,7 +206,7 @@ function evictInactiveLogs(keepKey?: string) {
   for (const [k, log] of [...logs]) {
     if (inactive <= MAX_INACTIVE_TAB_LOGS) break;
     if (k === keepKey || !isEvictable(k, log)) continue;
-    logs.delete(k);
+    deleteLogKey(k);
     dirty.delete(k);
     inactive--;
   }
@@ -203,10 +217,7 @@ function subscribeTabKey(k: string, cb: () => void): () => void {
   if (!set) listeners.set(k, (set = new Set()));
   set.add(cb);
   const existing = logs.get(k);
-  if (existing) {
-    logs.delete(k);
-    logs.set(k, existing);
-  }
+  if (existing) promoteLogKey(k, existing);
   return () => {
     set!.delete(cb);
     if (!set!.size) {
@@ -288,13 +299,13 @@ function touch(k: string, immediate = false) {
 function getLog(k: string): StoredLog {
   let l = logs.get(k);
   if (l) {
-    logs.delete(k);
-    logs.set(k, l);
+    promoteLogKey(k, l);
     return l;
   }
   const events: AgentEvent[] = [];
   l = { ...EMPTY, events, stream: [], admission: { generation: 0 }, eventsVersion: 0, eventsSnapshot: EMPTY_EVENTS, committedSnapshot: EMPTY, eventIds: new Set() };
   logs.set(k, l);
+  lastLogKey = k;
   evictInactiveLogs(k);
   return l;
 }
@@ -347,14 +358,14 @@ export function reconcileOptimisticTabLog(oldSessionId: string, oldTabId: string
       touch(newKey, true);
     }
   }
-  logs.delete(oldKey);
+  deleteLogKey(oldKey);
   dirty.delete(oldKey);
 }
 
 /** Remove an optimistic tab log when session creation rolls back. */
 export function dropOptimisticTabLog(sessionId: string, tabId: string) {
   const k = key(sessionId, tabId);
-  logs.delete(k);
+  deleteLogKey(k);
   dirty.delete(k);
 }
 
@@ -385,6 +396,7 @@ function admitHistoryRead(
   const hasOlderExisting = pageOldest !== undefined
     && current.events.some((ev) => !transient(ev) && ev.seq < pageOldest);
   const overlapsPageStart = pageFirst !== undefined
+    && current.eventIds.has(pageFirst.id)
     && current.events.some((ev) => !transient(ev) && ev.id === pageFirst.id);
   // If more than one tail page elapsed while detached/suspended, the new tail
   // does not overlap our previously loaded window (even if newer live events
@@ -673,7 +685,7 @@ export function applyEvent(ev: AgentEvent) {
   }
   // A saved event up to `liveSeq` came with the history. One that did not is of a restarted runtime, which numbers
   // from its last saved event again: its pieces are new.
-  if (log.liveSeq !== undefined && ev.seq <= log.liveSeq && !transient(ev) && !log.events.some((known) => known.id === ev.id)) {
+  if (log.liveSeq !== undefined && ev.seq <= log.liveSeq && !transient(ev) && !log.eventIds.has(ev.id)) {
     log.liveSeq = undefined;
     if (log.held && ev.seq <= log.held.seq) log.held = { ...log.held, seq: ev.seq - 1 };
   }
@@ -685,7 +697,7 @@ export function applyEvent(ev: AgentEvent) {
   // drawn as a second Queued card that nothing would clear, and the turn the
   // agent answered it in lost its prompt to that copy.
   if (log.events.length && ev.seq <= log.events[log.events.length - 1].seq) {
-    if (log.events.some((known) => known.id === ev.id)) return;
+    if (log.eventIds.has(ev.id)) return;
     // As `mergeTabEvents`: a saved event replaces a transient one at its seq.
     if (transient(ev) && log.events.some((known) => known.seq === ev.seq && !transient(known))) return;
     const events = log.events.filter((known) => transient(ev) || !(transient(known) && known.seq === ev.seq));
@@ -736,7 +748,9 @@ export function applyEvent(ev: AgentEvent) {
         model: p.model ?? prevPayload.model,
       };
       replaceUsageEventInPlace(log.events, priorIndex, { ...ev, payload: merged });
-      if (priorId !== ev.id) log.eventIds.delete(priorId);
+      if (priorId !== ev.id && (!log.needsCanonicalMerge || !log.events.some((item) => item.id === priorId))) {
+        log.eventIds.delete(priorId);
+      }
       if (log.eventIds.has(ev.id) || (priorIndex < log.events.length - 1 && ev.seq > log.events[priorIndex + 1].seq)) {
         log.needsCanonicalMerge = true;
       }
@@ -775,7 +789,7 @@ export function applyEvent(ev: AgentEvent) {
 
 export async function loadTab(sessionId: string, tabId: string, resetGeneration?: string) {
   const k = key(sessionId, tabId);
-  const tab = getSessions().sessions.find((s) => s.id === sessionId)?.tabs.find((t) => t.id === tabId);
+  const tab = lookupSession(sessionId)?.tabs.find((t) => t.id === tabId);
   // A closed tab is no longer reset: what is known of its history still holds.
   const generation = resetGeneration ?? (tab ? tab.resetLogId : historyGenerations.get(k));
   syncHistoryGeneration(sessionId, tabId, generation);
@@ -1271,7 +1285,7 @@ export function lastSeq(sessionId: string, tabId: string): number {
 }
 
 function clearTabLog(k: string) {
-  logs.delete(k);
+  deleteLogKey(k);
   dirty.delete(k);
   touch(k, true);
 }
@@ -1321,10 +1335,10 @@ export function setTabStatus(sessionId: string, tabId: string, status: TabStatus
   log.status = status;
   log.statusReports = (log.statusReports ?? 0) + 1;
   if (status !== "in_progress") closeOpenActivityStreams(log);
-  const session = getSessions().sessions.find((s) => s.id === sessionId);
+  const session = lookupSession(sessionId);
   const tab = session?.tabs.find((t) => t.id === tabId);
   const prev = tab?.status ?? "idle";
-  patchTab(sessionId, tabId, { status });
+  sessionStore.patchTab(sessionId, tabId, { status });
   touch(k, true);
   if (prev !== status) {
     if (session) {
@@ -1341,8 +1355,8 @@ export function setTabStatus(sessionId: string, tabId: string, status: TabStatus
   if (session && prev === "in_progress" && status !== "in_progress") void Promise.resolve().then(() => api.adoptAgentTitle(session.id)).catch(() => {});
   // A turn may have switched branches or committed: the checkouts are read again once it ends.
   if (session && prev === "in_progress" && status !== "in_progress" && session.kind !== "quick") {
-    void refreshWorkspaces(session.projectPath);
-    if (session.link && session.link.path !== session.projectPath) void refreshWorkspaces(session.link.path);
+    void sessionStore.refreshWorkspaces(session.projectPath);
+    if (session.link && session.link.path !== session.projectPath) void sessionStore.refreshWorkspaces(session.link.path);
   }
 }
 
@@ -1463,25 +1477,47 @@ export async function reconcileAgentEvents(options?: { runtimeRestarted?: boolea
   if (frame !== null) cancelAnimationFrame(frame);
   flush();
   try {
-    const before = getSessions().sessions;
+    const before = sessionStore.getSessions().sessions;
     try {
       const sessions = await api.listSessions();
+      const beforeById = new Map<string, SessionEntry>();
+      for (let i = 0; i < before.length; i++) beforeById.set(before[i].id, before[i]);
+      const hasFastLookup = "getSessionById" in sessionStore && typeof sessionStore.getSessionById === "function";
+      let currentSessionsRef: readonly SessionEntry[] | null = null;
+      let currentById: Map<string, SessionEntry> | null = null;
+      const lookupCurrent = (sessionId: string): SessionEntry | undefined => {
+        if (hasFastLookup) return sessionStore.getSessionById(sessionId);
+        const latest = sessionStore.getSessions().sessions;
+        if (latest !== currentSessionsRef || !currentById) {
+          currentSessionsRef = latest;
+          currentById = new Map();
+          for (let i = 0; i < latest.length; i++) currentById.set(latest[i].id, latest[i]);
+        }
+        return currentById.get(sessionId);
+      };
       for (const session of sessions) {
+        const oldSession = beforeById.get(session.id);
+        let currentSession = lookupCurrent(session.id);
         for (const tab of session.tabs) {
-          const old = before.find((s) => s.id === session.id)?.tabs.find((t) => t.id === tab.id);
-          const current = getSessions().sessions.find((s) => s.id === session.id)?.tabs.find((t) => t.id === tab.id);
+          const old = oldSession?.tabs.find((t) => t.id === tab.id);
+          const current = currentSession?.tabs.find((t) => t.id === tab.id);
           // A live update during the read wins over its snapshot. Only status
           // is reconciled here; recovery must not close panes or change drafts.
           if (old === current && syncHistoryGeneration(session.id, tab.id, tab.resetLogId)) {
-            patchTab(session.id, tab.id, { resetLogId: tab.resetLogId, resetBackupId: tab.resetBackupId, resetTurn: tab.resetTurn, resetFilesRestored: tab.resetFilesRestored });
+            sessionStore.patchTab(session.id, tab.id, { resetLogId: tab.resetLogId, resetBackupId: tab.resetBackupId, resetTurn: tab.resetTurn, resetFilesRestored: tab.resetFilesRestored });
             await reloadTabHistory(session.id, tab.id, tab.resetLogId);
+            currentSessionsRef = null;
+            currentSession = lookupCurrent(session.id);
           }
-          if (old && old === current && old.status !== tab.status) setTabStatus(session.id, tab.id, tab.status);
+          if (old && old === current && old.status !== tab.status) {
+            setTabStatus(session.id, tab.id, tab.status);
+            currentSession = lookupCurrent(session.id);
+          }
         }
       }
     } catch { /* Keep the last verified state when the backend is unavailable. */ }
     const reloads: { sessionId: string; tabId: string; token: ReturnType<typeof historyReadToken> }[] = [];
-    for (const session of getSessions().sessions) {
+    for (const session of sessionStore.getSessions().sessions) {
       for (const tab of session.tabs) {
         const k = key(session.id, tab.id);
         const log = logs.get(k);
@@ -1519,33 +1555,30 @@ export async function reconcileAgentEvents(options?: { runtimeRestarted?: boolea
   }
 }
 
-let lastLiveTabSessions: readonly SessionEntry[] | null = null;
-let liveTabKeys = new Set<string>();
-
-function liveTabKey(sessionId: string, tabId: string): string {
-  return `${sessionId}\0${tabId}`;
-}
-
-function invalidateLiveTabCache() {
-  lastLiveTabSessions = null;
-}
-
-/** O(1) live tab lookup derived from `getSessions().sessions`, rebuilt only when the array reference changes. */
-function liveTab(sessionId: string, tabId: string): boolean {
-  const sessions = getSessions().sessions;
-  if (sessions !== lastLiveTabSessions) {
-    const next = new Set<string>();
-    for (let i = 0; i < sessions.length; i++) {
-      const session = sessions[i];
-      const tabs = session.tabs;
-      for (let j = 0; j < tabs.length; j++) {
-        next.add(liveTabKey(session.id, tabs[j].id));
-      }
-    }
-    liveTabKeys = next;
-    lastLiveTabSessions = sessions;
+/** O(1) lookup of a session from the sessions store, falling back to a scan when tests mock only `getSessions`. */
+function lookupSession(sessionId: string): SessionEntry | undefined {
+  if ("getSessionById" in sessionStore && typeof sessionStore.getSessionById === "function") {
+    return sessionStore.getSessionById(sessionId);
   }
-  return liveTabKeys.has(liveTabKey(sessionId, tabId));
+  const sessions = sessionStore.getSessions().sessions;
+  for (let i = 0; i < sessions.length; i++) {
+    if (sessions[i].id === sessionId) return sessions[i];
+  }
+  return undefined;
+}
+
+/** O(1) live tab check backed by the sessions store's `sessionIndexById` map. */
+function liveTab(sessionId: string, tabId: string): boolean {
+  if ("hasLiveTab" in sessionStore && typeof sessionStore.hasLiveTab === "function") {
+    return sessionStore.hasLiveTab(sessionId, tabId);
+  }
+  const session = lookupSession(sessionId);
+  if (!session) return false;
+  const tabs = session.tabs;
+  for (let i = 0; i < tabs.length; i++) {
+    if (tabs[i].id === tabId) return true;
+  }
+  return false;
 }
 
 export async function subscribeAgentEvents() {
@@ -1566,14 +1599,12 @@ export async function subscribeAgentEvents() {
         if (liveTab(payload.sessionId, payload.tabId)) void reloadTabHistory(payload.sessionId, payload.tabId, payload.generation).catch(() => undefined);
       }),
       listen<string>("session_deleted", ({ payload: id }) => {
-        invalidateLiveTabCache();
         for (const k of logs.keys()) if (k.startsWith(`${id}/`)) {
-          logs.delete(k);
+          deleteLogKey(k);
           touch(k, true);
         }
       }),
       listen<SessionEntry>("session_updated", ({ payload: session }) => {
-        invalidateLiveTabCache();
         for (const tab of session.tabs) {
           // It carries the tab's status into the list; one not reported on its own before is news too.
           const log = logs.get(key(session.id, tab.id));
@@ -1585,7 +1616,7 @@ export async function subscribeAgentEvents() {
         // A closed tab's transcript goes too, unless it is on screen: a chat that goes on from it still shows it.
         const kept = new Set(session.tabs.map((tab) => key(session.id, tab.id)));
         for (const k of logs.keys()) if (k.startsWith(`${session.id}/`) && !kept.has(k) && !listeners.get(k)?.size) {
-          logs.delete(k);
+          deleteLogKey(k);
           touch(k, true);
         }
       }),
