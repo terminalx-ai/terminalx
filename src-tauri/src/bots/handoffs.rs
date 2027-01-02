@@ -1879,8 +1879,11 @@ pub fn deliver_waiting(manager: &SessionManager, id: &str) {
 fn status_lines(manager: &SessionManager, handoff: &Handoff, event: &str, line: &str) {
     let mut sessions: Vec<(String, String, &str)> = Vec::new();
     for (session, bot, side) in [(handoff.from_session.as_ref(), &handoff.from, "from"), (handoff.to_session.as_ref(), &handoff.to, "to")] {
-        let entry = session.and_then(|session| index::get(session).ok()).filter(|entry| chat::acting_bot(entry).as_deref() == Some(bot.as_str()));
-        let entry = entry.or_else(|| index::load().ok()?.into_iter().filter(|entry| !entry.archived && chat::session_bot(entry).is_some_and(|reference| reference.id == *bot && reference.home)).max_by(|a, b| a.created.cmp(&b.created)));
+        let stored = index::stored().ok();
+        let entry = session
+            .and_then(|session| stored.as_ref().and_then(|s| s.by_id(session)))
+            .filter(|entry| chat::acting_bot(entry).as_deref() == Some(bot.as_str()));
+        let entry = entry.or_else(|| stored.as_ref()?.iter().filter(|entry| !entry.archived && chat::session_bot(entry).is_some_and(|reference| reference.id == *bot && reference.home)).max_by(|a, b| a.created.cmp(&b.created)));
         let Some(entry) = entry else { continue };
         if let Some(tab) = entry.tabs.iter().find(|tab| !tab.is_terminal()) {
             if !sessions.iter().any(|(session, _, _)| *session == entry.id) {
@@ -1985,9 +1988,9 @@ fn waits_on_something(manager: &SessionManager, store: &Store, handoff: &Handoff
     on_item
         || store.handoffs.iter().any(|other| other.from_session.as_deref() == Some(chat_id) && !other.state.closed())
         || crate::orchestration::store::list().unwrap_or_default().iter().any(|run| run.lead.session_id == chat_id && !run.state.ended())
-        || index::load().unwrap_or_default().iter().any(|entry| {
+        || index::stored().ok().is_some_and(|entries| entries.iter().any(|entry| {
             entry.parent.as_ref().is_some_and(|parent| parent.session_id == chat_id) && entry.tabs.iter().any(|tab| super::pause::in_turn(tab) && manager.is_running(&entry.id, &tab.id))
-        })
+        }))
 }
 
 /// A hand-off whose bot ended its turn without answering it: it is reminded once, and when that brings no answer its

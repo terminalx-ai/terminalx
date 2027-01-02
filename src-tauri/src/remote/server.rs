@@ -4618,7 +4618,7 @@ impl WorkspaceRpc {
             client_request_id: String,
         }
         let p: Params = parse(params)?;
-        let before = index::load().map_err(RpcError::internal)?;
+        let before = index::stored().map_err(RpcError::internal)?;
         let report = |progress: &Progress| peer.notify("cleanup.progress", json!(OfRun { run: &p.client_request_id, progress }));
         // Each worktree is fenced from its last inspection to its removal, and
         // the sessions `stop_agents_confirmed` stops through their filing
@@ -4693,13 +4693,13 @@ impl WorkspaceRpc {
         let ids = self.project_ids();
         if let Ok(manager) = self.manager() {
             if session.branch.is_some() {
-                let mut stored = index::load().map_err(RpcError::internal)?;
-                stored.retain(|other| {
+                let stored = index::matching(|other| {
                     other.id != session.id
                         && !other.archived
                         && other.branch == session.branch
                         && self.owns(&other.project_path, ids.as_ref())
-                });
+                })
+                .map_err(RpcError::internal)?;
                 manager.annotate_row_statuses_among(std::slice::from_mut(&mut session), &stored);
             } else {
                 manager.annotate_row_statuses_among(std::slice::from_mut(&mut session), &[]);
@@ -5110,9 +5110,9 @@ impl WorkspaceRpc {
         let after = params.get("after").and_then(Value::as_str).unwrap_or("");
         let reviewers = crate::issue_pipeline::store::reviewer_sessions().map_err(RpcError::internal)?;
         let projects = self.project_ids();
-        let mut ids: Vec<_> = index::load().map_err(RpcError::internal)?.into_iter()
+        let mut ids: Vec<_> = index::stored().map_err(RpcError::internal)?.iter()
             .filter(|session| self.owns(&session.project_path, projects.as_ref()) && session.id.as_str() > after && reviewers.contains(&session.id))
-            .map(|session| session.id).collect();
+            .map(|session| session.id.clone()).collect();
         ids.sort();
         let more = ids.len() > 500;
         ids.truncate(500);
@@ -7014,7 +7014,7 @@ impl WorkspaceRpc {
             stale_grace_seconds: u64,
         }
         let p: Params = parse(params)?;
-        let before = index::load().map_err(RpcError::internal)?;
+        let before = index::stored().map_err(RpcError::internal)?;
         let swept = self
             .with_cleanup_host(|host| {
                 let scope = crate::merged_cleanup::Scope {
@@ -7034,7 +7034,7 @@ impl WorkspaceRpc {
         // worktree, as after `session.delete`.
         let deleted: HashSet<&String> = swept.statuses.iter().filter_map(|status| status.record.as_ref()).flat_map(|record| &record.sessions_deleted).collect();
         if !deleted.is_empty() {
-            let removed: Vec<SessionEntry> = before.into_iter().filter(|session| deleted.contains(&session.id)).collect();
+            let removed: Vec<SessionEntry> = before.iter().filter(|session| deleted.contains(&session.id)).cloned().collect();
             self.forget_deleted_sessions(&removed);
         }
         Ok(json!({ "statuses": swept.statuses, "unreadable": swept.unreadable }))
@@ -7140,10 +7140,12 @@ impl WorkspaceRpc {
     }
 
     fn session_close(&self, params: Value) -> Result<Value, RpcError> {
-        let session = index::load()
+        let session_id = params.get("sessionId").and_then(Value::as_str);
+        let session = session_id
+            .map(index::find_stored)
+            .transpose()
             .map_err(RpcError::internal)?
-            .into_iter()
-            .find(|session| Some(session.id.as_str()) == params.get("sessionId").and_then(Value::as_str))
+            .flatten()
             .filter(|session| self.owns(&session.project_path, None))
             .ok_or_else(|| RpcError::not_found("no such session"))?;
         let only = params.get("tabId").and_then(Value::as_str);

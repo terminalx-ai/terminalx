@@ -3673,23 +3673,7 @@ pub fn idle_orphaned_tabs() {
 /// What a tab was doing is forgotten here, so a session set aside until it
 /// needs the person comes back now: its question went with its agent.
 pub fn idle_orphaned_tabs_except(tabs: &std::collections::HashSet<(String, String)>, panes: &std::collections::HashSet<String>) {
-    let _ = index::update(|sessions| {
-        let mut cut_off = Vec::new();
-        for s in sessions.iter_mut() {
-            for t in s.tabs.iter_mut() {
-                if !tabs.contains(&(s.id.clone(), t.id.clone())) && matches!(t.status, TabStatus::InProgress | TabStatus::Waiting) {
-                    t.status = TabStatus::Idle;
-                    cut_off.push(s.id.clone());
-                }
-                // Nor does any pane.
-                if !panes.contains(&t.pane_id()) {
-                    t.lose_pane();
-                }
-            }
-        }
-        for id in cut_off { index::bring_back(sessions, &id); }
-        Ok(())
-    });
+    let _ = index::idle_orphaned_tabs_except(tabs, panes);
 }
 
 #[derive(Clone)]
@@ -4787,15 +4771,15 @@ impl SessionManager {
             cwd,
             &permission_mode,
         );
-        let matched_session = index::load().ok().and_then(|sessions| {
-            sessions.into_iter().find(|entry| {
-                entry.cwd == cwd || entry.tabs.iter().any(|t| t.effective_cwd(&entry.cwd) == cwd)
-            })
+        let project_key_owned = index::stored().ok().and_then(|sessions| {
+            sessions
+                .iter()
+                .find(|entry| {
+                    entry.cwd == cwd || entry.tabs.iter().any(|t| t.effective_cwd(&entry.cwd) == cwd)
+                })
+                .and_then(crate::session_ops::project_key)
+                .map(str::to_owned)
         });
-        let project_key_owned = matched_session
-            .as_ref()
-            .and_then(crate::session_ops::project_key)
-            .map(str::to_owned);
         let project_key = project_key_owned.as_deref();
         let asked_owned = account_key
             .as_deref()

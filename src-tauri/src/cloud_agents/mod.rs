@@ -1750,17 +1750,16 @@ const INTERRUPTED_TURN_NOTICE: &str = "The workspace runtime restarted and the a
 /// Tabs of `root` that were mid-turn when the index was last written; call
 /// before `idle_orphaned_tabs` resets them.
 pub fn interrupted_tabs(root: &str) -> Vec<(String, String)> {
-    index::load()
-        .unwrap_or_default()
-        .into_iter()
+    let Ok(sessions) = index::stored() else { return Vec::new() };
+    sessions
+        .iter()
         .filter(|entry| crate::remote::session_target::owns_project(Path::new(root), &entry.project_path))
         .flat_map(|entry| {
-            let session_id = entry.id.clone();
             entry
                 .tabs
-                .into_iter()
+                .iter()
                 .filter(|tab| matches!(tab.status, TabStatus::InProgress | TabStatus::Waiting))
-                .map(move |tab| (session_id.clone(), tab.id))
+                .map(move |tab| (entry.id.clone(), tab.id.clone()))
         })
         .collect()
 }

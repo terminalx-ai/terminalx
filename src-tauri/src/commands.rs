@@ -5355,7 +5355,7 @@ pub async fn read_image_file(path: String) -> CmdResult<Option<ImageFile>> {
 
 fn branch_neighbors(session: &index::SessionEntry) -> anyhow::Result<Vec<index::SessionEntry>> {
     let cwd = crate::paths::canonicalize(&session.cwd)?;
-    Ok(index::load()?.into_iter().filter(|neighbor| crate::paths::canonicalize(&neighbor.cwd).ok().as_ref() == Some(&cwd)).collect())
+    Ok(index::stored()?.iter().filter(|neighbor| crate::paths::canonicalize(&neighbor.cwd).ok().as_ref() == Some(&cwd)).cloned().collect())
 }
 
 fn neighbors_working(sessions: &crate::local_runtime::sessions::Sessions, neighbors: &[index::SessionEntry]) -> anyhow::Result<bool> {

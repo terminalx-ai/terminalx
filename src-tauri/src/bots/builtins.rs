@@ -376,7 +376,7 @@ fn look_fingerprint(bot: &Bot) -> String {
     // The person's sessions, by what lasts: made, renamed, archived, a tab opened or closed. Not their tabs' states,
     // which change every turn, and not any bot's sessions (other bots' looks run on the same schedule), or every look
     // would count as new.
-    if let Ok(entries) = index::load() {
+    if let Ok(entries) = index::stored() {
         for entry in entries.iter().filter(|entry| super::chat::acting_bot(entry).is_none()) {
             hash.update(format!("{}:{}:{}", entry.id, entry.archived, entry.title));
             for tab in &entry.tabs {

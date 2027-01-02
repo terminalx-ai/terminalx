@@ -409,7 +409,7 @@ pub(super) fn dependency_base(cwd: &Path, dependencies: &[(&str, &str)]) -> anyh
 impl Host for ManagerHost {
     fn retire_workers_later(&self, run: &Run) { self.queue_retirement(run); }
     fn stop_worker_for_cleanup(&self, worker: &SessionRef) -> anyhow::Result<bool> {
-        let Some(session) = index::load()?.into_iter().find(|s| s.id == worker.session_id) else { return Ok(false) };
+        let Some(session) = index::find_stored(&worker.session_id)? else { return Ok(false) };
         if session.worktree_removed { return Ok(false); }
         use crate::issue_pipeline::admission::{self, Kind, Scope};
         let _fence = {
@@ -925,7 +925,7 @@ impl Checkouts for ManagerHost {
                 return Err(if pipeline.checking_locally { "TerminalX is running a pipeline's checks in it.".into() } else { "it is reserved for a pipeline's conflict resolver.".into() });
             }
         }
-        let sessions = index::load().map_err(|error| format!("the sessions could not be read ({error:#})."))?;
+        let sessions = index::stored().map_err(|error| format!("the sessions could not be read ({error:#})."))?;
         // Every conversation that works on this checkout's files, from its top or a folder of it:
         // the ones the fence closes.
         for session in sessions.iter().filter(|session| admission::in_working_tree(&checkout, Path::new(&session.cwd))) {

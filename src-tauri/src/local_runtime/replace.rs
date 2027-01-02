@@ -738,8 +738,10 @@ const TAKE_OVER: Duration = Duration::from_secs(60);
 pub(crate) fn kept_back(app: &AppHandle, runtime: &Desktop, verify: bool) -> anyhow::Result<(Vec<Work>, Vec<String>)> {
     let binary = if verify { Some(super::supervisor::bundled(app, &crate::store::root()?)?) } else { None };
     let unkept = runtime.handover_plan(binary.as_deref())?;
-    let sessions = crate::store::index::load().unwrap_or_default();
-    let named = unkept.iter().map(|work| named(&sessions, work)).collect();
+    let sessions = crate::store::index::stored().ok();
+    let empty: &[SessionEntry] = &[];
+    let slice = sessions.as_deref().unwrap_or(empty);
+    let named = unkept.iter().map(|work| named(slice, work)).collect();
     Ok((unkept, named))
 }
 
@@ -775,14 +777,16 @@ pub(super) fn stop_if_idle(runtime: &Desktop) -> anyhow::Result<()> {
 /// What stopping `runtime` now would cut short, by name: as it says, or, for
 /// a runtime too old to say, as far as what it shows tells.
 pub(super) fn work(runtime: &Desktop) -> anyhow::Result<Vec<String>> {
-    let sessions = crate::store::index::load().unwrap_or_default();
+    let sessions = crate::store::index::stored().ok();
+    let empty: &[SessionEntry] = &[];
+    let slice = sessions.as_deref().unwrap_or(empty);
     if let Some(work) = runtime.work()? {
-        return Ok(work.iter().map(|work| named(&sessions, work)).collect());
+        return Ok(work.iter().map(|work| named(slice, work)).collect());
     }
     let status = runtime.status()?;
     let shells = runtime.terminals()?.all_shells()?;
     let table = super::idle::processes()?;
-    shown_work(&sessions, &status, &shells, &table)
+    shown_work(slice, &status, &shells, &table)
 }
 
 /// What an older runtime shows of its work (0.2.22 and before): agents in

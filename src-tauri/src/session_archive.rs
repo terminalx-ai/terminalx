@@ -271,10 +271,9 @@ pub fn kept(session: &SessionEntry, sweep: &Sweep) -> Option<Kept> {
 /// and each session is looked at again under the index's lock before it
 /// goes, so a message that landed meanwhile keeps it.
 pub fn sweep(sink: &dyn EventSink, sweep: &Sweep) -> Result<Vec<SessionEntry>> {
-    let sessions = index::load()?;
+    let sessions = index::matching(|session| !session.archived)?;
     let due: Vec<String> = sessions
         .iter()
-        .filter(|session| !session.archived)
         .filter(|session| match kept(session, sweep) {
             Some(why) => {
                 log::trace!("archive: {} kept ({why:?})", session.id);

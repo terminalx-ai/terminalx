@@ -1020,17 +1020,18 @@ pub(crate) fn ports_list(connection: &MobileConnection, params: Value) -> Result
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    let sessions: Vec<index::SessionEntry> = if let Some(sid) = filter_sid {
-        let entry = index::get(sid)
-            .map_err(|_| rpc_err(RpcError::not_found("session not found")))?;
+    let stored = index::stored().ok();
+    let sessions: Vec<&index::SessionEntry> = if let Some(sid) = filter_sid {
+        let Some(entry) = stored.as_ref().and_then(|all| all.by_id(sid)) else {
+            return Err(rpc_err(RpcError::not_found("session not found")));
+        };
         connection.remember_active_session(sid);
         vec![entry]
     } else {
-        index::load()
+        stored
+            .as_ref()
+            .map(|all| all.iter().filter(|s| !s.archived).collect())
             .unwrap_or_default()
-            .into_iter()
-            .filter(|s| !s.archived)
-            .collect()
     };
 
     // Map each workspace port block to its owning session.

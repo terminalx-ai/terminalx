@@ -91,7 +91,7 @@ pub(super) fn one_waits(automation: &Automation, run: &AutomationRun) -> Result<
 /// was in while it is there, else the one of the agent it names, the open one first.
 pub(super) fn target(automation: &Automation) -> Result<(index::SessionEntry, String)> {
     let id = automation.session_id.as_deref().context(GONE)?;
-    let entry = index::load()?.into_iter().find(|entry| entry.id == id).context(GONE)?;
+    let entry = index::find(id)?.context(GONE)?;
     if entry.worktree_removed {
         bail!(REMOVED);
     }
@@ -611,13 +611,13 @@ pub(super) fn settle(app: &impl AutomationHost) -> Result<()> {
     if runs.is_empty() {
         return Ok(());
     }
-    let sessions = index::load()?;
+    let sessions = index::stored()?;
     for run in runs {
         let (Some(record), Some(session_id), Some(tab_id)) = (handed(&run), run.session_id.clone(), run.tab_id.clone()) else { continue };
         if sending().contains(&run.run_id) {
             continue;
         }
-        let entry = sessions.iter().find(|entry| entry.id == session_id).cloned();
+        let entry = sessions.by_id(&session_id).cloned();
         if entry.as_ref().is_none_or(|entry| entry.tab(&tab_id).is_none()) {
             end_run(app, &run.automation_id, &run.run_id, entry, GONE, AutomationRunStatus::Failed);
             continue;

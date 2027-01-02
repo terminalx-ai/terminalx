@@ -18,6 +18,7 @@ const SETUP_PANE: &str = "workspace-setup-";
 const TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const MAX_CONCURRENT: usize = 2;
 static RUN_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+static ACTIVE_INDEX_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -90,7 +91,36 @@ fn workers() -> &'static mpsc::Sender<Job> {
 fn path(session: &str) -> Result<std::path::PathBuf> {
     Ok(store::sessions_dir()?.join(session).join("workspace-setup.json"))
 }
+fn active_index_path() -> Result<std::path::PathBuf> {
+    Ok(store::root()?.join("run").join("active-workspace-setups.json"))
+}
 fn read(session: &str) -> Result<Option<Setup>> { store::read_json(&path(session)?) }
+
+/// Keep `run/active-workspace-setups.json` in sync once it has been seeded by
+/// a boot recovery scan, so cold boot checks only active setups instead of
+/// probing every session directory. Leaving the index absent until the first
+/// recovery ensures upgrades from older builds still perform one full scan.
+fn track_active_index(session_id: &str, active: bool) {
+    let _guard = ACTIVE_INDEX_LOCK.lock();
+    let Ok(index_path) = active_index_path() else { return };
+    if !index_path.exists() {
+        return;
+    }
+    let Ok(Some(mut ids)) = store::read_json::<std::collections::BTreeSet<String>>(&index_path) else {
+        let _ = std::fs::remove_file(&index_path);
+        return;
+    };
+    let changed = if active {
+        ids.insert(session_id.to_owned())
+    } else {
+        ids.remove(session_id)
+    };
+    if changed {
+        if let Err(error) = store::write_json(&index_path, &ids) {
+            log::warn!("Update active workspace setups index: {error:#}");
+        }
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -105,7 +135,9 @@ fn save(setup: &Setup) -> Result<()> {
     let mut value = serde_json::to_value(setup)?;
     value["log"] = json!(setup.log);
     store::session_dir(&setup.session_id)?;
-    store::write_json(&path(&setup.session_id)?, &value)
+    store::write_json(&path(&setup.session_id)?, &value)?;
+    track_active_index(&setup.session_id, setup.status.active());
+    Ok(())
 }
 fn publish(manager: &SessionManager, setup: &Setup) -> Result<()> {
     save(setup)?;
@@ -311,7 +343,7 @@ pub fn stop(manager: &SessionManager, session: &str, pane: &str) -> Result<Optio
 pub fn list(manager: &SessionManager) -> Result<Vec<Setup>> {
     let _run = RUN_LOCK.lock();
     let mut setups = Vec::new();
-    for entry in store::index::load()? {
+    for entry in store::index::stored()?.iter() {
         if let Some(mut setup) = read(&entry.id)? {
             setup.has_pane = manager.terminals().shell(&setup.pane_id).is_some();
             setups.push(setup);
@@ -373,11 +405,31 @@ pub fn follow_creations(manager: &SessionManager) {
 /// An interrupted run is stopped, never relaunched from its saved command.
 pub fn recover(manager: &SessionManager) {
     let result = (|| -> Result<()> {
-        for entry in store::index::load()? {
-            let Some(mut setup) = read(&entry.id)? else { continue };
+        let sessions = store::index::stored()?;
+        let index_path = active_index_path()?;
+        let tracked = {
+            let _guard = ACTIVE_INDEX_LOCK.lock();
+            if index_path.exists() {
+                store::read_json::<std::collections::BTreeSet<String>>(&index_path).ok().flatten()
+            } else {
+                None
+            }
+        };
+        let mut remaining_active = std::collections::BTreeSet::new();
+        let mut recover_entry = |entry: &SessionEntry| -> Result<()> {
+            let Some(mut setup) = read(&entry.id)? else { return Ok(()) };
             // Asked for, and the app went before anything was let go: it waits again.
-            if setup.status == Status::Pending && crate::outside_code::held(&entry) { publish(manager, &waiting(&entry))?; continue }
-            if setup.status == Status::Pending && setup.local_script { start_pending(manager, &entry.id); continue }
+            if setup.status == Status::Pending && crate::outside_code::held(entry) {
+                publish(manager, &waiting(entry))?;
+                return Ok(());
+            }
+            if setup.status == Status::Pending && setup.local_script {
+                start_pending(manager, &entry.id);
+                if read(&entry.id)?.is_some_and(|current| current.status.active()) {
+                    remaining_active.insert(entry.id.clone());
+                }
+                return Ok(());
+            }
             if setup.status.active() {
                 manager.terminals().stop_keep_output(&setup.pane_id, Duration::from_secs(5));
                 setup.log = archive_script::output_tail(manager.terminals(), &setup.pane_id);
@@ -386,6 +438,42 @@ pub fn recover(manager: &SessionManager) {
                 setup.has_pane = manager.terminals().shell(&setup.pane_id).is_some();
                 publish(manager, &setup)?;
             }
+            Ok(())
+        };
+        let had_tracked = tracked.is_some();
+        let had_non_empty = tracked.as_ref().is_some_and(|ids| !ids.is_empty());
+        match tracked {
+            Some(ids) => {
+                for id in ids {
+                    if let Some(entry) = sessions.by_id(&id) {
+                        recover_entry(entry)?;
+                    }
+                }
+            }
+            None => {
+                for entry in sessions.iter() {
+                    recover_entry(entry)?;
+                }
+            }
+        }
+        // Only write the active-setups index when initializing it on first boot
+        // or after draining tracked active entries; clean boots perform 0 writes.
+        if !had_tracked || had_non_empty {
+            let _guard = ACTIVE_INDEX_LOCK.lock();
+            if let Some(parent) = index_path.parent() {
+                let _ = store::ensure_dir(parent.to_path_buf());
+            }
+            let mut merged = remaining_active;
+            if had_tracked {
+                if let Ok(Some(existing)) = store::read_json::<std::collections::BTreeSet<String>>(&index_path) {
+                    for id in existing {
+                        if read(&id).ok().flatten().is_some_and(|current| current.status.active()) {
+                            merged.insert(id);
+                        }
+                    }
+                }
+            }
+            let _ = store::write_json(&index_path, &merged);
         }
         Ok(())
     })();

@@ -105,7 +105,7 @@ fn members<'a>(sessions: &'a [SessionEntry], removed: &RemovedWorkspace, project
 }
 
 pub(crate) fn preview(session_id: &str) -> Result<Preview> {
-    let sessions = index::load()?;
+    let sessions = index::stored()?;
     Ok(preview_with_sessions(session_id, &sessions)?.0)
 }
 
@@ -269,12 +269,12 @@ fn restore_with(
             admission::Kind::Refuse(admission::SESSION_MOVED),
             expected.session_ids.iter().cloned().map(admission::Scope::Session).chain([admission::Scope::checkout(Path::new(&expected.path))]),
         );
-        let sessions = index::load()?;
+        let sessions = index::stored()?;
         let (checked, branches) = preview_with_sessions(session_id, &sessions)?;
         if checked != *expected {
             bail!("The workspace changed since it was checked. Review it again before restoring.");
         }
-        let session = sessions.iter().find(|entry| entry.id == session_id).context("session not found")?;
+        let session = sessions.by_id(session_id).context("session not found")?;
         let removed = source(session)?.clone();
         let project = Path::new(&expected.project_path);
         // A detached restore checks out the recorded commit itself and creates
@@ -293,10 +293,10 @@ fn restore_with(
             None => Some(expected.branch.as_deref().context("Choose a new branch.")?),
         };
         for id in &expected.session_ids {
-            let entry = sessions.iter().find(|entry| &entry.id == id).context("session not found")?;
+            let entry = sessions.by_id(id).context("session not found")?;
             stop(entry)?;
         }
-        let after_stop = index::load()?;
+        let after_stop = index::stored()?;
         if preview_with_sessions(session_id, &after_stop)?.0 != *expected {
             bail!("The workspace changed while its tabs were stopped. Review it again before restoring.");
         }
