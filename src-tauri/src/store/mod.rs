@@ -66,29 +66,36 @@ impl FileStamp {
     pub(crate) fn len(&self) -> u64 {
         self.len
     }
+
+    pub(crate) fn modified(&self) -> Option<std::time::SystemTime> {
+        self.modified
+    }
+
+    pub(crate) fn from_metadata(meta: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            FileStamp {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+                ino: meta.ino(),
+                ctime: meta.ctime(),
+                ctime_nsec: meta.ctime_nsec(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            FileStamp {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            }
+        }
+    }
 }
 
 pub(crate) fn file_stamp(path: &Path) -> std::io::Result<Option<FileStamp>> {
     match fs::metadata(path) {
-        Ok(meta) => {
-            #[cfg(unix)]
-            let stamp = {
-                use std::os::unix::fs::MetadataExt;
-                FileStamp {
-                    len: meta.len(),
-                    modified: meta.modified().ok(),
-                    ino: meta.ino(),
-                    ctime: meta.ctime(),
-                    ctime_nsec: meta.ctime_nsec(),
-                }
-            };
-            #[cfg(not(unix))]
-            let stamp = FileStamp {
-                len: meta.len(),
-                modified: meta.modified().ok(),
-            };
-            Ok(Some(stamp))
-        }
+        Ok(meta) => Ok(Some(FileStamp::from_metadata(&meta))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }

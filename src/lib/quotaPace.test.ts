@@ -224,4 +224,123 @@ describe("quotaPace hook & client", () => {
       expect(result.current.snapshot?.overBudgetCount).toBe(0);
     });
   });
+
+  it("coalesces a 6-event status_usage and quota_pace_updated burst into one trailing refresh while keeping explicit refresh immediate", async () => {
+    vi.useFakeTimers();
+    try {
+      const initial = makeSnapshot("6h", { overBudgetCount: 1 });
+      const afterBurst = makeSnapshot("6h", { overBudgetCount: 2 });
+      const afterManual = makeSnapshot("6h", { overBudgetCount: 3 });
+      invokeMock
+        .mockResolvedValueOnce(initial)
+        .mockResolvedValueOnce(afterBurst)
+        .mockResolvedValueOnce(afterManual);
+
+      const { result } = renderHook(() => useQuotaPace("6h"));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(result.current.snapshot?.overBudgetCount).toBe(1);
+      expect(invokeMock).toHaveBeenCalledTimes(1);
+
+      const usageListener = listenCallbacks.get("status_usage");
+      const paceListener = listenCallbacks.get("quota_pace_updated");
+      expect(usageListener).toBeDefined();
+      expect(paceListener).toBeDefined();
+
+      // Simulate one backend refresh_usage burst: 3x (status_usage + quota_pace_updated).
+      act(() => {
+        usageListener?.({ payload: {} });
+        paceListener?.({ payload: { revision: 1 } });
+        vi.advanceTimersByTime(40);
+        usageListener?.({ payload: {} });
+        paceListener?.({ payload: { revision: 2 } });
+        vi.advanceTimersByTime(40);
+        usageListener?.({ payload: {} });
+        paceListener?.({ payload: { revision: 3 } });
+      });
+
+      // Still debouncing before 250ms after the final event.
+      expect(invokeMock).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        vi.advanceTimersByTime(250);
+        await Promise.resolve();
+      });
+      expect(invokeMock).toHaveBeenCalledTimes(2);
+      expect(result.current.snapshot?.overBudgetCount).toBe(2);
+
+      // A burst followed immediately by an explicit user refresh runs right away and cancels the pending debounce.
+      act(() => {
+        usageListener?.({ payload: {} });
+        paceListener?.({ payload: { revision: 4 } });
+      });
+      expect(invokeMock).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        await result.current.refresh();
+      });
+      expect(invokeMock).toHaveBeenCalledTimes(3);
+      expect(result.current.snapshot?.overBudgetCount).toBe(3);
+
+      // Advancing past the old debounce window must not fire a redundant refresh.
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+        await Promise.resolve();
+      });
+      expect(invokeMock).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("defers one trailing refresh instead of overlapping when events arrive during an in-flight request", async () => {
+    vi.useFakeTimers();
+    try {
+      const initial = makeSnapshot("6h", { overBudgetCount: 1 });
+      let resolveInFlight!: (val: QuotaPaceSnapshot) => void;
+      const inFlightPromise = new Promise<QuotaPaceSnapshot>((resolve) => {
+        resolveInFlight = resolve;
+      });
+      const trailing = makeSnapshot("6h", { overBudgetCount: 4 });
+      invokeMock
+        .mockResolvedValueOnce(initial)
+        .mockImplementationOnce(() => inFlightPromise)
+        .mockResolvedValueOnce(trailing);
+
+      const { result } = renderHook(() => useQuotaPace("6h"));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(invokeMock).toHaveBeenCalledTimes(1);
+
+      // Start an explicit refresh that stays in flight while a burst arrives and its debounce fires.
+      let manualPromise!: Promise<QuotaPaceSnapshot | null>;
+      act(() => {
+        manualPromise = result.current.refresh();
+      });
+      expect(invokeMock).toHaveBeenCalledTimes(2);
+
+      const usageListener = listenCallbacks.get("status_usage");
+      const paceListener = listenCallbacks.get("quota_pace_updated");
+      act(() => {
+        usageListener?.({ payload: {} });
+        paceListener?.({ payload: { revision: 5 } });
+        vi.advanceTimersByTime(300);
+      });
+      // Must NOT spawn an overlapping backend scan while request #2 is still in flight.
+      expect(invokeMock).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        resolveInFlight(makeSnapshot("6h", { overBudgetCount: 2 }));
+        await manualPromise;
+        await Promise.resolve();
+      });
+      // One trailing fresh read fires automatically after the in-flight scan finishes.
+      expect(invokeMock).toHaveBeenCalledTimes(3);
+      expect(result.current.snapshot?.overBudgetCount).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
