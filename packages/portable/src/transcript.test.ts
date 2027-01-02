@@ -357,6 +357,163 @@ describe("TranscriptReducer", () => {
       if (!abandoning) expect(after.turns[index], `turn ${index}`).toBe(before.turns[index]);
     }
   });
+
+  it("preserves settled WorkItem, ToolCall, and tool_group references while keeping prior snapshots immutable on copy-on-write updates", () => {
+    const reducer = new TranscriptReducer();
+    let seq = 1;
+    const push = (payload: Payload, ts = `2026-12-09T00:00:${String(seq).padStart(2, "0")}Z`) => {
+      reducer.push({ id: `cow-${seq}`, sessionId: "s", tabId: "t", harness: "claude", seq: seq++, ts, payload });
+    };
+
+    push({ type: "user_message", text: "Audit workspace", queued: false });
+    // Build a settled tool_group of 4 consecutive Read calls, followed by a standalone Edit call,
+    // a subagent row, a shell row, and a compaction row.
+    for (let i = 0; i < 4; i++) {
+      push({ type: "tool_call_started", callId: `r-${i}`, name: "Read", toolType: "file_read", input: { file_path: `src/a${i}.ts` } });
+      push({ type: "tool_call_completed", callId: `r-${i}`, result: { text: `ok ${i}`, isError: false } });
+    }
+    push({ type: "tool_call_started", callId: "edit-1", name: "Edit", toolType: "other", input: {} });
+    const snapBeforeEditUpdate = reducer.snapshot(true);
+    const editItemBefore = snapBeforeEditUpdate.turns[0].work[1];
+    expect(editItemBefore.kind).toBe("tool");
+    const editCallBefore = editItemBefore.kind === "tool" ? editItemBefore.call : undefined;
+    expect(editCallBefore?.input).toEqual({});
+
+    // In-place tool_call_started enrichment, file_edits, and tool_call_completed must copy-on-write.
+    push({ type: "tool_call_started", callId: "edit-1", name: "Edit", toolType: "file_edit", input: { file_path: "src/app.ts" }, title: "Edit app.ts" });
+    const snapAfterStartUpdate = reducer.snapshot(true);
+    push({ type: "file_edits", callId: "edit-1", edits: [{ path: "src/app.ts", kind: "edit" } as never] });
+    const snapAfterEdits = reducer.snapshot(true);
+    push({ type: "tool_call_completed", callId: "edit-1", result: { text: "edited", isError: false } });
+    const snapAfterEditDone = reducer.snapshot(true);
+
+    // Every previously handed-out snapshot kept its original ToolCall untouched.
+    expect(editCallBefore?.input).toEqual({});
+    expect(editCallBefore?.edits).toBeUndefined();
+    expect(editCallBefore?.result).toBeUndefined();
+    const editAfterStart = snapAfterStartUpdate.turns[0].work[1];
+    const editAfterEdits = snapAfterEdits.turns[0].work[1];
+    const editAfterDone = snapAfterEditDone.turns[0].work[1];
+    expect(editAfterStart.kind === "tool" && editAfterStart.call.edits).toBeUndefined();
+    expect(editAfterEdits.kind === "tool" && editAfterEdits.call.result).toBeUndefined();
+    expect(editAfterEdits.kind === "tool" && editAfterEdits.call.edits).toHaveLength(1);
+    expect(editAfterDone.kind === "tool" && editAfterDone.call.result?.text).toBe("edited");
+
+    // The earlier tool_group kept its exact object identity across all updates to edit-1.
+    expect(snapAfterStartUpdate.turns[0].work[0]).toBe(snapBeforeEditUpdate.turns[0].work[0]);
+    expect(snapAfterEdits.turns[0].work[0]).toBe(snapBeforeEditUpdate.turns[0].work[0]);
+    expect(snapAfterEditDone.turns[0].work[0]).toBe(snapBeforeEditUpdate.turns[0].work[0]);
+
+    // Subagent, shell, and compaction rows also copy-on-write on later updates without mutating earlier snapshots.
+    push({ type: "subagent_started", agentId: "sub-1", label: "Explore" });
+    push({ type: "user_message", text: "<bash-input>echo hi</bash-input>", queued: false });
+    push({ type: "context_compacted", preTokens: 5000, postTokens: 1000 });
+    const snapBeforeMetaUpdates = reducer.snapshot(true);
+    const subBefore = snapBeforeMetaUpdates.turns[0].work.find((w) => w.kind === "subagent");
+    const shellBefore = snapBeforeMetaUpdates.turns[0].work.find((w) => w.kind === "shell");
+    const compactBefore = snapBeforeMetaUpdates.turns[0].work.find((w) => w.kind === "compaction");
+    expect(subBefore?.kind === "subagent" && subBefore.done).toBe(false);
+    expect(shellBefore?.kind === "shell" && shellBefore.done).toBe(false);
+    expect(compactBefore?.kind === "compaction" && compactBefore.summary).toBeUndefined();
+
+    push({ type: "subagent_started", agentId: "sub-1", label: "Explore codebase" });
+    push({ type: "subagent_completed", agentId: "sub-1" });
+    push({ type: "user_message", text: "<bash-stdout>hi</bash-stdout>", queued: false });
+    push({ type: "compaction_summary", text: "Kept essential state." });
+    // Add another tool call after those updates and check ref reuse on all settled rows.
+    push({ type: "tool_call_started", callId: "bash-1", name: "Bash", toolType: "shell", input: { command: "ls" } });
+    const snapAfterNewTool = reducer.snapshot(true);
+
+    // Earlier snapshots were never mutated.
+    expect(subBefore?.kind === "subagent" && subBefore.label).toBe("Explore");
+    expect(subBefore?.kind === "subagent" && subBefore.done).toBe(false);
+    expect(shellBefore?.kind === "shell" && shellBefore.done).toBe(false);
+    expect(compactBefore?.kind === "compaction" && compactBefore.summary).toBeUndefined();
+
+    // Settled tool_group and completed Edit WorkItem/ToolCall kept the exact same references.
+    expect(snapAfterNewTool.turns[0].work[0]).toBe(snapBeforeEditUpdate.turns[0].work[0]);
+    expect(snapAfterNewTool.turns[0].work[1]).toBe(editAfterDone);
+  });
+
+  it("clones only still-running tools when presenting a non-live turn as abandoned and reuses all completed refs", () => {
+    const reducer = new TranscriptReducer();
+    let seq = 1;
+    const push = (payload: Payload) => {
+      reducer.push({ id: `ab-${seq}`, sessionId: "s", tabId: "t", harness: "claude", seq: seq++, ts: `2026-12-09T01:00:${String(seq).padStart(2, "0")}Z`, payload });
+    };
+
+    push({ type: "user_message", text: "Check repo", queued: false });
+    // Settled group of 4 completed Read calls.
+    for (let i = 0; i < 4; i++) {
+      push({ type: "tool_call_started", callId: `done-r-${i}`, name: "Read", toolType: "file_read", input: { file_path: `f${i}.ts` } });
+      push({ type: "tool_call_completed", callId: `done-r-${i}`, result: { text: "ok", isError: false } });
+    }
+    // Completed standalone Bash call.
+    push({ type: "tool_call_started", callId: "done-b", name: "Bash", toolType: "shell", input: { command: "pwd" } });
+    push({ type: "tool_call_completed", callId: "done-b", result: { text: "/repo", isError: false } });
+    // Group of 4 Grep calls where 3 are completed and the 4th is still running.
+    for (let i = 0; i < 4; i++) {
+      push({ type: "tool_call_started", callId: `grep-${i}`, name: "Grep", toolType: "search", input: { pattern: `p${i}` } });
+      if (i < 3) push({ type: "tool_call_completed", callId: `grep-${i}`, result: { text: "match", isError: false } });
+    }
+    // Still-running standalone Edit call.
+    push({ type: "tool_call_started", callId: "run-edit", name: "Edit", toolType: "file_edit", input: { file_path: "a.ts" } });
+
+    const liveSnap = reducer.snapshot(true);
+    const deadSnap = reducer.snapshot(false);
+
+    const liveWork = liveSnap.turns[0].work;
+    const deadWork = deadSnap.turns[0].work;
+    expect(liveWork).toHaveLength(4);
+    expect(deadWork).toHaveLength(4);
+
+    // Settled tool_group (index 0) and completed standalone tool (index 1) share the exact same references.
+    expect(deadWork[0]).toBe(liveWork[0]);
+    expect(deadWork[1]).toBe(liveWork[1]);
+
+    // Group containing a running call (index 2) clones only the running call and reuses the 3 completed calls.
+    expect(deadWork[2]).not.toBe(liveWork[2]);
+    expect(liveWork[2].kind).toBe("tool_group");
+    expect(deadWork[2].kind).toBe("tool_group");
+    if (liveWork[2].kind === "tool_group" && deadWork[2].kind === "tool_group") {
+      expect(deadWork[2].calls[0]).toBe(liveWork[2].calls[0]);
+      expect(deadWork[2].calls[1]).toBe(liveWork[2].calls[1]);
+      expect(deadWork[2].calls[2]).toBe(liveWork[2].calls[2]);
+      expect(deadWork[2].calls[3]).not.toBe(liveWork[2].calls[3]);
+      expect(deadWork[2].calls[3].abandoned).toBe(true);
+      expect(liveWork[2].calls[3].abandoned).toBeUndefined();
+    }
+
+    // Running standalone tool (index 3) is cloned as abandoned without mutating the live snapshot.
+    expect(deadWork[3]).not.toBe(liveWork[3]);
+    expect(deadWork[3].kind === "tool" && deadWork[3].call.abandoned).toBe(true);
+    expect(liveWork[3].kind === "tool" && liveWork[3].call.abandoned).toBeUndefined();
+  });
+
+  it("handles copy-on-write tool updates cleanly after earlier queued items shift turn.work indices", () => {
+    const reducer = new TranscriptReducer();
+    let seq = 1;
+    const push = (payload: Payload) => {
+      const s = seq++;
+      reducer.push({ id: `sh-${s}`, sessionId: "s", tabId: "t", harness: "claude", seq: s, ts: `2026-12-09T02:00:${String(s).padStart(2, "0")}Z`, payload });
+      return s;
+    };
+
+    push({ type: "user_message", text: "Start", queued: false });
+    const queuedSeq = push({ type: "user_message", text: "Follow-up", queued: true });
+    push({ type: "tool_call_started", callId: "c-shifted", name: "Bash", toolType: "shell", input: { command: "sleep 1" } });
+    const beforeAbsorb = reducer.snapshot(true);
+
+    // Absorbing the queued message splices index 0 out of turn.work, shifting c-shifted from index 1 to index 0.
+    push({ type: "prompt_absorbed", promptSeq: queuedSeq });
+    push({ type: "tool_call_completed", callId: "c-shifted", result: { text: "done", isError: false } });
+    const afterDone = reducer.snapshot(true);
+
+    const beforeTool = beforeAbsorb.turns[0].work.find((w) => w.kind === "tool");
+    const afterTool = afterDone.turns[0].work.find((w) => w.kind === "tool");
+    expect(beforeTool?.kind === "tool" && beforeTool.call.result).toBeUndefined();
+    expect(afterTool?.kind === "tool" && afterTool.call.result?.text).toBe("done");
+  });
 });
 
 describe("ConversationView", () => {
