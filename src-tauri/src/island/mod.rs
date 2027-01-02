@@ -73,7 +73,18 @@ fn announce(app: &AppHandle) -> IslandStatus {
     status
 }
 
-/// Register the island's system-wide toggle shortcut on macOS.
+fn island_preference(all: &settings::Settings) -> Option<&str> {
+    all.preferences.get("island").and_then(|value| value.as_str())
+}
+
+fn shortcut_to_register(all: &settings::Settings) -> Option<String> {
+    if island_preference(all) == Some("off") {
+        return None;
+    }
+    all.island.shortcut.clone().filter(|binding| !binding.trim().is_empty())
+}
+
+/// Register the island's system-wide toggle shortcut on macOS while the island is enabled.
 pub fn register_shortcut(app: &AppHandle) {
     let state = app.state::<IslandShortcut>();
     let mut registered = state.registered.lock().unwrap();
@@ -81,7 +92,7 @@ pub fn register_shortcut(app: &AppHandle) {
         let _ = app.global_shortcut().unregister(old);
     }
     #[cfg(target_os = "macos")]
-    let error = match settings::load().island.shortcut.filter(|binding| !binding.trim().is_empty()) {
+    let error = match shortcut_to_register(&settings::load()) {
         None => None,
         Some(binding) => match shortcut_of(&binding) {
             Err(problem) => Some(problem),
@@ -109,19 +120,22 @@ pub fn is_toggle_shortcut(app: &AppHandle, shortcut: &Shortcut) -> bool {
     app.state::<IslandShortcut>().registered.lock().unwrap().as_ref() == Some(shortcut)
 }
 
-/// Open or close the island from its system-wide shortcut, respecting the island's off setting.
+/// Open or close the island from its system-wide shortcut, respecting the island's visibility setting.
 pub fn toggle(app: &AppHandle) {
-    if settings::load().preferences.get("island").and_then(|value| value.as_str()) == Some("off") {
+    let all = settings::load();
+    let mode = island_preference(&all);
+    if mode == Some("off") {
         return;
     }
+    let allow_empty_list = mode != Some("nothing");
     #[cfg(target_os = "macos")]
     {
-        if let Err(error) = on_island(app, |island| island.toggle_keyboard()) {
+        if let Err(error) = on_island(app, move |island| island.toggle_keyboard(allow_empty_list)) {
             log::warn!("toggle the island: {error}");
         }
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = app;
+    let _ = (app, allow_empty_list);
 }
 
 pub fn update(app: &AppHandle, patch: IslandPatch) -> Result<IslandStatus, String> {
@@ -257,5 +271,15 @@ mod tests {
         large.resize(LARGEST_ICON + 1, 0);
         assert!(one(&large).is_err());
         assert!(decode(HashMap::from([("claude".to_string(), "not base64!".to_string())])).is_err());
+    }
+
+    #[test]
+    fn shortcut_registration_is_suppressed_while_the_island_is_off() {
+        let mut all = settings::Settings::default();
+        assert_eq!(shortcut_to_register(&all).as_deref(), Some("alt+shift+i"));
+        all.preferences.insert("island".into(), serde_json::json!("off"));
+        assert_eq!(shortcut_to_register(&all), None);
+        all.preferences.insert("island".into(), serde_json::json!("everything"));
+        assert_eq!(shortcut_to_register(&all).as_deref(), Some("alt+shift+i"));
     }
 }

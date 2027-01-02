@@ -40,7 +40,7 @@ function SystemShortcutRow({
   title: string;
   description: string;
   defaultShortcut: string;
-  ignoreAction: ShortcutId;
+  ignoreAction: ShortcutId | null;
   shortcut: string | null;
   shortcutError: string | null;
   ready: boolean;
@@ -188,7 +188,7 @@ export function SystemShortcutSection() {
                 title="Open or close the island"
                 description="Works from any app. Press 1–9 to open a session, or Esc to close."
                 defaultShortcut={DEFAULT_ISLAND_SHORTCUT}
-                ignoreAction="app.agentDashboard"
+                ignoreAction={null}
                 shortcut={islandStatus?.shortcut ?? null}
                 shortcutError={islandStatus?.shortcutError ?? null}
                 ready={!!islandStatus}

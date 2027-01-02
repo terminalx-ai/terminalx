@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { lookupAgent } from "@terminalx/portable/agentMarks";
 import { GOES_ON_KNOWN_MS, tabNeedsPerson } from "@terminalx/portable/goesOn";
-import { ticketTitle } from "@/components/dashboard/overviewTickets";
+import { ticketSessions, ticketTitle } from "@/components/dashboard/overviewTickets";
 import { openAskKey, openWaits, sendAnswer } from "@/components/dashboard/askInPlace";
 import { getTabLog, loadTab, subscribeTabLog } from "@/lib/agentEvents";
 import { appWindow, inAppWindow } from "@/lib/appWindow";
@@ -142,7 +142,7 @@ export function islandOthers(things: readonly DeskThing[], sessions: readonly Se
       const agent = (session.tabs.find((tab) => tabNeedsPerson(tab)) ?? session.tabs[0])?.harness ?? "";
       if (!here) {
         const isIssue = !session.tabs.some((tab) => tabNeedsPerson(tab)) && session.pipeline?.group === "needs";
-        return [{ ...about, agent, title: session.title, project: remotePlaceLabel(session), ...(isIssue ? { isIssue: true } : {}) }];
+        return [{ ...about, agent, title: session.title, project: remotePlaceLabel(session), sessionIds: [session.id], ...(isIssue ? { isIssue: true } : {}) }];
       }
       const waiting = here.tabs.filter((tab) => tabNeedsPerson(tab));
       // Followed already, muted, or gone on since the queue was put together.
@@ -150,10 +150,16 @@ export function islandOthers(things: readonly DeskThing[], sessions: readonly Se
       const isIssue = !waiting.length && session.pipeline?.group === "needs";
       const autopilot = isIssue ? "Autopilot" : "";
       const project = [projectName(here), autopilot].filter(Boolean).join(" · ");
-      return [{ ...about, agent, title: conversationTitle(here), project, ...(isIssue ? { isIssue: true } : {}) }];
+      return [{ ...about, agent, title: conversationTitle(here), project, sessionIds: [here.id], ...(isIssue ? { isIssue: true } : {}) }];
     }
     if (thing.source === "run") return [{ ...about, agent: thing.lead.tabs[0]?.harness ?? "", title: conversationTitle(thing.lead), project: [projectName(thing.lead), "Run"].filter(Boolean).join(" · ") }];
-    if (thing.source === "ticket") return [{ ...about, agent: thing.view.session?.tabs[0]?.harness ?? "", title: ticketTitle(thing.view.ticket), project: "Autopilot", isIssue: true }];
+    if (thing.source === "ticket") {
+      const fromTicket = Array.isArray(thing.view.ticket.sessions)
+        ? ticketSessions({ ...thing.view.ticket, others: Array.isArray(thing.view.ticket.others) ? thing.view.ticket.others : [] })
+        : [];
+      const sessionIds = [...new Set([...fromTicket, ...(thing.view.session ? [thing.view.session.id] : [])])];
+      return [{ ...about, agent: thing.view.session?.tabs[0]?.harness ?? "", title: ticketTitle(thing.view.ticket), project: "Autopilot", isIssue: true, ...(sessionIds.length ? { sessionIds } : {}) }];
+    }
     return [{ ...about, agent: "", title: thing.entry.kind === "item" ? thing.entry.item.title : thing.entry.sessionTitle || "A chat", project: thing.bot.name }];
   });
 }

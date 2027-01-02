@@ -1005,7 +1005,8 @@ pub fn install(app: &tauri::AppHandle) -> Result<()> {
             let (floating_changed, island_changed, claims_changed, portfolio_changed) = {
                 let mut before = applied.lock().unwrap_or_else(|e| e.into_inner());
                 let floating_changed = settings.floating != before.floating;
-                let island_changed = settings.island != before.island;
+                let island_changed = settings.island != before.island
+                    || settings.preferences.get("island") != before.preferences.get("island");
                 let claims_changed = settings.work_status != before.work_status || settings.machine_name != before.machine_name;
                 let portfolio_changed = settings.portfolio != before.portfolio;
                 *before = settings;

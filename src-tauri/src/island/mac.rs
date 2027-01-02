@@ -27,7 +27,7 @@ use objc2_quartz_core::{
 use super::layout::{self, Font, Ink, Item, Kind, Look, Measure, Panel, Rect};
 use super::model::{Action, List, Tone, View};
 use super::shape::{self, Edge, Shape, Spring, WINDOW};
-use super::state::{handle_key, Clock, Effect, Guard, KeyInput, KeyOutcome, Machine, Shown};
+use super::state::{clamp_selected, decode_key, handle_key, Clock, Effect, Guard, KeyOutcome, Machine, Shown};
 
 /// Above the menu bar (24) and its extras, below what the system puts over everything.
 const LEVEL: isize = 27;
@@ -654,6 +654,9 @@ define_class!(
             if card.is_none() {
                 // The list has done its work once something on it was opened.
                 self.run(|machine| machine.fold());
+            } else {
+                self.run(|machine| machine.resign_keyboard());
+                self.release_key();
             }
             (self.ivars().report)(Action { card, action: id });
         }
@@ -669,7 +672,11 @@ define_class!(
         /// The keyboard-opened panel lost focus because the reader clicked outside it.
         #[unsafe(method(islandResignKey:))]
         fn resign_key(&self, _note: Option<&AnyObject>) {
-            self.set_takes_key(false);
+            if let Some(window) = self.window() {
+                if let Some(panel) = window.downcast_ref::<Window>() {
+                    panel.ivars().takes_key.set(false);
+                }
+            }
             self.ivars().selected.set(None);
             self.run(|machine| machine.resign_keyboard());
         }
@@ -796,12 +803,13 @@ impl Surface {
             if shown != Shown::List {
                 ivars.selected.set(None);
             }
-            let selected = ivars.selected.get();
             match shown {
                 Shown::Card => (view.card.as_ref().map(|card| layout::card(card, edge.head(), edge.notch_width, &Ruler)), view.card.as_ref().map(|card| card.tone), view.card.as_ref().map(|card| card.tone), 0),
                 Shown::List => {
                     let empty = List { word: "Island".into(), tone: Tone::Working, note: None, rows: Vec::new() };
                     let target = view.list.as_ref().unwrap_or(&empty);
+                    let selected = clamp_selected(ivars.selected.get(), target.rows.len());
+                    ivars.selected.set(selected);
                     (Some(layout::list(target, now(), edge.head(), edge.notch_width, selected, &Ruler)), Some(target.tone), Some(target.tone), 0)
                 }
                 Shown::Rest => (None, None, None, 0),
@@ -809,7 +817,7 @@ impl Surface {
             }
         };
         if !ivars.machine.borrow().is_keyboard() {
-            self.set_takes_key(false);
+            self.release_key();
         }
         let to = Shape::of(shown, edge, panel.as_ref().map_or((0.0, 0.0), |panel| (panel.width, panel.height)));
         let from = ivars.shape.replace(to);
@@ -1159,10 +1167,18 @@ impl Surface {
         Retained::into_super(Retained::into_super(Retained::into_super(press)))
     }
 
-    fn set_takes_key(&self, takes: bool) {
-        if let Some(window) = self.window() {
-            if let Some(panel) = window.downcast_ref::<Window>() {
-                panel.ivars().takes_key.set(takes);
+    /// Release WindowServer key focus back to the previously focused app without calling the
+    /// forbidden `resignKeyWindow()`, keeping the panel visible if it stays on screen (e.g. Folded).
+    fn release_key(&self) {
+        let Some(window) = self.window() else { return };
+        if let Some(panel) = window.downcast_ref::<Window>() {
+            panel.ivars().takes_key.set(false);
+        }
+        if window.isKeyWindow() {
+            let visible = window.isVisible();
+            window.orderOut(None);
+            if visible {
+                window.orderFrontRegardless();
             }
         }
     }
@@ -1192,30 +1208,11 @@ impl Surface {
     }
 
     fn handle_key(&self, event: &NSEvent) -> bool {
-        let key = match event.keyCode() {
-            53 => KeyInput::Escape,
-            126 => KeyInput::Up,
-            125 => KeyInput::Down,
-            36 | 76 => KeyInput::Enter,
-            48 => {
-                if event.modifierFlags().contains(NSEventModifierFlags::Shift) {
-                    KeyInput::Up
-                } else {
-                    KeyInput::Down
-                }
-            }
-            _ => {
-                let Some(chars) = event.charactersIgnoringModifiers() else { return false };
-                let text = chars.to_string();
-                let Some(ch) = text.chars().next() else { return false };
-                if let Some(digit) = ch.to_digit(10).filter(|&d| (1..=9).contains(&d)) {
-                    KeyInput::Digit(digit as u8)
-                } else if ch.is_ascii_alphabetic() {
-                    KeyInput::Char(ch)
-                } else {
-                    return false;
-                }
-            }
+        let flags = event.modifierFlags();
+        let has_command_modifier = flags.intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Control | NSEventModifierFlags::Option);
+        let chars = event.charactersIgnoringModifiers().map(|s| s.to_string());
+        let Some(key) = decode_key(event.keyCode(), chars.as_deref(), flags.contains(NSEventModifierFlags::Shift), has_command_modifier) else {
+            return false;
         };
         let outcome = {
             let machine = self.ivars().machine.borrow();
@@ -1224,9 +1221,9 @@ impl Surface {
         match outcome {
             KeyOutcome::Ignored => false,
             KeyOutcome::Fold => {
-                self.set_takes_key(false);
                 self.ivars().selected.set(None);
                 self.run(|machine| machine.fold());
+                self.release_key();
                 true
             }
             KeyOutcome::SelectRow(index) => {
@@ -1236,13 +1233,13 @@ impl Surface {
                 true
             }
             KeyOutcome::Trigger(action) => {
-                self.set_takes_key(false);
                 self.ivars().selected.set(None);
                 if action.card.is_none() {
                     self.run(|machine| machine.fold());
                 } else {
                     self.run(|machine| machine.resign_keyboard());
                 }
+                self.release_key();
                 (self.ivars().report)(action);
                 true
             }
@@ -1335,18 +1332,6 @@ define_class!(
                 }
             }
         }
-
-        #[unsafe(method(performKeyEquivalent:))]
-        fn perform_key_equivalent(&self, event: &NSEvent) -> Bool {
-            if self.ivars().takes_key.get() {
-                if let Some(surface) = self.ivars().surface.borrow().as_ref() {
-                    if surface.handle_key(event) {
-                        return Bool::YES;
-                    }
-                }
-            }
-            Bool::NO
-        }
     }
 );
 
@@ -1412,14 +1397,14 @@ impl Island {
     }
 
     /// Open or close the island from its system-wide shortcut, taking keyboard shortcuts while open.
-    pub fn toggle_keyboard(&self) {
-        self.surface.run(|machine| machine.toggle_keyboard());
+    pub fn toggle_keyboard(&self, allow_empty_list: bool) {
+        self.surface.run(|machine| machine.toggle_keyboard(allow_empty_list));
         let keyboard = self.surface.ivars().machine.borrow().is_keyboard();
-        self.window.ivars().takes_key.set(keyboard);
         if keyboard {
+            self.window.ivars().takes_key.set(true);
             self.window.makeKeyAndOrderFront(None);
-        } else if self.window.isKeyWindow() {
-            self.window.resignKeyWindow();
+        } else {
+            self.surface.release_key();
         }
     }
 

@@ -171,6 +171,25 @@ describe("what the island says", () => {
     expect(view.list).toMatchObject({ word: "1 done", tone: "done", rows: [{ id: "done-read", state: "Done" }] });
   });
 
+  it("never leaks stopped Autopilot or ticket-backed local sessions into recently completed rows or duplicates them", () => {
+    const now = Date.parse("2027-01-02T12:00:00Z");
+    const sessions = [
+      session("auto-session", "completed", { modified: "2027-01-02T11:50:00Z" }),
+      session("ticket-session", "completed", { modified: "2027-01-02T11:40:00Z" }),
+      session("normal-done", "completed", { modified: "2027-01-02T11:30:00Z" }),
+    ];
+    const others = [
+      { id: "auto-session", agent: "codex", title: "Autopilot stop", project: "storefront · Autopilot", since: 1, failed: true, state: "Stopped", isIssue: true, sessionIds: ["auto-session"] },
+      { id: "ticket:lin-1", agent: "claude", title: "PRO-42 Stopped ticket", project: "Autopilot", since: 2, failed: true, state: "Stopped", isIssue: true, sessionIds: ["ticket-session"] },
+    ];
+    const hidden = islandView(input({ sessions, others, now })).view;
+    expect(hidden.list?.rows.map((row) => row.id)).toEqual(["normal-done"]);
+    expect(hidden).toMatchObject({ mark: "done", count: 1 });
+
+    const shown = islandView(input({ sessions, others, now, display: { issues: true } })).view;
+    expect(shown.list?.rows.map((row) => row.id)).toEqual(["normal-done", "desk:auto-session", "desk:ticket:lin-1"]);
+  });
+
   it("lets no folded request hide another, in the same tab or in another tab of its session", () => {
     const two = session("s", "waiting", { tabs: [{ id: "t", harness: "codex", status: "waiting" }, { id: "u", harness: "claude", status: "waiting" }] } as unknown as Partial<SessionEntry>);
     const first = wait(command("ls"));

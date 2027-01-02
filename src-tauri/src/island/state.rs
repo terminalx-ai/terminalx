@@ -206,18 +206,29 @@ impl Machine {
     }
 
     /// Opened or closed by the reader's system-wide shortcut.
-    pub fn toggle_keyboard(&mut self) -> Vec<Effect> {
+    /// `allow_empty_list` is false in `"nothing"` mode so pressing the shortcut does not open an
+    /// empty list that contradicts the folded mark/count pill.
+    pub fn toggle_keyboard(&mut self, allow_empty_list: bool) -> Vec<Effect> {
         if self.keyboard && matches!(self.shown, Shown::List | Shown::Card) {
             return self.fold();
         }
-        self.keyboard = true;
         if self.shown == Shown::Card && self.open_card().is_some() {
+            self.keyboard = true;
             return vec![Effect::Stop(Clock::Card), self.show(Shown::Card)];
         }
-        if self.view.list.is_some() || self.open_card().is_none() {
+        if self.view.list.is_some() {
+            self.keyboard = true;
             return vec![Effect::Stop(Clock::Dwell), Effect::Stop(Clock::Leave), self.show(Shown::List)];
         }
-        vec![Effect::Stop(Clock::Dwell), Effect::Stop(Clock::Leave), Effect::Stop(Clock::Card), self.show(Shown::Card)]
+        if self.open_card().is_some() {
+            self.keyboard = true;
+            return vec![Effect::Stop(Clock::Dwell), Effect::Stop(Clock::Leave), Effect::Stop(Clock::Card), self.show(Shown::Card)];
+        }
+        if allow_empty_list && self.view.mark.is_none() {
+            self.keyboard = true;
+            return vec![Effect::Stop(Clock::Dwell), Effect::Stop(Clock::Leave), self.show(Shown::List)];
+        }
+        Vec::new()
     }
 
     /// The keyboard-opened panel lost focus because the reader clicked outside it.
@@ -276,6 +287,40 @@ pub enum KeyOutcome {
     Ignored,
 }
 
+/// Clamp a keyboard selection index when the list shrinks, clearing it when empty.
+pub fn clamp_selected(selected: Option<usize>, len: usize) -> Option<usize> {
+    if len == 0 {
+        None
+    } else {
+        selected.map(|index| index.min(len - 1))
+    }
+}
+
+/// Map a macOS key event into a `KeyInput`, rejecting Command, Control, and Option chords so
+/// system or app shortcuts like Cmd+A or Cmd+D never trigger island actions.
+pub fn decode_key(key_code: u16, chars: Option<&str>, shift: bool, has_command_modifier: bool) -> Option<KeyInput> {
+    if has_command_modifier {
+        return None;
+    }
+    match key_code {
+        53 => Some(KeyInput::Escape),
+        126 => Some(KeyInput::Up),
+        125 => Some(KeyInput::Down),
+        36 | 76 => Some(KeyInput::Enter),
+        48 => Some(if shift { KeyInput::Up } else { KeyInput::Down }),
+        _ => {
+            let ch = chars?.chars().next()?;
+            if let Some(digit) = ch.to_digit(10).filter(|&d| (1..=9).contains(&d)) {
+                Some(KeyInput::Digit(digit as u8))
+            } else if ch.is_ascii_alphabetic() {
+                Some(KeyInput::Char(ch))
+            } else {
+                None
+            }
+        }
+    }
+}
+
 /// What a key press does on the open island panel. Pure so every platform tests it.
 pub fn handle_key(shown: Shown, view: &View, selected: Option<usize>, key: KeyInput) -> KeyOutcome {
     if key == KeyInput::Escape && matches!(shown, Shown::List | Shown::Card) {
@@ -284,6 +329,7 @@ pub fn handle_key(shown: Shown, view: &View, selected: Option<usize>, key: KeyIn
     match shown {
         Shown::List => {
             let rows = view.list.as_ref().map_or(&[][..], |list| list.rows.as_slice());
+            let selected = clamp_selected(selected, rows.len());
             match key {
                 KeyInput::Digit(d @ 1..=9) => rows
                     .get((d - 1) as usize)
@@ -478,16 +524,59 @@ mod tests {
     #[test]
     fn keyboard_toggle_opens_the_list_even_from_rest_and_stays_open_when_the_pointer_leaves() {
         let mut island = Machine::default();
-        assert_eq!(shows(&island.toggle_keyboard()), Some(Shown::List));
+        assert_eq!(shows(&island.toggle_keyboard(true)), Some(Shown::List));
         assert!(island.is_keyboard());
         assert!(island.pointer_out().is_empty());
-        assert_eq!(shows(&island.toggle_keyboard()), Some(Shown::Rest));
+        assert_eq!(shows(&island.toggle_keyboard(true)), Some(Shown::Rest));
         assert!(!island.is_keyboard());
 
         island.tell(view(Some(Tone::Working), None));
-        assert_eq!(shows(&island.toggle_keyboard()), Some(Shown::List));
+        assert_eq!(shows(&island.toggle_keyboard(true)), Some(Shown::List));
         assert_eq!(shows(&island.resign_keyboard()), Some(Shown::Folded));
         assert!(!island.is_keyboard());
+    }
+
+    #[test]
+    fn keyboard_toggle_does_not_open_an_empty_list_when_nothing_mode_hides_session_names() {
+        let mut island = Machine::default();
+        island.tell(View { mark: Some(Tone::Working), count: 2, card: None, list: None });
+        assert!(island.toggle_keyboard(false).is_empty());
+        assert!(!island.is_keyboard());
+        assert_eq!(island.shown, Shown::Folded);
+        // Even with allow_empty_list=true, an active mark without a list must not show "No active sessions".
+        assert!(island.toggle_keyboard(true).is_empty());
+        assert_eq!(island.shown, Shown::Folded);
+
+        // A privacy-redacted card in "nothing" mode still takes keyboard focus when toggled.
+        island.tell(View { mark: Some(Tone::Waiting), count: 1, card: Some(card("c1", None)), list: None });
+        assert_eq!(shows(&island.toggle_keyboard(false)), Some(Shown::Card));
+        assert!(island.is_keyboard());
+    }
+
+    #[test]
+    fn keyboard_selection_clamps_when_rows_shrink_and_modifier_chords_are_ignored() {
+        use super::super::model::Row;
+        let row = |id: &str| Row { id: id.into(), agent: "codex".into(), title: id.into(), project: "app".into(), state: "Working".into(), tone: Tone::Working, since: None };
+        let shrunk = View {
+            mark: Some(Tone::Working),
+            count: 2,
+            card: None,
+            list: Some(List { word: "2 working".into(), tone: Tone::Working, note: None, rows: vec![row("s1"), row("s2")] }),
+        };
+        assert_eq!(clamp_selected(Some(4), 2), Some(1));
+        assert_eq!(clamp_selected(Some(0), 0), None);
+        assert_eq!(handle_key(Shown::List, &shrunk, Some(4), KeyInput::Enter), KeyOutcome::Trigger(Action { card: None, action: "s2".into() }));
+        assert_eq!(handle_key(Shown::List, &shrunk, Some(4), KeyInput::Down), KeyOutcome::SelectRow(0));
+        assert_eq!(handle_key(Shown::List, &shrunk, Some(4), KeyInput::Up), KeyOutcome::SelectRow(0));
+
+        // Command, Control, and Option chords are rejected before reaching handle_key.
+        assert_eq!(decode_key(0, Some("a"), false, true), None);
+        assert_eq!(decode_key(2, Some("d"), false, true), None);
+        assert_eq!(decode_key(18, Some("1"), false, true), None);
+        assert_eq!(decode_key(53, None, false, true), None);
+        assert_eq!(decode_key(0, Some("a"), false, false), Some(KeyInput::Char('a')));
+        assert_eq!(decode_key(18, Some("1"), false, false), Some(KeyInput::Digit(1)));
+        assert_eq!(decode_key(48, None, true, false), Some(KeyInput::Up));
     }
 
     #[test]

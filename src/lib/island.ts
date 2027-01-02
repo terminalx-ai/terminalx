@@ -66,6 +66,8 @@ export interface IslandOther {
   state?: string;
   /** True for Linear/GitHub Autopilot tickets and pipeline-only stops, which are hidden unless issues are enabled. */
   isIssue?: boolean;
+  /** Backing local session IDs represented by this item, so they never leak into or duplicate recently completed rows. */
+  sessionIds?: readonly string[];
 }
 
 /** A turn that ended while its session was not being looked at. */
@@ -299,9 +301,15 @@ export function islandView(input: IslandInput): IslandPicture {
   const working = display.running
     ? sessions.filter((session) => isWorking(session) && (!display.needsYou || !waitingTabs(session, input.muted).length))
     : [];
-  const otherIds = new Set([...sessionOthers, ...issueOthers].map((other) => other.id));
+  // Exclude every session backed by an Autopilot stop or ticket (even while issues are hidden)
+  // so stopped local Autopilot/ticket sessions neither leak as "Done" nor duplicate when issues are on.
+  const coveredIds = new Set<string>();
+  for (const other of input.others) {
+    coveredIds.add(other.id);
+    for (const sessionId of other.sessionIds ?? []) coveredIds.add(sessionId);
+  }
   const recentCompleted = display.recentCompleted
-    ? recentCompletedSessions(sessions, input.muted, now).filter((item) => !otherIds.has(item.session.id))
+    ? recentCompletedSessions(sessions, input.muted, now).filter((item) => !coveredIds.has(item.session.id))
     : [];
   const unreadCompleted = recentCompleted.filter((item) => item.unread);
 

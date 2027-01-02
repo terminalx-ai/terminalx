@@ -119,16 +119,18 @@ describe("the floating window's system-wide shortcut", () => {
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   });
 
-  it("shows and updates the island system-wide shortcut on macOS", async () => {
+  it("shows and updates the island system-wide shortcut on macOS and warns when it shadows Overview", async () => {
     vi.resetModules();
     vi.doMock("@/lib/platform", async (original) => ({ ...(await original<object>()), isMac: true }));
     try {
+      islandStatus = { shortcut: "mod+shift+0", shortcutError: null };
       const { SystemShortcutSection } = await import("./FloatingWindowSettings");
       render(<SystemShortcutSection />);
       await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("island_status"));
       const row = document.querySelector('[data-system-shortcut="island.toggle"]') as HTMLElement;
       expect(row).toBeTruthy();
       expect(row.textContent).toContain("Open or close the island");
+      expect(row.textContent).toContain("Overview");
       const turnOff = row.querySelectorAll("button")[2]!;
       fireEvent.click(turnOff);
       await waitFor(() => expect(islandPatches()).toEqual([{ shortcut: "" }]));
