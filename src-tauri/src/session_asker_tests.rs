@@ -862,7 +862,7 @@ fn shares(asked: &Asked) {
     use crate::local_sharing::{tests::guest, Role, Share};
     let mut share = Share::new("host".into(), "org".into(), SESSION.into());
     let mut driver = guest("connection", "guest");
-    (driver.role, driver.admitted, driver.verified_until) = (Role::Driver, true, i64::MAX);
+    (driver.role, driver.can_approve, driver.admitted, driver.verified_until) = (Role::Driver, true, true, i64::MAX);
     driver.active.store(true, std::sync::atomic::Ordering::SeqCst);
     share.guests.insert("connection".into(), driver);
     asked.rig.manager.sharing.lock().unwrap().sessions.insert(SESSION.into(), share);
@@ -872,13 +872,17 @@ fn in_the_share<T>(asked: &Asked, act: impl FnOnce(&mut crate::local_sharing::Sh
     act(asked.rig.manager.sharing.lock().unwrap().sessions.get_mut(SESSION).unwrap())
 }
 
+fn the_host_sends(asked: &Asked) {
+    drop(asked.rig.manager.send_from_person(SESSION, TAB, TEXT.into(), Vec::new(), None, Vec::new(), None).unwrap());
+}
+
+fn a_guest_sends(asked: &Asked) {
+    let (person, permit) = in_the_share(asked, |share| (share.guests["connection"].person.clone(), share.write_permit("connection", TAB).unwrap()));
+    asked.rig.manager.send_shared(SESSION, TAB, TEXT.into(), person, permit).unwrap();
+}
+
 #[test]
 fn in_a_shared_session_a_turn_goes_on_for_the_one_who_asked_and_cuts_in_on_nobody() {
-    let host = |asked: &Asked| drop(asked.rig.manager.send_from_person(SESSION, TAB, TEXT.into(), Vec::new(), None, Vec::new(), None).unwrap());
-    let guest = |asked: &Asked| {
-        let (person, permit) = in_the_share(asked, |share| (share.guests["connection"].person.clone(), share.write_permit("connection", TAB).unwrap()));
-        asked.rig.manager.send_shared(SESSION, TAB, TEXT.into(), person, permit).unwrap();
-    };
     let cut_off = |send: &dyn Fn(&Asked)| {
         let asked = Asked::new();
         shares(&asked);
@@ -894,7 +898,7 @@ fn in_a_shared_session_a_turn_goes_on_for_the_one_who_asked_and_cuts_in_on_nobod
         share.leases.insert(TAB.into(), crate::local_sharing::Lease { tab_id: TAB.into(), holder, expires_at: now() + 60_000 });
     });
     type Case<'a> = (&'a str, &'a dyn Fn(&Asked));
-    let both: [Case; 2] = [("host", &host), ("guest", &guest)];
+    let both: [Case; 2] = [("host", &the_host_sends), ("guest", &a_guest_sends)];
 
     for (who, send) in both {
         let asked = cut_off(send);
@@ -919,10 +923,53 @@ fn in_a_shared_session_a_turn_goes_on_for_the_one_who_asked_and_cuts_in_on_nobod
         ("no share any more", &|asked| drop(asked.rig.manager.sharing.lock().unwrap().sessions.remove(SESSION))),
     ];
     for (how, end) in ends {
-        let asked = cut_off(&guest);
+        let asked = cut_off(&a_guest_sends);
         let armed = timer(&asked).expect("it goes on by itself");
         end(&asked);
         assert_eq!((fires(&asked, &armed), times_it_went_on(&asked)), (0, 0), "{how}");
+    }
+}
+
+/// In a shared session too only the person who asked for the turn settles a card in it without making it nobody's.
+#[test]
+#[cfg(unix)]
+fn in_a_shared_session_another_persons_approval_makes_a_turn_nobodys() {
+    for by_guest in [false, true] {
+        for settled_by_guest in [false, true] {
+            for option in ["allow", "deny"] {
+                let asked = Asked::new();
+                shares(&asked);
+                if by_guest { a_guest_sends(&asked); } else { the_host_sends(&asked); }
+                asked.rig.up();
+                asked.takes(TEXT);
+                settles_a_card(&asked, a_command(), &|card| {
+                    if settled_by_guest {
+                        let params = json!({ "sessionId": SESSION, "tabId": TAB, "requestId": card, "optionId": option });
+                        crate::local_sharing::runtime::request(&asked.rig.manager, None, SESSION, "connection", "permission.respond", params).unwrap();
+                    } else {
+                        asked.rig.manager.respond_permission(SESSION, TAB, card, option).unwrap();
+                    }
+                });
+                loses_its_connection(&asked);
+                assert_eq!(timer(&asked).is_some(), by_guest == settled_by_guest, "the guest's turn: {by_guest}, settled by the guest: {settled_by_guest}, {option}");
+            }
+        }
+    }
+}
+
+/// A guest has no way to answer a question; the host has, also in a guest's turn.
+#[test]
+#[cfg(unix)]
+fn the_hosts_answer_makes_a_guests_turn_nobodys() {
+    for by_guest in [false, true] {
+        let asked = Asked::new();
+        shares(&asked);
+        if by_guest { a_guest_sends(&asked); } else { the_host_sends(&asked); }
+        asked.rig.up();
+        asked.takes(TEXT);
+        settles_a_card(&asked, a_question(), &|card| asked.rig.manager.answer_questions(SESSION, TAB, card, HashMap::new()).unwrap());
+        loses_its_connection(&asked);
+        assert_eq!(timer(&asked).is_some(), !by_guest, "the guest's turn: {by_guest}");
     }
 }
 

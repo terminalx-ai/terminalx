@@ -276,11 +276,12 @@ pub(crate) fn request(
             Ok(json!({ "stopped": true, "interrupted": false }))
         }
         "permission.respond" => {
-            sessions.respond_permission(
+            sessions.respond_permission_from_guest(
                 session,
                 tab_id,
                 params["requestId"].as_str().context("Request required.")?,
                 params["optionId"].as_str().context("Option required.")?,
+                &share.write_permit(connection, tab_id)?,
             )?;
             share.record(
                 &person.user_id,

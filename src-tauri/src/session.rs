@@ -3927,12 +3927,14 @@ struct PromptText {
 }
 
 /// Whether an approval or an answer comes from somebody else than the person
-/// whose turn it is. Without a sign of who it is, it is given at this computer.
-fn from_another(owner: &TurnOwner, mobile: Option<&crate::local_runtime::mobile::WritePermit>, policy: Option<&CollaborationPermit>) -> bool {
-    match (mobile, policy) {
-        (Some(permit), _) => !permit.turn_owner().is(owner),
-        (None, Some(permit)) => !permit.turn_owner().is_some_and(|by| by.is(owner)),
-        (None, None) => false,
+/// whose turn it is. Without a sign of who it is, it is given at this computer,
+/// by its owner, whose phone's turns are theirs too.
+fn from_another(owner: &TurnOwner, mobile: Option<&crate::local_runtime::mobile::WritePermit>, guest: Option<&crate::local_sharing::WritePermit>, policy: Option<&CollaborationPermit>) -> bool {
+    match (mobile, guest, policy) {
+        (Some(permit), ..) => !permit.turn_owner().is(owner),
+        (None, Some(permit), _) => !TurnOwner::Guest(Box::new(permit.clone())).is(owner),
+        (None, None, Some(permit)) => !permit.turn_owner().is_some_and(|by| by.is(owner)),
+        (None, None, None) => !matches!(owner, TurnOwner::Here | TurnOwner::Phone { .. }),
     }
 }
 
@@ -14734,19 +14736,25 @@ impl SessionManager {
         message: Option<&str>,
         secret_handle_id: Option<&str>,
     ) -> Result<()> {
-        self.respond_permission_with(session_id, tab_id, request_id, option_id, message, secret_handle_id, None)
+        self.respond_permission_with(session_id, tab_id, request_id, option_id, message, secret_handle_id, None, None)
     }
 
     pub(crate) fn respond_permission_from_phone(&self, session_id: &str, tab_id: &str, request_id: &str,
         option_id: &str, permit: &crate::local_runtime::mobile::WritePermit) -> Result<()> {
-        self.respond_permission_with(session_id, tab_id, request_id, option_id, None, None, Some(permit))
+        self.respond_permission_with(session_id, tab_id, request_id, option_id, None, None, Some(permit), None)
+    }
+
+    pub(crate) fn respond_permission_from_guest(&self, session_id: &str, tab_id: &str, request_id: &str,
+        option_id: &str, permit: &crate::local_sharing::WritePermit) -> Result<()> {
+        self.respond_permission_with(session_id, tab_id, request_id, option_id, None, None, None, Some(permit))
     }
 
     #[allow(clippy::too_many_arguments)]
     fn respond_permission_with(&self, session_id: &str, tab_id: &str, request_id: &str, option_id: &str,
         message: Option<&str>,
         secret_handle_id: Option<&str>,
-        mobile: Option<&crate::local_runtime::mobile::WritePermit>) -> Result<()> {
+        mobile: Option<&crate::local_runtime::mobile::WritePermit>,
+        guest: Option<&crate::local_sharing::WritePermit>) -> Result<()> {
         let secret_handle_id = secret_handle_id.map(str::trim).filter(|id| !id.is_empty());
         let option_is_deny = matches!(option_id.to_ascii_lowercase().as_str(), "deny" | "reject" | "cancel");
         if option_is_deny {
@@ -14762,7 +14770,7 @@ impl SessionManager {
         let mut rt = rt_arc.lock().unwrap();
         // Another person's approval directs the active turn, which is then no one person's
         // own any more. The phone that asked for the turn only answers in it.
-        if from_another(&rt.turn_owner, mobile, policy.as_ref()) {
+        if from_another(&rt.turn_owner, mobile, guest, policy.as_ref()) {
             rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1);
             rt.turn_local_owner_generation = None;
             let _ = self.auto_resume.cancel(session_id, tab_id, "superseded");
@@ -14996,7 +15004,7 @@ impl SessionManager {
         let rt_arc = self.runtime(session_id, tab_id)?;
         let mut rt = rt_arc.lock().unwrap();
         // Another person's answer guides the active turn, which is then no one person's own.
-        if from_another(&rt.turn_owner, mobile, policy.as_ref()) {
+        if from_another(&rt.turn_owner, mobile, None, policy.as_ref()) {
             rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1);
             rt.turn_local_owner_generation = None;
             let _ = self.auto_resume.cancel(session_id, tab_id, "superseded");
