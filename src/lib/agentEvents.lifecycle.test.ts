@@ -40,12 +40,28 @@ it("passes on a status it hears before the first list, and no other of a tab it 
   const events = await import("./agentEvents");
   await events.subscribeAgentEvents();
   mocks.sessions = [];
-  const told = () => mocks.handlers.get("tab_status")!({ payload: { sessionId: "s1", tabId: "t1", status: "waiting", goesOnAt: 5_000 } });
+  const told = () => mocks.handlers.get("tab_status")!({ payload: { sessionId: "s1", tabId: "t1", status: "waiting", goesOnAt: 5_000, cutOffByRestart: true } });
   told();
   expect(mocks.patchTab).not.toHaveBeenCalled();
   mocks.loaded = false;
   told();
-  expect(mocks.patchTab.mock.calls).toEqual([["s1", "t1", { status: "waiting", turnFailed: false, goesOnAt: 5_000 }]]);
+  expect(mocks.patchTab.mock.calls).toEqual([["s1", "t1", { status: "waiting", turnFailed: false, goesOnAt: 5_000, cutOffByRestart: true }]]);
+});
+
+it("hears with a tab's status whether a restart cut it off, and keeps that until it is told otherwise or the chat goes on", async () => {
+  const events = await import("./agentEvents");
+  await events.subscribeAgentEvents();
+  const hears = (told: object, was: object) => {
+    mocks.sessions = [{ id: "s1", tabs: [{ id: "t1", ...was } as { id: string }] }];
+    mocks.handlers.get("tab_status")!({ payload: { sessionId: "s1", tabId: "t1", ...told } });
+    return (mocks.patchTab.mock.lastCall![2] as { cutOffByRestart?: boolean }).cutOffByRestart;
+  };
+  const noted = { status: "waiting", cutOffByRestart: true };
+  expect(hears(noted, { status: "idle" })).toBe(true);
+  expect(hears(noted, { status: "waiting" }), "it waited already").toBe(true);
+  expect(hears({ status: "waiting" }, noted), "not said").toBe(true);
+  expect(hears({ status: "waiting", cutOffByRestart: false }, noted)).toBeUndefined();
+  expect(hears({ status: "in_progress" }, noted)).toBeUndefined();
 });
 
 it("keeps a closed tab's transcript while a chat that goes on from it still shows it", async () => {

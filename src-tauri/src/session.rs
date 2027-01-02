@@ -3843,6 +3843,9 @@ struct TabStatusTold {
     /// Beside `waiting`: when it goes on by itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     goes_on_at: Option<i64>,
+    /// Beside `waiting`: whether a restart ended its turn ([`TabEntry::cut_off_by_restart`]). Also said when it no longer is so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cut_off_by_restart: Option<bool>,
 }
 
 /// Told to the frontend when a tab's CLI gets its terminal pane, so the pane
@@ -8798,6 +8801,8 @@ impl SessionManager {
         if !index::get(&rt.session_id).is_ok_and(|entry| entry.tab(&rt.tab_id).is_some_and(|tab| noted(tab) != cut_off)) { return; }
         let saved = index::update_tab(&rt.session_id, &rt.tab_id, |tab| { tab.set_cut_off_by_restart(cut_off); Ok(()) });
         if let Err(error) = saved { log::warn!("note what cut a chat off: {error:#}"); }
+        // It waits already, so nothing else would tell the window.
+        if rt.status == TabStatus::Waiting { self.tell_display_status(rt, false); }
     }
 
     /// Take the tab's warning down, published and noted with `cause` (#815).
@@ -9029,7 +9034,9 @@ impl SessionManager {
         if changed { self.observer.tab_status(rt.key(), status); }
         let event = TabStatusEvent { session_id: rt.session_id.clone(), tab_id: rt.tab_id.clone(), status };
         let goes_on_at = (status == TabStatus::Waiting).then(|| self.auto_resume.goes_on_at(&rt.session_id, &rt.tab_id)).flatten();
-        self.sink.emit("tab_status", &TabStatusTold { event, turn_failed: rt.failure_told, goes_on_at });
+        let cut_off_by_restart = (status == TabStatus::Waiting)
+            .then(|| index::get(&rt.session_id).is_ok_and(|entry| entry.tab(&rt.tab_id).is_some_and(TabEntry::cut_off_by_restart)));
+        self.sink.emit("tab_status", &TabStatusTold { event, turn_failed: rt.failure_told, goes_on_at, cut_off_by_restart });
         self.notify_waiters();
     }
 

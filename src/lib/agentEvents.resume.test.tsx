@@ -59,6 +59,9 @@ it("learns after a reconnect when a chat that waited all along goes on by itself
   mocks.listSessions.mockResolvedValueOnce([{ id: "synthetic", tabs: [{ id: "tab", status: "waiting" }] }]);
   await store.reconcileAgentEvents();
   expect(mocks.patchTab).toHaveBeenLastCalledWith("synthetic", "tab", { status: "waiting", turnFailed: false, goesOnAt: undefined });
+  mocks.listSessions.mockResolvedValueOnce([{ id: "synthetic", tabs: [{ id: "tab", status: "waiting", goesOnAt: 5_000, cutOffByRestart: true }] }]);
+  await store.reconcileAgentEvents();
+  expect(mocks.patchTab).toHaveBeenLastCalledWith("synthetic", "tab", { status: "waiting", turnFailed: false, goesOnAt: 5_000, cutOffByRestart: true });
   mocks.sessions = was;
 });
 

@@ -56,6 +56,8 @@ export interface TabEntry {
   usageLimit?: { resetsAtMs?: number };
   /** Its turn was cut off and it goes on by itself at this time, in ms (`@terminalx/portable/goesOn`). Only beside `waiting`. */
   goesOnAt?: number | null;
+  /** The warning of a lost connection it waits with is a restart's: the runtime ended under its turn. Only beside `waiting`. */
+  cutOffByRestart?: boolean;
   /** A persisted reminder, independent of the agent status. */
   markedUnread?: boolean;
   created: string;

@@ -369,6 +369,48 @@ describe("a turn on this computer that a restart cut off", () => {
     expect(screen.getByRole("button", { name: "Don’t continue" })).toBeTruthy();
   });
 
+  /** The runtime noted with the tab that the warning is a restart's. */
+  const noted = (on = true) => act(() => upsertSession({ ...session, tabs: [{ ...session.tabs[0], status: "waiting", cutOffByRestart: on || undefined }] }));
+  const none = (command: string) => (command === "session_auto_resume_get" ? null : ["load_tab_events", "list_workspaces", "list_models"].includes(command) ? [] : command === "check_agent_readiness" ? { state: "ready", checkedAt: null, version: null } : null);
+
+  it.each([
+    ["never had a timer", null],
+    ["has one that is used up", { status: "dispatched" }],
+    ["has one from before this turn", { status: "exhausted", attemptsUsed: 3, armedAtMs: 1 }],
+    ["had a usage limit before", { status: "exhausted", attemptsUsed: 3, cutOff: null }],
+  ])("says it of a chat that does not go on by itself as well: it %s", async (_, entry) => {
+    if (entry) timer(entry);
+    else mocks.invoke.mockImplementation(async (command: string) => none(command));
+    for (const view of ["chat", "terminal"]) {
+      mocks.views.views = view === "terminal" ? { [session.tabs[0].id]: "terminal" } : {};
+      render(<Harness backend={{ ...localSessionBackend(session.id), send }} />);
+      killed();
+      noted();
+      await settled();
+      expect(cards(), view).toEqual([1, 0, 0]);
+      expect(screen.getByTestId("turn-cut-off").textContent).toBe("A restart cut this answer off. Continue");
+      expect(screen.queryByText(/The process outcome is unknown/)).toBeNull();
+      send.mockClear();
+      await act(async () => button()!.click());
+      expect(send).toHaveBeenCalledExactlyOnceWith(session.tabs[0].id, "continue", []);
+      cleanup();
+    }
+  });
+
+  it("leaves a lost connection its own warning, and any other", async () => {
+    mocks.invoke.mockImplementation(async (command: string) => none(command));
+    render(<Harness backend={localSessionBackend(session.id)} />);
+    killed();
+    noted(false);
+    await settled();
+    expect(cards()).toEqual([0, 1, 0]);
+    expect(screen.getByText("The connection was lost. The process outcome is unknown.")).toBeTruthy();
+    noted();
+    emit({ type: "recovery", kind: "signed_out" } as Payload);
+    await settled();
+    expect(cards()).toEqual([0, 1, 0]);
+  });
+
   it("shows a lost connection's own timer in the warning, and in the notice where the warning is gone", async () => {
     timer({ cutOff: { cause: "disconnected" } });
     render(<Harness backend={localSessionBackend(session.id)} />);

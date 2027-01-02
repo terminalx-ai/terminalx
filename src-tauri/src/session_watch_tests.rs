@@ -9117,6 +9117,30 @@ fn a_chat_that_a_restart_cut_off_says_so_and_not_that_its_connection_was_lost() 
     assert_eq!(waits_for(), lost, "after a restart");
 }
 
+/// The window says it as soon as Home does: it is told with the tab's status, and told again when the warning is another
+/// one while the chat waits. Here the agent completed its turn without the runtime, so that no timer says anything.
+#[test]
+fn a_window_is_told_at_once_that_a_restart_cut_a_chat_off() {
+    let mut chat = Killed::new("claude", PIPES, Some("conv-1"));
+    let seq = chat.sent("First task.");
+    writes_down("First task.", &index::now());
+    writes_line(json!({ "timestamp": index::now(), "type": "assistant", "uuid": "a-1", "isSidechain": false, "message": { "role": "assistant", "content": [{ "type": "text", "text": "First done." }], "stop_reason": "end_turn" } }));
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let into = heard.clone();
+    chat.manager.sink.listen("tab_status", Box::new(move |payload| {
+        let told: serde_json::Value = serde_json::from_str(payload).unwrap();
+        let noted = index::get(SESSION).unwrap().tab(TAB).unwrap().cut_off_by_restart();
+        into.lock().unwrap().push((told["status"].clone(), told["cutOffByRestart"].clone(), noted));
+    }));
+    assert_eq!(chat.starts(seq), (false, Some(RecoveryKind::Disconnected)));
+    assert_eq!(heard.lock().unwrap().last(), Some(&(json!("waiting"), json!(true), true)));
+    let rt = chat.manager.runtime(SESSION, TAB).unwrap();
+    chat.manager.needs_recovery(&mut rt.lock().unwrap(), RecoveryKind::SignedOut, crate::recovery_log::Source::Connection);
+    assert_eq!(heard.lock().unwrap().last(), Some(&(json!("waiting"), json!(false), false)));
+    chat.manager.set_status(&mut rt.lock().unwrap(), TabStatus::InProgress);
+    assert_eq!(heard.lock().unwrap().last(), Some(&(json!("in_progress"), serde_json::Value::Null, false)));
+}
+
 /// An agent that keeps no file this app reads: what it said is the proof, and without it the person is asked.
 #[test]
 fn a_chat_of_an_agent_without_a_file_goes_on_once_it_has_said_something() {

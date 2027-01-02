@@ -1356,10 +1356,10 @@ function mayGoOn(events: readonly AgentEvent[]): boolean {
 }
 
 /**
- * `turnFailed`: its turn ended in an error. `goesOnAt`: it goes on by itself then. Left out, they stay as they are. A change of
- * status ends the one before, so it is gone unless this one brings it.
+ * `turnFailed`: its turn ended in an error. `goesOnAt`: it goes on by itself then. `cutOffByRestart`: a restart ended its
+ * turn. Left out, they stay as they are. A change of status ends the one before, so they are gone unless this one brings them.
  */
-export function setTabStatus(sessionId: string, tabId: string, status: TabStatus, failed?: boolean, goesOnAt?: number | null) {
+export function setTabStatus(sessionId: string, tabId: string, status: TabStatus, failed?: boolean, goesOnAt?: number | null, cutOffByRestart?: boolean) {
   const k = key(sessionId, tabId);
   const log = getLog(k);
   log.status = status;
@@ -1370,8 +1370,9 @@ export function setTabStatus(sessionId: string, tabId: string, status: TabStatus
   const prev = tab?.status ?? "idle";
   const turnFailed = failed ?? (prev === status && tab?.turnFailed === true);
   const goesOn = prev !== status || goesOnAt !== undefined ? goesOnAt ?? undefined : tab?.goesOnAt;
+  const byRestart = cutOffByRestart ?? (prev === status && tab?.cutOffByRestart === true);
   const rowChanged = prev !== status || goesOn !== (tab?.goesOnAt ?? undefined) || turnFailed !== (tab?.turnFailed === true);
-  sessionStore.patchTab(sessionId, tabId, { status, turnFailed, goesOnAt: goesOn });
+  sessionStore.patchTab(sessionId, tabId, { status, turnFailed, goesOnAt: goesOn, cutOffByRestart: byRestart || undefined });
   touch(k, true);
   if (rowChanged) {
     if (session) {
@@ -1545,8 +1546,8 @@ export async function reconcileAgentEvents(options?: { runtimeRestarted?: boolea
             currentSessionsRef = null;
             currentSession = lookupCurrent(session.id);
           }
-          if (old && old === current && (old.status !== tab.status || (old.goesOnAt ?? null) !== (tab.goesOnAt ?? null))) {
-            setTabStatus(session.id, tab.id, tab.status, tab.turnFailed === true, tab.goesOnAt ?? null);
+          if (old && old === current && (old.status !== tab.status || (old.goesOnAt ?? null) !== (tab.goesOnAt ?? null) || !!old.cutOffByRestart !== !!tab.cutOffByRestart)) {
+            setTabStatus(session.id, tab.id, tab.status, tab.turnFailed === true, tab.goesOnAt ?? null, tab.cutOffByRestart === true);
             currentSession = lookupCurrent(session.id);
           }
         }
@@ -1628,10 +1629,10 @@ export async function subscribeAgentEvents() {
       listen<AgentEvent>("agent_event", ({ payload }) => {
         if (liveTab(payload.sessionId, payload.tabId)) applyEvent(payload);
       }),
-      listen<{ sessionId: string; tabId: string; status: TabStatus; turnFailed?: boolean; goesOnAt?: number }>("tab_status", ({ payload }) => {
-        if (liveTab(payload.sessionId, payload.tabId)) setTabStatus(payload.sessionId, payload.tabId, payload.status, payload.turnFailed === true, payload.goesOnAt);
+      listen<{ sessionId: string; tabId: string; status: TabStatus; turnFailed?: boolean; goesOnAt?: number; cutOffByRestart?: boolean }>("tab_status", ({ payload }) => {
+        if (liveTab(payload.sessionId, payload.tabId)) setTabStatus(payload.sessionId, payload.tabId, payload.status, payload.turnFailed === true, payload.goesOnAt, payload.cutOffByRestart);
         // No tab is known before the first list. It takes this up, as it may be older.
-        else if (!sessionStore.getSessions().loaded) sessionStore.patchTab(payload.sessionId, payload.tabId, { status: payload.status, turnFailed: payload.turnFailed === true, goesOnAt: payload.goesOnAt });
+        else if (!sessionStore.getSessions().loaded) sessionStore.patchTab(payload.sessionId, payload.tabId, { status: payload.status, turnFailed: payload.turnFailed === true, goesOnAt: payload.goesOnAt, cutOffByRestart: payload.cutOffByRestart || undefined });
       }),
       listen<{ sessionId: string; tabId: string; generation: string }>("tab_history_reset", ({ payload }) => {
         if (liveTab(payload.sessionId, payload.tabId)) void reloadTabHistory(payload.sessionId, payload.tabId, payload.generation).catch(() => undefined);

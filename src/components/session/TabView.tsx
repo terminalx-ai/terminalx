@@ -2426,6 +2426,10 @@ export function TabView({
   const cutOffTurn = local && !readOnly && tab.status !== "in_progress" && !transcript.pendingAsks.length && backend.caps.write
     && !!autoResumeControl && timerCard(autoResumeControl.entry, recovery) === "notice"
     && (!lastTurn || Date.parse(lastTurn.ts) <= autoResumeControl.entry.armedAtMs); // Not one that somebody began since.
+  // No timer says so, as where the chat never had one: the runtime noted with the tab that the warning of a lost connection
+  // is a restart's. Then the chat says what Home says of it.
+  const cutOffByARestart = local && !readOnly && !transcript.pendingAsks.length && backend.caps.write
+    && recovery === "disconnected" && tab.status === "waiting" && tab.cutOffByRestart === true;
   // A message nobody wrote is about to be sent: that comes before anything else this place could say.
   const aboutToGoOn = cutOffTurn && (isAutoResumePending(autoResumeControl.entry) || autoResumeControl.entry.status === "dispatching");
   // On another computer the timer is out of reach: only that it runs is known. The time may be one left from before the
@@ -2479,7 +2483,7 @@ export function TabView({
         onOpenTerminal={ptyFirst ? () => void enterTerminalView(session, tab) : undefined}
         aside={<Button size="sm" variant="ghost" className="text-muted-foreground" disabled={recovering || !backend.caps.write} onClick={() => stop("banner")}>Stop session</Button>} />
     </div>
-  ) : cutOffTurn || (placement === "composer" && mayContinueCutOff) ? cutOffNotice(placement) : (placement === "composer" && (asksInChat || failureCardHandlesRecovery) ? null :
+  ) : cutOffTurn || cutOffByARestart || (placement === "composer" && mayContinueCutOff) ? cutOffNotice(placement) : (placement === "composer" && (asksInChat || failureCardHandlesRecovery) ? null :
     <RecoveryBanner placement={placement} transcriptFailure={placement === "composer" ? failureInChat : undefined} kind={recovery} limit={transcript.rateLimit ?? null} waiting={waitingShown} native={tab.transport === "experimentalCodexStdio" || tab.transport === "structuredStdio"} asks={transcript.pendingAsks} busy={recovering || !backend.caps.write} answering={answering || deciding} answerBlockedReason={backend.approveBlockedReason ?? null}
         models={models.filter(m => m.id !== tab.model && !m.upgrade)} onOpenModels={refreshPickerModels} onPermission={answerPermission} onQuestions={answerQuestions}
         onPressed={actions.pressedWith}
