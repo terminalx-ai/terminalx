@@ -461,6 +461,15 @@ export function mergeAgentEvents(existing: readonly AgentEvent[], incoming: read
       appendedFromEvents.set(result, existing);
       return result;
     }
+    // Disjoint backward pagination (`loadEarlier` / jump backfill): incoming is strictly
+    // ascending and ends strictly before existing begins. Concatenate in O(K + N) without
+    // rebuilding a Map or re-sorting, and intentionally omit `appendedFromEvents` so
+    // `isStrictEventAppend(existing, result)` stays false.
+    if (incoming[incoming.length - 1].seq < existing[0].seq) {
+      const result = incoming.concat(existing);
+      sortedEventArrays.add(result);
+      return result;
+    }
     if (incoming.length === 1 && incoming[0].seq === lastExisting.seq) {
       if (incoming[0] === lastExisting) return existing as AgentEvent[];
       if (existing[0].seq > 0 && eventsEqual(lastExisting, incoming[0])) return existing as AgentEvent[];

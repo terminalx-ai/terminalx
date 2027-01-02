@@ -51,44 +51,115 @@ export interface StatusDescription {
 }
 
 type Rule = (typeof rules)[number];
-type Condition = { path: string; values: unknown[] };
-/** The paths taken apart once: every list of sessions goes through the rules for each of them, and again with each change. */
-const compiled = rules.map((rule) => ({ rule, when: (rule.when as Condition[][]).map((all) => all.map(({ path, values }) => ({ path: path.split("."), values }))) }));
+type RuleId = Rule["id"];
+
 function description({ id, label, detail, icon, color, tooltip }: Rule, pr: number | null = null): StatusDescription {
-  return { id, label, detail, icon, color, tooltip, pr };
+  return Object.freeze({ id, label, detail, icon, color, tooltip, pr });
 }
 
-/** Whether what is at `path` (`*`: any member of a list), from step `at` on, is one of `values`. */
-function holds(value: unknown, path: readonly string[], at: number, values: readonly unknown[]): boolean {
-  for (let step = at; step < path.length; step += 1) {
-    const key = path[step]!;
-    if (key === "*") {
-      if (!Array.isArray(value)) return false;
-      for (const item of value) if (holds(item, path, step + 1, values)) return true;
-      return false;
-    }
-    value = value && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
-  }
-  for (const pattern of values) if (matches(value, pattern)) return true;
-  return false;
+export const SESSION_STATUSES: readonly StatusDescription[] = Object.freeze(rules.map((rule) => description(rule)));
+
+const STATUS_BY_ID = Object.fromEntries(SESSION_STATUSES.map((status) => [status.id, status])) as Record<RuleId, StatusDescription>;
+const STATUS_RANK = new Map<string, number>(SESSION_STATUSES.map((status, index) => [status.id, index]));
+
+// Priority order of the 9 tab-scoped rules in `sessionStatusRules.json` (indices 0..8).
+// Verified against the JSON decision table in `sessionStatus.test.ts`.
+const TAB_STATUS_BY_RANK: readonly StatusDescription[] = [
+  STATUS_BY_ID.needs_permission,
+  STATUS_BY_ID.needs_answer,
+  STATUS_BY_ID.review_plan,
+  STATUS_BY_ID.setup_failed,
+  STATUS_BY_ID.needs_attention,
+  STATUS_BY_ID.stopping,
+  STATUS_BY_ID.setting_up,
+  STATUS_BY_ID.working,
+  STATUS_BY_ID.background,
+];
+
+function withPr(base: StatusDescription, prNumber: number | null | undefined): StatusDescription {
+  if (prNumber == null) return base;
+  return Object.freeze({
+    id: base.id,
+    label: base.label,
+    detail: base.detail,
+    icon: base.icon,
+    color: base.color,
+    tooltip: base.tooltip,
+    pr: prNumber,
+  });
 }
 
-function matches(value: unknown, pattern: unknown): boolean {
-  if (pattern && typeof pattern === "object" && !Array.isArray(pattern)) {
-    return !!value && typeof value === "object" && Object.entries(pattern).every(([key, expected]) => matches((value as Record<string, unknown>)[key] ?? null, expected));
-  }
-  return value === pattern;
-}
-
-function facts(input: SessionStatusInput) {
-  const branchStatus = input.branchStatus?.checked && input.branchStatus.branch === input.branch ? input.branchStatus : undefined;
-  return { ...input, branchStatus };
-}
-
+/**
+ * Direct single-pass evaluator for `sessionStatusRules.json`.
+ * Keeps `sessionStatusRules.json` as the source of truth for all status metadata
+ * and avoids cloning `input` or interpreting path ASTs on every list refresh.
+ * Parity with the JSON rule table is enforced by `sessionStatus.test.ts`.
+ */
 function select(input: SessionStatusInput): StatusDescription {
-  const known = facts(input);
-  const { rule } = compiled.find(({ when }) => when.some((all) => all.every(({ path, values }) => holds(known, path, 0, values))))!;
-  return description(rule, "showsPr" in rule && rule.showsPr ? known.branchStatus?.pr?.number ?? null : null);
+  const tabs = input.tabs;
+  if (Array.isArray(tabs) && tabs.length > 0) {
+    let tabRank = 9;
+    for (let i = 0; i < tabs.length; i += 1) {
+      const tab = tabs[i];
+      if (!tab) continue;
+      const activity = tab.activity;
+      if (activity === "needs_permission") return STATUS_BY_ID.needs_permission;
+      if (activity === "needs_answer") {
+        if (tabRank > 1) tabRank = 1;
+      } else if (activity === "review_plan") {
+        if (tabRank > 2) tabRank = 2;
+      } else if (activity === "setup_failed") {
+        if (tabRank > 3) tabRank = 3;
+      } else if (activity === "stopping") {
+        if (tabRank > 5) tabRank = 5;
+      } else if (activity === "setting_up") {
+        if (tabRank > 6) tabRank = 6;
+      } else if (activity === "background") {
+        if (tabRank > 8) tabRank = 8;
+      }
+      const status = tab.status;
+      if (status === "waiting") {
+        if ((activity === null || activity === undefined) && tabRank > 4) tabRank = 4;
+      } else if (status === "in_progress") {
+        if (tabRank > 7) tabRank = 7;
+      }
+    }
+    if (tabRank < 9) return TAB_STATUS_BY_RANK[tabRank]!;
+  }
+
+  const bs = input.branchStatus;
+  const knownBs = bs && bs.checked && bs.branch === input.branch ? bs : undefined;
+  const pr = knownBs ? knownBs.pr : undefined;
+  if (pr) {
+    const state = pr.state;
+    if (state === "MERGED" && knownBs!.headMatches === true) return STATUS_BY_ID.merged;
+    if (state === "OPEN") {
+      const num = pr.number;
+      if (pr.mergeable === "CONFLICTING") return withPr(STATUS_BY_ID.merge_conflict, num);
+      if (pr.checks === "FAILURE" || pr.checks === "ERROR") return withPr(STATUS_BY_ID.checks_failing, num);
+      if (pr.inMergeQueue === true) return withPr(STATUS_BY_ID.in_merge_queue, num);
+      if (pr.draft === true) return withPr(STATUS_BY_ID.draft, num);
+      if (pr.checks === "PENDING" || pr.checks === "EXPECTED") return withPr(STATUS_BY_ID.checks_running, num);
+      if (
+        pr.mergeable === "MERGEABLE"
+        && pr.mergeStateStatus === "CLEAN"
+        && (pr.checks === "SUCCESS" || pr.checks === null)
+        && knownBs!.headMatches === true
+      ) {
+        return withPr(STATUS_BY_ID.ready_to_merge, num);
+      }
+      return withPr(STATUS_BY_ID.open_pr, num);
+    }
+  }
+
+  const work = input.work;
+  if (work === "uncommitted") return STATUS_BY_ID.uncommitted;
+  if (work === "committed" || (pr && pr.state === "MERGED" && knownBs!.headMatches === false)) {
+    return STATUS_BY_ID.local_only;
+  }
+  if (input.started === false) return STATUS_BY_ID.not_started;
+  if (input.sharedBranch === true) return STATUS_BY_ID.shares_branch;
+  return STATUS_BY_ID.no_changes;
 }
 
 /**
@@ -102,12 +173,18 @@ export function sessionStatus(input: SessionStatusInput): StatusDescription {
 
 /** A collapsed branch row represents all its sessions; attention in any one wins. */
 export function combinedSessionStatus(sessions: readonly SessionStatusInput[]): StatusDescription {
-  const selected = sessions.map(select);
-  for (const rule of rules) {
-    const found = selected.find((status) => status.id === rule.id);
-    if (found) return found;
+  let best: StatusDescription | undefined;
+  let bestRank = Infinity;
+  for (let i = 0; i < sessions.length; i += 1) {
+    const status = select(sessions[i]!);
+    const rank = STATUS_RANK.get(status.id) ?? SESSION_STATUSES.length;
+    if (rank < bestRank) {
+      best = status;
+      bestRank = rank;
+      if (rank === 0) return best;
+    }
   }
-  return select({ tabs: [] });
+  return best ?? STATUS_BY_ID.no_changes;
 }
 
 /** The full label, as the overview shows it: 'Checks failing · PR #781'. */
@@ -119,8 +196,6 @@ export function statusText(status: Pick<StatusDescription, "label" | "pr">): str
 export function statusTooltip(status: Pick<StatusDescription, "tooltip" | "pr">): string {
   return status.pr ? `${status.tooltip} PR #${status.pr}.` : status.tooltip;
 }
-
-export const SESSION_STATUSES: readonly StatusDescription[] = rules.map((rule) => description(rule));
 
 export interface BranchMember {
   id: string;
