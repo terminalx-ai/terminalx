@@ -201,7 +201,7 @@ export function UnifiedDashboardView({
           }
         />
       )}
-      ListEmptyComponent={intro ? undefined : empty}
+      ListEmptyComponent={intro && !querying ? undefined : empty}
     />
   );
 }

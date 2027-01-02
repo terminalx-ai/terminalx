@@ -10,6 +10,7 @@ export const emptyStatus: PairingStatus = {
   remoteControl: true,
   keepAwake: true,
   guestsMayApprovePermissions: false,
+  autoApproveAccountDevices: false,
   lastError: null,
   accountListing: { state: "off" },
 };

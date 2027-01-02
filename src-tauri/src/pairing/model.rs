@@ -87,6 +87,9 @@ pub struct LetInBy {
     pub computer_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer: Option<String>,
+    /// True when admitted automatically via `auto_approve_account_devices`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
 }
 
 /// Persisted copy of a paired phone's notification filter (`devices.json`).
@@ -304,6 +307,8 @@ pub struct PairingStatus {
     pub keep_awake: bool,
     /// Default for "Guests may approve permissions" when sharing a session (PRO-303).
     pub guests_may_approve_permissions: bool,
+    /// Automatically approve phones signed in to the same TerminalX account without a local prompt.
+    pub auto_approve_account_devices: bool,
     pub last_error: Option<String>,
     /// Whether this Mac is on its account's machine list, where the
     /// account's other computers and phones find it (PRO-598).

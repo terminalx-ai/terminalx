@@ -234,7 +234,7 @@ export interface PairedDevice {
   /** Set while at least one connection from this device is live. */
   connection?: PairedDeviceConnection;
   /** Where the person was who let it in; neither field: at this computer. Absent when that is not known. */
-  letInBy?: { computerId?: string; computer?: string };
+  letInBy?: { computerId?: string; computer?: string; automatic?: boolean };
   /** How the device reached this Mac the last time it connected. */
   lastSeenTransport?: MobileE2EETransport;
 }
@@ -306,6 +306,8 @@ export interface PairingStatus {
   keepAwake: boolean;
   /** Default for "Guests may approve permissions" when sharing a session (PRO-303). */
   guestsMayApprovePermissions: boolean;
+  /** Automatically approve phones signed in to the same TerminalX account without a local prompt. */
+  autoApproveAccountDevices?: boolean;
   lastError: string | null;
   /** Whether this Mac is on its account's machine list, where the account's other computers and phones find it (PRO-598). */
   accountListing: AccountListing;

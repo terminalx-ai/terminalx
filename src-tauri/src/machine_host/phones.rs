@@ -941,7 +941,7 @@ impl Phones {
         let code = state.code.as_ref().filter(|code| code.made_by(maker)).ok_or_else(not_found)?;
         let pending = code.pending.as_ref().filter(|pending| meant(&pending.view) && pending.view.expires_at > now_ms()).ok_or_else(not_found)?;
         self.registry
-            .approve_from(&pending.view.device_id, &pending.view.fingerprint, &pending.phone_key, maker.map_or_else(LetInBy::default, |maker| LetInBy { computer_id: Some(maker.computer_id.clone()), computer: Some(maker.computer.clone()) }))
+            .approve_from(&pending.view.device_id, &pending.view.fingerprint, &pending.phone_key, maker.map_or_else(LetInBy::default, |maker| LetInBy { computer_id: Some(maker.computer_id.clone()), computer: Some(maker.computer.clone()), ..LetInBy::default() }))
             .map_err(ControlError::internal)?;
         let _ = pending.outcome.send(Approval::Approved);
         // Approved, the device connects as any paired phone: the code is done.

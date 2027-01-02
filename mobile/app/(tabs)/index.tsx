@@ -37,6 +37,7 @@ import { HEADING_MAX_POINTS, HEADING_SENTENCE_MAX_POINTS, maxScaleFor, withTextS
 import { GlassIconButton } from "@mobile/ui/glass";
 import { useTheme, type Palette } from "@mobile/ui/theme";
 import { PairingScanner } from "@mobile/ui/PairingScanner";
+import { PairingApprovalCard, PairingConnectingCard } from "@mobile/ui/PairingApprovalCard";
 import { DeviceOptionsButton, MachineGlyph, useDeviceMenu } from "@mobile/ui/DeviceMenu";
 import { takePairingRequest } from "@mobile/state/pairing-request";
 import { MachinesHeadline, MachineTile } from "@mobile/components/fleet/MachineTile";
@@ -169,10 +170,16 @@ function MachinesScreen() {
 
   const add = <GlassIconButton label="Add a machine" icon={<Plus size={22} color={palette.ink} />} onPress={openPairing} testID="add-machine" />;
   const sheet = <PairingSheet key={pairing ?? "closed"} visible={pairingOpen} server={pairing === "server"} progress={app.pairingProgress ?? null} error={app.error} onClearError={app.clearError} onClose={closePairing} onPair={async (code) => { await app.pairCode(code); setPairing(null); }} />;
-  const retry = () => session ? app.refreshMachines() : app.retryPairing().catch(() => undefined);
+  const retry = () => session ? app.refreshMachines({ force: true }) : app.retryPairing().catch(() => undefined);
   // A machine of the account asks before it lets this phone in: what to compare there, with no pairing sheet open.
-  const approvalCard = app.pairingProgress && !pairingOpen ? <PairingApproval progress={app.pairingProgress} /> : null;
-  const errorCard = app.error && !pairingOpen ? <Card style={[styles.errorPanel, { borderColor: `${palette.danger}66` }]}><Text style={[styles.errorTitle, { color: palette.ink }]}>Couldn’t finish that</Text><Text style={[styles.detail, { color: palette.muted }]}>{app.error}</Text><Button label="Retry" kind="secondary" onPress={() => void retry()} /></Card> : null;
+  const approvalCard = !pairingOpen
+    ? app.pairingProgress
+      ? <PairingApprovalCard progress={app.pairingProgress} fallbackHostName={app.pairingHostName} />
+      : app.pairingHostName
+        ? <PairingConnectingCard hostName={app.pairingHostName} />
+        : null
+    : null;
+  const errorCard = app.error && !pairingOpen ? <Card accessibilityRole="alert" accessibilityLiveRegion="polite" style={[styles.errorPanel, { borderColor: `${palette.danger}66` }]}><Text style={[styles.errorTitle, { color: palette.ink }]}>Couldn’t finish that</Text><Text style={[styles.detail, { color: palette.muted }]}>{app.error}</Text><Button label="Retry" kind="secondary" disabled={app.loadingMachines} onPress={() => void retry()} /></Card> : null;
 
   if (!app.ready) return <Screen title="Machines" maxWidth={520}><EmptyState title="Loading" detail="Reading this phone’s saved machines." /></Screen>;
   if (!session && !paired.length) {
@@ -637,7 +644,7 @@ function PairingSheet({ visible, server, progress, error, onClearError, onClose,
             <Pressable accessibilityRole="button" disabled={busy} onPress={() => selectMode("scan")} style={[styles.segmentItem, mode === "scan" && { backgroundColor: palette.thumb }]}><QrCode size={16} color={mode === "scan" ? palette.ink : palette.muted} /><Text style={{ color: mode === "scan" ? palette.ink : palette.muted }}>Scan</Text></Pressable>
             <Pressable accessibilityRole="button" disabled={busy} onPress={() => selectMode("type")} style={[styles.segmentItem, mode === "type" && { backgroundColor: palette.thumb }]}><Keyboard size={16} color={mode === "type" ? palette.ink : palette.muted} /><Text style={{ color: mode === "type" ? palette.ink : palette.muted }}>Type code</Text></Pressable>
           </View>
-          {busy && progress ? <PairingApproval progress={progress} /> : visible && mode === "scan" ? permission?.granted ? <>
+          {busy && progress ? <PairingApprovalCard progress={progress} /> : visible && mode === "scan" ? permission?.granted ? <>
             <PairingScanner key={cameraGeneration} enabled={!scanned && !busy} onScan={scan} />
             {busy ? <Text style={[styles.detail, { color: palette.muted }]}>QR decoded. Pairing securely…</Text> : null}
             <Button label={scanned ? "Scan again" : "Restart camera"} kind="secondary" disabled={busy} onPress={() => selectMode("scan")} />
@@ -654,25 +661,6 @@ function PairingSheet({ visible, server, progress, error, onClearError, onClose,
       </View>
     </KeyboardAvoidingView>
   </Modal>;
-}
-
-/**
- * After a code is scanned (PRO-314): the host holds the pairing until the
- * person checks that it shows this same fingerprint and approves it there.
- */
-function PairingApproval({ progress }: { progress: PairingProgress }) {
-  const { palette } = useTheme();
-  const groups = progress.fingerprint.split("\u00B7");
-  // Two lines of two groups, as the Mac shows it: 64 bits do not fit one line at this size.
-  const half = Math.ceil(groups.length / 2);
-  const lines = [groups.slice(0, half).join("\u00B7"), groups.slice(half).join("\u00B7")].filter(Boolean);
-  return <Card style={styles.approval}>
-    <Text accessibilityRole="header" style={[styles.errorTitle, { color: palette.ink }]}>Approve on the machine</Text>
-    <Text testID="pairing-fingerprint" accessibilityLabel={`Fingerprint ${[...groups.join("")].join(" ")}`} style={[styles.fingerprint, { color: palette.ink }]}>{lines.join("\n")}</Text>
-    <Text accessibilityLiveRegion="polite" style={[styles.detail, { color: palette.muted }]}>{progress.waitingForApproval
-      ? `Check that the machine shows ${groups.join(" ")}, then approve in TerminalX or allow it in the server terminal. This phone waits up to 2 minutes.`
-      : "Connecting securely. The machine will show this same fingerprint."}</Text>
-  </Card>;
 }
 
 const styles = StyleSheet.create({
@@ -711,9 +699,6 @@ const styles = StyleSheet.create({
   segmentItem: { flex: 1, minHeight: 44, borderRadius: 8, flexDirection: "row", gap: 7, alignItems: "center", justifyContent: "center" },
   cameraPermission: { flex: 1, justifyContent: "center", gap: 16, paddingHorizontal: 28 },
   codeForm: { gap: 14 },
-  approval: { padding: 20, gap: 12, alignItems: "center" },
-  // The same characters, the same size as on the Mac, so they are compared at a glance.
-  fingerprint: { fontSize: 28, lineHeight: 38, fontWeight: "600", letterSpacing: 2, fontVariant: ["tabular-nums"] },
   codeInput: { minHeight: 120, borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, padding: 14, textAlignVertical: "top", fontSize: 15 },
   detailHeroCard: { padding: 18, gap: 14 },
   detailHeroTop: { flexDirection: "row", alignItems: "center", gap: 14 },

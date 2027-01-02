@@ -861,6 +861,9 @@ export const api = {
   pairingSetKeepAwake: (enabled: boolean) => invoke<PairingStatus>("pairing_set_keep_awake", { enabled }),
   /** Default for "Guests may approve permissions" when sharing a session (PRO-303). */
   pairingSetGuestsMayApprove: (enabled: boolean) => invoke<PairingStatus>("pairing_set_guests_may_approve", { enabled }),
+  /** Automatically approve mobile devices signed in to the same TerminalX account. */
+  pairingSetAutoApproveAccountDevices: (enabled: boolean) =>
+    invoke<PairingStatus>("pairing_set_auto_approve_account_devices", { enabled }),
   /** This Mac's name as the user's other devices show it (#686). */
   machineName: () => invoke<MachineName>("machine_name"),
   /** Name this Mac; null lets it follow the computer's own name again. */

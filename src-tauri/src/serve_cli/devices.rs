@@ -109,6 +109,7 @@ impl Phone {
     fn origin(&self) -> String {
         match &self.let_in_by {
             None => "not known".into(),
+            Some(by) if by.automatic => "account (auto)".into(),
             Some(by) => match (&by.computer_id, &by.computer) {
                 (None, _) => "here".into(),
                 (Some(id), name) => name.clone().unwrap_or_else(|| id.clone()),
@@ -426,7 +427,7 @@ mod tests {
             "id": id, "label": id, "platform": "ios", "token": crate::relay_e2ee::token_hash(id), "scope": "driver", "provenance": "explicit",
             "bindingGeneration": 0, "publicKey": "", "createdAt": "2026-11-17T09:00:00Z", "lastSeenAt": "2026-11-17T09:01:00Z", "letInBy": by,
         });
-        let studio = serde_json::to_value(LetInBy { computer_id: Some("computer-a".into()), computer: Some("Studio".into()) }).unwrap();
+        let studio = serde_json::to_value(LetInBy { computer_id: Some("computer-a".into()), computer: Some("Studio".into()), ..LetInBy::default() }).unwrap();
         let file = json!({ "devices": [entry("from-it", studio), entry("from-here", json!({})), entry("older", Value::Null)] });
         crate::store::write_json(&data.path().join("devices.json"), &file).unwrap();
         let listed = phones(data.path()).unwrap();

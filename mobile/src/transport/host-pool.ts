@@ -68,6 +68,7 @@ export interface PoolableConnection {
   onStage(listener: (stage: ConnectionStage, attempt: number) => void): () => void;
   onEvent(listener: (event: RelayEvent) => void): () => void;
   onConnected(listener: (kind: "new" | "resumed") => void): () => void;
+  onRefused?: (listener: (hostId: string, transport: "direct" | "relay") => void) => () => void;
   subscribe(method: string, params: unknown, listener: (result: unknown) => void): () => void;
   request<T>(method: string, params?: unknown): Promise<{ ok: true; value: T } | { ok: false; refusal: { code: string; message: string } }>;
   reassemblesFragments(): Promise<boolean>;
@@ -106,6 +107,8 @@ export interface HostConnectionPoolOptions {
   onSecondarySessions?: (heard: { host: StoredHost; sessions: SessionSummary[]; at: number }) => void;
   /** The pool let go of a secondary host: nobody hears of its sessions here any more. */
   onSecondaryGone?: (hostId: string) => void;
+  /** A secondary host's credential was authoritatively refused (e.g. revoked on desktop). */
+  onSecondaryRefused?: (hostId: string, transport: "direct" | "relay") => void;
   /** Clock provider for deterministic testing. */
   now?: () => number;
 }
@@ -215,6 +218,7 @@ export class HostConnectionPool {
   private readonly onSecondaryNotification?: (payload: HostPoolNotificationEvent) => void;
   private readonly onSecondarySessions?: HostConnectionPoolOptions["onSecondarySessions"];
   private readonly onSecondaryGone?: HostConnectionPoolOptions["onSecondaryGone"];
+  private readonly onSecondaryRefused?: HostConnectionPoolOptions["onSecondaryRefused"];
   private readonly now: () => number;
   private readonly externalForeground?: { connection: PoolableConnection; api: HostApi };
 
@@ -246,6 +250,7 @@ export class HostConnectionPool {
     this.onSecondaryNotification = options.onSecondaryNotification;
     this.onSecondarySessions = options.onSecondarySessions;
     this.onSecondaryGone = options.onSecondaryGone;
+    this.onSecondaryRefused = options.onSecondaryRefused;
     this.now = options.now ?? Date.now;
     this.snapshot = this.buildSnapshot();
   }
@@ -557,6 +562,20 @@ export class HostConnectionPool {
           this.scheduleSecondaryRefresh(entry, true);
         }
       }),
+      ...(connection.onRefused
+        ? [
+            connection.onRefused((refusedHostId, transport) => {
+              if (this.entries.get(host.id) !== entry || entry.role !== "secondary") return;
+              // Stop an automatic secondary socket immediately on TLS-authenticated
+              // Relay refusal (or direct refusal when no Relay is configured) so it
+              // never spins in reconnect backoff while async cleanup runs.
+              if (entry.host.provenance.kind === "automatic" && (transport === "relay" || !entry.host.relay)) {
+                entry.connection.stop("credential refused by host");
+              }
+              this.onSecondaryRefused?.(refusedHostId, transport);
+            }),
+          ]
+        : []),
     );
 
     if (entry.owned) {

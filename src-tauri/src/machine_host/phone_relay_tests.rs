@@ -1775,7 +1775,7 @@ async fn a_computer_sees_where_each_phone_came_from_and_puts_out_only_its_own() 
     // One from before origins were kept, one let in here, one from another computer.
     let _other = Desk::paired(&rig, "other").await;
     rig.pair("older", "older-token", false, true);
-    for (id, by) in [("here", LetInBy::default()), ("theirs", LetInBy { computer_id: Some("other".into()), computer: Some("Studio".into()) })] {
+    for (id, by) in [("here", LetInBy::default()), ("theirs", LetInBy { computer_id: Some("other".into()), computer: Some("Studio".into()), ..LetInBy::default() })] {
         rig.pair(id, &format!("{id}-token"), false, true);
         DeviceRegistry.approve_from(id, "0000", "key", by).unwrap();
     }
@@ -1937,7 +1937,7 @@ async fn machine_phone_remove_defers_to_open_window_even_without_phone_route() {
 
     let desk = Desk::paired(&rig, "desk").await;
     rig.pair("mine", "mine-token", false, true);
-    DeviceRegistry.approve_from("mine", "0000", "key", LetInBy { computer_id: Some("desk".into()), computer: Some("Desk".into()) }).unwrap();
+    DeviceRegistry.approve_from("mine", "0000", "key", LetInBy { computer_id: Some("desk".into()), computer: Some("Desk".into()), ..LetInBy::default() }).unwrap();
 
     let answer = desk.call("machine.phoneRemove", json!({ "id": "mine" })).await;
     assert_eq!(refused_with(&answer), "window_takes_phones", "{answer}");

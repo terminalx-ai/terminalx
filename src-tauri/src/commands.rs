@@ -2788,6 +2788,21 @@ pub async fn pairing_set_guests_may_approve(
         .map_err(err)
 }
 
+/// Automatically approve mobile devices signed in to the same TerminalX account.
+#[tauri::command]
+pub async fn pairing_set_auto_approve_account_devices(
+    window: tauri::WebviewWindow,
+    enabled: bool,
+    state: tauri::State<'_, crate::AppState>,
+) -> CmdResult<crate::pairing::PairingStatus> {
+    require_main_window(&window)?;
+    let pairing = state.pairing.clone();
+    tauri::async_runtime::spawn_blocking(move || pairing.set_auto_approve_account_devices(enabled))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
 /// This Mac's name as the user's other devices show it (#686).
 #[tauri::command]
 pub async fn machine_name(state: tauri::State<'_, crate::AppState>) -> CmdResult<crate::pairing::MachineName> {
