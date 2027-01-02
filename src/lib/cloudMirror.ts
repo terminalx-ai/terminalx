@@ -1,8 +1,17 @@
 import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
-import { isConflict, readRemoteFile, statRemote, writeRemoteFile } from "@terminalx/portable/workspaceFiles";
-import { readMirrorManifest, type MirrorManifest } from "@terminalx/portable/workspaceMirror";
+import { FS_PART_BYTES, isConflict, readRemoteFile, statRemote, writeRemoteFile } from "@terminalx/portable/workspaceFiles";
+import {
+  isMirrorManifestNotModified,
+  MIRROR_FETCH_CONCURRENCY,
+  MIRROR_MULTIPART_UPLOAD_CONCURRENCY,
+  MIRROR_UPLOAD_CONCURRENCY,
+  readMirrorManifest,
+  RemoteParentCache,
+  runBoundedConcurrency,
+  type MirrorManifest,
+} from "@terminalx/portable/workspaceMirror";
 import {
   api,
   type CloudMirrorDivergence,
@@ -117,6 +126,14 @@ interface Running {
   flushing: Promise<void> | null;
   /** The manifest the last plan was made for, for `resolve`. */
   manifest: CloudMirrorManifestInput | null;
+  /** Set when a scan fails mid-way so the next retry always fetches a full manifest. */
+  lastSyncFailed: boolean;
+  /** Set after a local divergence resolution so the next scan fetches a full manifest to re-plan. */
+  forceFullManifest: boolean;
+  /** Per-batch cache of ensured remote parent directories, cleared on batch end and stop. */
+  remoteParents: RemoteParentCache;
+  /** Serializes local `mirror.json` / `queue.json` mutations across concurrent upload workers. */
+  localSyncLock: Promise<void> | null;
 }
 
 const states = new Map<string, CloudMirrorState>();
@@ -195,42 +212,90 @@ function inputOf(manifest: MirrorManifest): CloudMirrorManifestInput {
   return { manifestId: manifest.manifestId, repositories: manifest.repositories, entries: manifest.entries, truncated: manifest.truncated };
 }
 
-/** Ensure nested parent directories exist in the cloud workspace before writing or renaming. */
-async function ensureRemoteParents(client: WorkspaceRpcClient, relativePath: string): Promise<void> {
-  const parts = relativePath.split("/").filter(Boolean);
-  if (parts.length <= 1) return;
-  let prefix = "";
-  for (let index = 0; index < parts.length - 1; index++) {
-    prefix = prefix ? `${prefix}/${parts[index]}` : parts[index];
-    await client.mutate("fs.mkdir", { path: prefix });
+class AsyncSemaphore {
+  private active = 0;
+  private readonly waiters: (() => void)[] = [];
+
+  constructor(private readonly max: number) {}
+
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.active >= this.max) {
+      await new Promise<void>((resolve) => this.waiters.push(resolve));
+    }
+    this.active += 1;
+    try {
+      return await fn();
+    } finally {
+      this.active -= 1;
+      const next = this.waiters.shift();
+      if (next) next();
+    }
   }
 }
 
+/** Serialize local queue/ownership file mutations so concurrent uploads never race on disk. */
+function withLocalSyncLock<T>(run: Running, fn: () => Promise<T>): Promise<T> {
+  const previous = run.localSyncLock;
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  run.localSyncLock = current;
+  const finish = () => {
+    if (run.localSyncLock === current) run.localSyncLock = null;
+    release();
+  };
+  const promise = previous ? previous.then(fn) : fn();
+  promise.then(finish, finish);
+  return promise;
+}
+
+/** Write a file, gating only large multi-part uploads to stay under the runtime's per-device cap. */
+function writeRemoteBounded(
+  client: WorkspaceRpcClient,
+  path: string,
+  bytes: Uint8Array,
+  expectedEtag: string | null,
+  multipartLimit: AsyncSemaphore,
+) {
+  if (bytes.length > FS_PART_BYTES) {
+    return multipartLimit.run(() => writeRemoteFile(client, path, bytes, expectedEtag));
+  }
+  return writeRemoteFile(client, path, bytes, expectedEtag);
+}
+
 /** Execute one queued upload operation over `fs/1`. On `expectedEtag` conflict, pauses only this path. */
-async function pushOp(target: CloudTarget, run: Running, op: CloudSyncOp): Promise<void> {
+async function pushOp(target: CloudTarget, run: Running, op: CloudSyncOp, multipartLimit: AsyncSemaphore): Promise<void> {
   const { orgId, workspaceId } = target;
   const key = cloudWorkspaceKey(orgId, workspaceId);
   if (op.kind === "mkdir") {
-    await ensureRemoteParents(run.client, op.path);
-    await run.client.mutate("fs.mkdir", { path: op.path });
-    const remaining = await api.cloudSyncAck(orgId, workspaceId, op);
-    publish(key, { pendingUploads: remaining });
+    await run.remoteParents.ensureDir(run.client, op.path);
+    await withLocalSyncLock(run, async () => {
+      const remaining = await api.cloudSyncAck(orgId, workspaceId, op);
+      publish(key, { pendingUploads: remaining });
+    });
     return;
   }
   if (op.kind === "rename") {
-    await ensureRemoteParents(run.client, op.to);
+    await run.remoteParents.ensureParents(run.client, op.to);
     try {
       await run.client.mutate("fs.rename", { from: op.from, to: op.to });
     } catch (error) {
       if (isConflictError(error)) {
-        const conflicts = (await api.cloudSyncRecordConflict?.(orgId, workspaceId, op.to, "in-the-way", null, null)) ?? cloudMirrorState(key).conflicts;
-        publish(key, { conflicts, phase: conflicts.length > 0 ? "conflicts" : cloudMirrorState(key).phase });
+        await withLocalSyncLock(run, async () => {
+          const conflicts = (await api.cloudSyncRecordConflict?.(orgId, workspaceId, op.to, "in-the-way", null, null)) ?? cloudMirrorState(key).conflicts;
+          publish(key, { conflicts, phase: conflicts.length > 0 ? "conflicts" : cloudMirrorState(key).phase });
+        });
         return;
       }
       throw error;
     }
-    const remaining = await api.cloudSyncAck(orgId, workspaceId, op);
-    publish(key, { pendingUploads: remaining });
+    run.remoteParents.invalidate(op.from);
+    run.remoteParents.invalidate(op.to);
+    await withLocalSyncLock(run, async () => {
+      const remaining = await api.cloudSyncAck(orgId, workspaceId, op);
+      publish(key, { pendingUploads: remaining });
+    });
     return;
   }
   if (op.kind === "delete") {
@@ -239,8 +304,11 @@ async function pushOp(target: CloudTarget, run: Running, op: CloudSyncOp): Promi
     } catch (error) {
       if (errorCodeOf(error) !== "not_found") throw error;
     }
-    const remaining = await api.cloudSyncAck(orgId, workspaceId, op);
-    publish(key, { pendingUploads: remaining });
+    run.remoteParents.invalidate(op.path);
+    await withLocalSyncLock(run, async () => {
+      const remaining = await api.cloudSyncAck(orgId, workspaceId, op);
+      publish(key, { pendingUploads: remaining });
+    });
     return;
   }
   // `write`: read verified local bytes and upload with `expectedEtag`.
@@ -249,21 +317,24 @@ async function pushOp(target: CloudTarget, run: Running, op: CloudSyncOp): Promi
     payload = await api.cloudSyncReadUpload(orgId, workspaceId, op.path);
   } catch {
     // File was deleted or became ignored before upload; drop stale queue item.
-    const remaining = await api.cloudSyncAck(orgId, workspaceId, op);
-    publish(key, { pendingUploads: remaining });
+    await withLocalSyncLock(run, async () => {
+      const remaining = await api.cloudSyncAck(orgId, workspaceId, op);
+      publish(key, { pendingUploads: remaining });
+    });
     return;
   }
   const bytes = decodeBase64(payload.dataB64);
   if (payload.expectedEtag === null) {
-    await ensureRemoteParents(run.client, payload.path);
+    await run.remoteParents.ensureParents(run.client, payload.path);
   }
   let written;
   try {
-    written = await writeRemoteFile(run.client, payload.path, bytes, payload.expectedEtag);
+    written = await writeRemoteBounded(run.client, payload.path, bytes, payload.expectedEtag, multipartLimit);
   } catch (error) {
     if (errorCodeOf(error) === "not_found") {
-      await ensureRemoteParents(run.client, payload.path);
-      written = await writeRemoteFile(run.client, payload.path, bytes, payload.expectedEtag);
+      run.remoteParents.invalidateParents(payload.path);
+      await run.remoteParents.ensureParents(run.client, payload.path);
+      written = await writeRemoteBounded(run.client, payload.path, bytes, payload.expectedEtag, multipartLimit);
     } else if (isConflictError(error)) {
       // Distinguish "Deleted in the cloud, edited here" from a dual modification.
       let kind: CloudSyncConflict["kind"] = payload.expectedEtag === null ? "in-the-way" : "modified-both";
@@ -278,31 +349,39 @@ async function pushOp(target: CloudTarget, run: Running, op: CloudSyncOp): Promi
           kind = "deleted-in-cloud-edited-here";
         }
       }
-      const conflicts = (await api.cloudSyncRecordConflict?.(orgId, workspaceId, payload.path, kind, cloudEtag, cloudVersion)) ?? [
-        ...cloudMirrorState(key).conflicts.filter((item) => item.path !== payload.path),
-        {
-          path: payload.path,
-          kind,
-          baseEtag: payload.expectedEtag,
-          localEtag: payload.etag,
-          cloudEtag,
-          cloudVersion,
-          detectedAtMs: Date.now(),
-        },
-      ];
-      const remaining = Math.max(0, cloudMirrorState(key).pendingUploads - 1);
-      publish(key, { conflicts, pendingUploads: remaining, phase: conflicts.length > 0 ? "conflicts" : cloudMirrorState(key).phase });
+      await withLocalSyncLock(run, async () => {
+        const conflicts = (await api.cloudSyncRecordConflict?.(orgId, workspaceId, payload.path, kind, cloudEtag, cloudVersion)) ?? [
+          ...cloudMirrorState(key).conflicts.filter((item) => item.path !== payload.path),
+          {
+            path: payload.path,
+            kind,
+            baseEtag: payload.expectedEtag,
+            localEtag: payload.etag,
+            cloudEtag,
+            cloudVersion,
+            detectedAtMs: Date.now(),
+          },
+        ];
+        const remaining = Math.max(0, cloudMirrorState(key).pendingUploads - 1);
+        publish(key, { conflicts, pendingUploads: remaining, phase: conflicts.length > 0 ? "conflicts" : cloudMirrorState(key).phase });
+      });
       return;
     } else {
       throw error;
     }
   }
-  const remaining = await api.cloudSyncAck(orgId, workspaceId, op, {
-    etag: written.etag,
-    version: written.version,
-    size: written.size,
+  await withLocalSyncLock(run, async () => {
+    const remaining = await api.cloudSyncAck(orgId, workspaceId, op, {
+      etag: written.etag,
+      version: written.version,
+      size: written.size,
+    });
+    publish(key, { pendingUploads: remaining });
   });
-  publish(key, { pendingUploads: remaining });
+}
+
+function isSameOrAncestor(parent: string, child: string): boolean {
+  return parent === child || child.startsWith(`${parent}/`);
 }
 
 /** Flush queued local-to-cloud operations for a writable workspace. Never runs for viewers. */
@@ -321,9 +400,65 @@ async function flushUploads(target: CloudTarget, run: Running, options: { scan?:
     if (signal.aborted || !Array.isArray(ops)) return;
     publish(key, { pendingUploads: ops.length });
     if (ops.length === 0) return;
-    for (const op of ops) {
-      if (signal.aborted) return;
-      await pushOp(target, run, op);
+
+    const multipartLimit = new AsyncSemaphore(MIRROR_MULTIPART_UPLOAD_CONCURRENCY);
+    // Scope the remote parent directory cache to this upload batch (and clear on stop).
+    run.remoteParents.clear();
+
+    const runBatch = (batch: CloudSyncOp[]) => {
+      if (batch.length === 1) return pushOp(target, run, batch[0], multipartLimit);
+      return runBoundedConcurrency(batch, { concurrency: MIRROR_UPLOAD_CONCURRENCY, signal }, (op) =>
+        pushOp(target, run, op, multipartLimit),
+      );
+    };
+
+    try {
+      let waveMkdirs: CloudSyncOp[] = [];
+      let waveWrites: CloudSyncOp[] = [];
+      const waveMkdirPaths = new Set<string>();
+      const waveWritePaths = new Set<string>();
+
+      const drainWave = async () => {
+        const mkdirs = waveMkdirs;
+        const writes = waveWrites;
+        waveMkdirs = [];
+        waveWrites = [];
+        waveMkdirPaths.clear();
+        waveWritePaths.clear();
+        if (mkdirs.length > 0) await runBatch(mkdirs);
+        if (!signal.aborted && writes.length > 0) await runBatch(writes);
+      };
+
+      for (const op of ops) {
+        if (signal.aborted) return;
+        if (op.kind === "mkdir") {
+          const collides =
+            waveMkdirPaths.has(op.path) ||
+            [...waveWritePaths].some((writePath) => isSameOrAncestor(writePath, op.path));
+          if (collides && (waveMkdirs.length > 0 || waveWrites.length > 0)) await drainWave();
+          if (signal.aborted) return;
+          waveMkdirs.push(op);
+          waveMkdirPaths.add(op.path);
+          continue;
+        }
+        if (op.kind === "write") {
+          const collides =
+            waveWritePaths.has(op.path) ||
+            [...waveMkdirPaths].some((dirPath) => isSameOrAncestor(op.path, dirPath));
+          if (collides && (waveMkdirs.length > 0 || waveWrites.length > 0)) await drainWave();
+          if (signal.aborted) return;
+          waveWrites.push(op);
+          waveWritePaths.add(op.path);
+          continue;
+        }
+        // `rename` and `delete` act as ordering barriers so structural changes preserve queue order.
+        if (waveMkdirs.length > 0 || waveWrites.length > 0) await drainWave();
+        if (signal.aborted) return;
+        await pushOp(target, run, op, multipartLimit);
+      }
+      if (waveMkdirs.length > 0 || waveWrites.length > 0) await drainWave();
+    } finally {
+      run.remoteParents.clear();
     }
   };
 
@@ -350,13 +485,54 @@ async function scan(target: CloudTarget, run: Running): Promise<void> {
       await flushUploads(target, run, { scan: true });
       if (signal.aborted) return;
     }
-    const manifest = await readMirrorManifest(run.client, { signal });
+    // Only send `knownManifestId` when we have a validated last-applied revision
+    // and no prior failure or divergence resolution requires a full manifest.
+    const knownManifestId =
+      !run.lastSyncFailed && !run.forceFullManifest ? (cloudMirrorState(key).revision?.manifestId ?? undefined) : undefined;
+    let manifestResult = await readMirrorManifest(run.client, knownManifestId ? { signal, knownManifestId } : { signal });
     if (signal.aborted) return;
+
+    if (isMirrorManifestNotModified(manifestResult)) {
+      if (cloudMirrorState(key).revision?.manifestId === manifestResult.manifestId) {
+        const local = await api.cloudMirrorCheck(orgId, workspaceId);
+        if (signal.aborted) return;
+        if (local.divergedTotal > 0) {
+          if (run.writable) {
+            // Two-way mode: upload local edits and re-verify cleanly.
+            await flushUploads(target, run, { scan: true });
+            if (signal.aborted) return;
+          } else {
+            run.lastSyncFailed = false;
+            publish(key, { phase: "diverged", progress: null, diverged: local.diverged, divergedTotal: local.divergedTotal, error: null });
+            return;
+          }
+        }
+        if (!local.discarded) {
+          run.lastSyncFailed = false;
+          run.forceFullManifest = false;
+          const activeConflicts = cloudMirrorState(key).conflicts;
+          publish(key, {
+            phase: activeConflicts.length > 0 ? "conflicts" : "synced",
+            progress: null,
+            diverged: [],
+            divergedTotal: 0,
+            error: null,
+          });
+          return;
+        }
+      }
+      // Discarded paths or a changed local revision require the full manifest to plan and fetch.
+      manifestResult = await readMirrorManifest(run.client, { signal });
+      if (signal.aborted) return;
+    }
+
+    const manifest = manifestResult;
     const input = inputOf(manifest);
     run.manifest = input;
     const skipped: Record<string, number> = { ...manifest.skipped };
     const sizes = new Map(manifest.entries.map((entry) => [entry.path, entry.size]));
     if (manifest.truncated) {
+      run.lastSyncFailed = true;
       publish(key, {
         phase: "failed",
         progress: null,
@@ -376,6 +552,7 @@ async function scan(target: CloudTarget, run: Running): Promise<void> {
           await flushUploads(target, run, { scan: true });
           if (signal.aborted) return;
         } else {
+          run.lastSyncFailed = false;
           publish(key, { phase: "diverged", progress: null, diverged: local.diverged, divergedTotal: local.divergedTotal, skipped, error: null });
           return;
         }
@@ -383,6 +560,8 @@ async function scan(target: CloudTarget, run: Running): Promise<void> {
       // Discarded paths are no divergence, and what is on disk is still what was discarded:
       // the mirror is in sync only once the plan below has put the workspace's files back.
       if (!local.discarded) {
+        run.lastSyncFailed = false;
+        run.forceFullManifest = false;
         const activeConflicts = cloudMirrorState(key).conflicts;
         publish(key, {
           phase: activeConflicts.length > 0 ? "conflicts" : "synced",
@@ -401,10 +580,13 @@ async function scan(target: CloudTarget, run: Running): Promise<void> {
     for (const [reason, count] of Object.entries(plan.refused)) skipped[reason] = (skipped[reason] ?? 0) + count;
     const planConflicts = plan.conflicts ?? cloudMirrorState(key).conflicts;
     if (plan.divergedTotal > 0) {
+      run.lastSyncFailed = false;
       publish(key, { phase: "diverged", progress: null, diverged: plan.diverged, divergedTotal: plan.divergedTotal, conflicts: planConflicts, skipped, error: null });
       return;
     }
     if (plan.upToDate) {
+      run.lastSyncFailed = false;
+      run.forceFullManifest = false;
       publish(key, {
         phase: planConflicts.length > 0 ? "conflicts" : "synced",
         progress: null,
@@ -417,6 +599,7 @@ async function scan(target: CloudTarget, run: Running): Promise<void> {
       return;
     }
     const etags: Record<string, string> = {};
+    let completed = 0;
     let bytes = 0;
     publish(key, {
       phase: "syncing",
@@ -427,19 +610,21 @@ async function scan(target: CloudTarget, run: Running): Promise<void> {
       error: null,
       progress: { files: 0, totalFiles: plan.fetch.length, bytes: 0, totalBytes: plan.fetchBytes },
     });
-    for (const [index, path] of plan.fetch.entries()) {
+    await runBoundedConcurrency(plan.fetch, { concurrency: MIRROR_FETCH_CONCURRENCY, signal }, async (path, _index, fetchSignal) => {
       const size = sizes.get(path) ?? 0;
-      const file = await readRemoteFile(run.client, path, { signal, maxBytes: size });
-      if (signal.aborted) return;
+      const file = await readRemoteFile(run.client, path, { signal: fetchSignal, maxBytes: size });
+      if (fetchSignal.aborted || signal.aborted) return;
       await api.cloudMirrorStage(orgId, workspaceId, path, base64(file.bytes), size, file.etag);
       etags[path] = file.etag;
+      completed += 1;
       bytes += file.bytes.length;
-      publish(key, { progress: { files: index + 1, totalFiles: plan.fetch.length, bytes, totalBytes: plan.fetchBytes } });
-    }
+      publish(key, { progress: { files: completed, totalFiles: plan.fetch.length, bytes, totalBytes: plan.fetchBytes } });
+    });
     if (signal.aborted) return;
     const published = await api.cloudMirrorPublish(orgId, workspaceId, input, etags);
     const nextConflicts = published.conflicts ?? published.status.conflicts ?? planConflicts;
     if (published.divergedTotal > 0) {
+      run.lastSyncFailed = false;
       publish(key, {
         phase: "diverged",
         progress: null,
@@ -450,6 +635,8 @@ async function scan(target: CloudTarget, run: Running): Promise<void> {
       });
       return;
     }
+    run.lastSyncFailed = false;
+    run.forceFullManifest = false;
     if (published.takenBack > 0) skipped.onDisk = (skipped.onDisk ?? 0) + published.takenBack;
     publish(key, {
       phase: nextConflicts.length > 0 ? "conflicts" : "synced",
@@ -464,6 +651,8 @@ async function scan(target: CloudTarget, run: Running): Promise<void> {
     });
   } catch (error) {
     if (signal.aborted) return;
+    // Mark failed so the next retry requests a full manifest instead of trusting `knownManifestId`.
+    run.lastSyncFailed = true;
     // The last successful revision stays: a failed sync changed nothing that was published.
     publish(key, { phase: "failed", progress: null, error: messageOf(error) });
   }
@@ -482,6 +671,7 @@ function stop(key: string) {
   if (!run) return;
   clearInterval(run.timer);
   run.abort.abort();
+  run.remoteParents.clear();
   running.delete(key);
 }
 
@@ -515,6 +705,10 @@ function start(target: CloudTarget, client: WorkspaceRpcClient) {
     scanning: null,
     flushing: null,
     manifest: null,
+    lastSyncFailed: false,
+    forceFullManifest: false,
+    remoteParents: new RemoteParentCache(),
+    localSyncLock: null,
     timer: setInterval(() => void scanNow(target, run), MIRROR_SCAN_MS),
   };
   running.set(key, run);
@@ -762,6 +956,7 @@ export async function applyCloudConflictChoices(
   const conflictsByPath = new Map(cloudMirrorState(key).conflicts.map((conflict) => [conflict.path, conflict]));
   const cloudCopies: string[] = [];
   let remaining = cloudMirrorState(key).conflicts;
+  const remoteParents = new RemoteParentCache();
 
   for (const [path, choice] of Object.entries(choices)) {
     const conflict = conflictsByPath.get(path);
@@ -795,7 +990,7 @@ export async function applyCloudConflictChoices(
             else throw error;
           }
         }
-        await ensureRemoteParents(client, path);
+        await remoteParents.ensureParents(client, path);
         const written = await writeRemoteFile(client, path, decodeBase64(payload.dataB64), expectedEtag);
         const resolved = await api.cloudSyncResolveConflict(target.orgId, target.workspaceId, path, "keep-local", {
           uploadedEtag: written.etag,
@@ -833,7 +1028,7 @@ export async function applyCloudConflictChoices(
         throw new Error("Keep both requires both a local file and a cloud file; choose Keep local or Keep cloud instead.");
       }
       const payload = await api.cloudSyncReadUpload(target.orgId, target.workspaceId, path);
-      await ensureRemoteParents(client, path);
+      await remoteParents.ensureParents(client, path);
       const written = await writeRemoteFile(client, path, decodeBase64(payload.dataB64), remote.etag ?? conflict?.cloudEtag ?? null);
       const resolved = await api.cloudSyncResolveConflict(target.orgId, target.workspaceId, path, "keep-both", {
         cloudDataB64: base64(remote.bytes),
@@ -863,9 +1058,16 @@ export async function applyCloudConflictChoices(
 export async function resolveCloudMirror(target: CloudTarget, resolution: "discard" | "export"): Promise<string | null> {
   const key = cloudWorkspaceKey(target.orgId, target.workspaceId);
   const run = running.get(key);
-  if (!run?.manifest) throw new Error("Open the VM to resolve its mirror: the VM's current files are needed.");
+  if (!run) throw new Error("Open the VM to resolve its mirror: the VM's current files are needed.");
   await run.scanning;
-  const resolved = await api.cloudMirrorResolve(target.orgId, target.workspaceId, run.manifest, resolution);
+  let manifest = run.manifest;
+  if (!manifest) {
+    const full = await readMirrorManifest(run.client, { signal: run.abort.signal });
+    manifest = inputOf(full);
+    run.manifest = manifest;
+  }
+  const resolved = await api.cloudMirrorResolve(target.orgId, target.workspaceId, manifest, resolution);
+  run.forceFullManifest = true;
   await scanNow(target, run);
   return resolved.exportedTo;
 }

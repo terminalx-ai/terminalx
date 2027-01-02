@@ -93,6 +93,8 @@ struct Params {
     manifest_id: Option<String>,
     #[serde(default)]
     cursor: Option<usize>,
+    #[serde(default)]
+    known_manifest_id: Option<String>,
 }
 
 impl WorkspaceMirror {
@@ -123,14 +125,22 @@ impl WorkspaceMirror {
         false
     }
 
-    /// `mirror.manifest`: `{ manifestId?, cursor? }` →
-    /// `{ manifestId, repositories, entries, next, total, totalBytes, skipped, truncated }`.
+    /// `mirror.manifest`: `{ manifestId?, cursor?, knownManifestId? }` →
+    /// `{ manifestId, repositories, entries, next, total, totalBytes, skipped, truncated }`,
+    /// or `{ manifestId, notModified: true }` when `knownManifestId` matches
+    /// the current non-truncated listing on the initial page.
     pub fn manifest(&self, git: &WorkspaceGit, params: &Value) -> Result<Value, RpcError> {
         let params: Params = serde_json::from_value(params.clone()).map_err(|error| RpcError::invalid(error.to_string()))?;
         let listing = match params.manifest_id {
             None if params.cursor.unwrap_or(0) == 0 => {
                 let listing = Arc::new(self.list(git)?);
                 *self.cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(listing.clone());
+                if !listing.truncated && params.known_manifest_id.as_deref() == Some(listing.id.as_str()) {
+                    return Ok(json!({
+                        "manifestId": listing.id,
+                        "notModified": true,
+                    }));
+                }
                 listing
             }
             None => return Err(RpcError::invalid("a cursor needs the manifestId it belongs to")),
