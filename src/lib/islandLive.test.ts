@@ -194,7 +194,8 @@ describe("the island in step with the app", () => {
     expect(view.list.rows.map((row) => row.title)).toEqual(["Fix cart", "Typed settings", "Helper", "Bisect"]);
     expect(view.list.rows[3]).toMatchObject({ project: "relay · dev-server", state: "Needs approval" });
 
-    // An Autopilot stop without a waiting tab shows its pipeline headline rather than generic "Stopped".
+    // Autopilot stops and Linear tickets are hidden by default, and shown when islandShowIssues is enabled.
+    const { setPrefs } = await import("./prefs");
     const autopilot = {
       ...here,
       id: "auto",
@@ -202,10 +203,32 @@ describe("the island in step with the app", () => {
       tabs: [{ ...here.tabs[0], status: "completed" }],
       pipeline: { group: "needs", headline: { label: "Ready to merge", tone: "add" } },
     };
-    publishDesk({ ...getDesk(), things: [...things, { ...about, id: "auto", source: "chat", kind: "stopped", session: autopilot }] as never });
+    const linearTicket = {
+      ...about,
+      id: "ticket:lin-99",
+      source: "ticket",
+      kind: "stopped",
+      view: { ticket: { issue: { identifier: "PRO-99", title: "Stopped Linear issue" } }, session: null },
+    };
+    publishDesk({
+      ...getDesk(),
+      things: [
+        ...things,
+        { ...about, id: "auto", source: "chat", kind: "stopped", session: autopilot },
+        linearTicket,
+      ] as never,
+    });
+    await settle();
+    const defaultRows = (views().at(-1) as unknown as { list: { rows: { id: string; state: string }[] } }).list.rows;
+    expect(defaultRows.find((row) => row.id === "desk:auto")).toBeUndefined();
+    expect(defaultRows.find((row) => row.id === "desk:ticket:lin-99")).toBeUndefined();
+
+    setPrefs({ islandShowIssues: true });
     await settle();
     const withAutopilot = views().at(-1) as unknown as { list: { rows: { id: string; state: string }[] } };
     expect(withAutopilot.list.rows.find((row) => row.id === "desk:auto")?.state).toBe("Ready to merge");
+    expect(withAutopilot.list.rows.find((row) => row.id === "desk:ticket:lin-99")?.state).toBe("Stopped");
+    setPrefs({ islandShowIssues: false });
     publishDesk({ ...getDesk(), things: things as never });
     await settle();
     press(null, "desk:run:r");
@@ -408,12 +431,29 @@ describe("the island in step with the app", () => {
     expect(views().at(-1)?.card?.word).toBe("Done");
     press(views().at(-1)!.card!.id, "left");
     await settle();
+    expect(views().at(-1)).toMatchObject({ mark: "done" });
+    expect(views().at(-1)?.card).toBeUndefined();
+    const { setPrefs } = await import("./prefs");
+    setPrefs({ islandShowRecentCompleted: false });
+    await settle();
     expect(views().at(-1)).toEqual({});
+    setPrefs({ islandShowRecentCompleted: true });
     away = false;
     status("in_progress");
     await settle();
     status("completed");
     await settle();
     expect(views().at(-1)?.card).toBeUndefined();
+  });
+
+  it("lets desktop banners handle waiting tabs when Needs you is disabled on the island", async () => {
+    const { setPrefs } = await import("./prefs");
+    const banner = vi.fn();
+    setPrefs({ islandShowNeedsYou: false });
+    try {
+      expect(takes("s", "t", banner)).toBe(false);
+    } finally {
+      setPrefs({ islandShowNeedsYou: true });
+    }
   });
 });

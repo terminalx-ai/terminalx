@@ -635,13 +635,18 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
                     // On the press only: the release of the same keys is not a second toggle.
-                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed && floating::is_toggle_shortcut(app, shortcut) {
-                        floating::later(app, "toggle", floating::toggle);
+                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        if floating::is_toggle_shortcut(app, shortcut) {
+                            floating::later(app, "toggle", floating::toggle);
+                        } else if island::is_toggle_shortcut(app, shortcut) {
+                            island::toggle(app);
+                        }
                     }
                 })
                 .build(),
         )
         .manage(floating::Floating::default())
+        .manage(island::IslandShortcut::default())
         .manage(state)
         .manage(desktop_links::PendingDesktopLinks::default())
         .manage(cloud_remote.clone())
@@ -807,6 +812,7 @@ pub fn run() {
             browser.start_keepalive();
             simulator.attach_app(app.handle().clone());
             floating::install(app.handle());
+            island::register_shortcut(app.handle());
             store::settings::file::install(app.handle())?;
             let state = app.state::<AppState>();
             {
@@ -1375,6 +1381,8 @@ pub fn run() {
             floating::floating_open_in_main,
             island::island_show,
             island::island_icons,
+            island::island_status,
+            island::set_island_settings,
             commands::add_tab,
             commands::remove_tab,
             commands::reopen_tab,
@@ -2222,6 +2230,8 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "app_update_apply"
             | "island_show"
             | "island_icons"
+            | "island_status"
+            | "set_island_settings"
             | "reveal_app_in_finder"
             | "local_runtime_restart"
             | "local_runtime_restart_for_window"
@@ -2457,6 +2467,8 @@ mod navigation_guard_tests {
             "external_mcp_revoke_client",
             "island_show",
             "island_icons",
+            "island_status",
+            "set_island_settings",
             "external_mcp_revoke_all_clients",
             "external_mcp_clear_audit",
             "external_mcp_tunnel_start",

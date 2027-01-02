@@ -98,4 +98,40 @@ describe("NotificationsSettingsTab mobile push settings", () => {
       expect(screen.getByTestId("completion-sound-control")).toHaveProperty("disabled", true);
     } finally { setPrefs({ sounds: true }); }
   });
+
+  it("lets macOS users choose which session categories appear in the island and disables them while the island is off", async () => {
+    vi.resetModules();
+    vi.doMock("@/lib/platform", async (original) => ({ ...(await original<object>()), isMac: true }));
+    try {
+      const { getPrefs, setPrefs: setMacPrefs } = await import("@/lib/prefs");
+      const { NotificationsSettingsTab: MacNotificationsTab } = await import("./NotificationsSettingsTab");
+      setMacPrefs({
+        island: "everything",
+        islandShowNeedsYou: true,
+        islandShowRunning: true,
+        islandShowRecentCompleted: true,
+        islandShowIssues: false,
+      });
+      render(<MacNotificationsTab />);
+      const needsSwitch = screen.getByRole("switch", { name: "Island: Needs you" });
+      const runningSwitch = screen.getByRole("switch", { name: "Island: Running sessions" });
+      const recentSwitch = screen.getByRole("switch", { name: "Island: Recently completed sessions" });
+      const issuesSwitch = screen.getByRole("switch", { name: "Island: Autopilot issues and tickets" });
+      expect(needsSwitch.getAttribute("aria-checked")).toBe("true");
+      expect(runningSwitch.getAttribute("aria-checked")).toBe("true");
+      expect(recentSwitch.getAttribute("aria-checked")).toBe("true");
+      expect(issuesSwitch.getAttribute("aria-checked")).toBe("false");
+      fireEvent.click(issuesSwitch);
+      expect(getPrefs().islandShowIssues).toBe(true);
+      fireEvent.change(screen.getByRole("combobox", { name: "Island at the top of the screen" }), { target: { value: "off" } });
+      expect(needsSwitch).toHaveProperty("disabled", true);
+      expect(runningSwitch).toHaveProperty("disabled", true);
+      expect(recentSwitch).toHaveProperty("disabled", true);
+      expect(issuesSwitch).toHaveProperty("disabled", true);
+      setMacPrefs({ island: "everything", islandShowIssues: false });
+    } finally {
+      vi.doUnmock("@/lib/platform");
+      vi.resetModules();
+    }
+  });
 });

@@ -13,6 +13,21 @@ export type IslandTone = "working" | "waiting" | "done" | "failed";
 export type IslandShows = "everything" | "sessionName" | "nothing" | "off";
 export const ISLAND_SHOWS: readonly IslandShows[] = ["everything", "sessionName", "nothing", "off"];
 
+/** Which kinds of items appear in the island. */
+export interface IslandDisplay {
+  running: boolean;
+  needsYou: boolean;
+  recentCompleted: boolean;
+  issues: boolean;
+}
+
+export const DEFAULT_ISLAND_DISPLAY: IslandDisplay = {
+  running: true,
+  needsYou: true,
+  recentCompleted: true,
+  issues: false,
+};
+
 export interface IslandButton { id: string; label: string; solid?: boolean }
 export interface IslandCard {
   id: string;
@@ -40,14 +55,28 @@ export interface IslandWait extends OpenWait {
   since: number;
 }
 
-/** Something else that waits: a run's plan, a bot's question, a chat on another computer, a helper's request. It has no card, and is counted. */
-export interface IslandOther { id: string; agent: string; title: string; project: string; since: number | null; failed: boolean; state?: string }
+/** Something else that waits: a run's plan, a bot's question, a chat on another computer, a helper's request, or a stopped Autopilot ticket. It has no card, and is counted when shown. */
+export interface IslandOther {
+  id: string;
+  agent: string;
+  title: string;
+  project: string;
+  since: number | null;
+  failed: boolean;
+  state?: string;
+  /** True for Linear/GitHub Autopilot tickets and pipeline-only stops, which are hidden unless issues are enabled. */
+  isIssue?: boolean;
+}
 
 /** A turn that ended while its session was not being looked at. */
 export interface IslandNews { sessionId: string; tabId: string; at: number; tookMs: number | null }
 
 export interface IslandInput {
   shows: IslandShows;
+  /** Which kinds of items appear in the island. Defaults to running, needsYou, and recentCompleted (issues off). */
+  display?: Partial<IslandDisplay>;
+  /** Current wall-clock time in Unix ms, for deciding which completed sessions are recent. */
+  now?: number;
   sessions: readonly SessionEntry[];
   /** Everything each waiting tab asks, the oldest first, by `tabKey`. A tab that is not in it has not been read yet. */
   waits: ReadonlyMap<string, readonly IslandWait[]>;
@@ -72,6 +101,10 @@ export interface IslandInput {
 
 /** Cap the IPC payload while letting the native island scroll past the 5 visible rows. */
 const MOST_ROWS = 100;
+/** How long an already-read completed session stays in the island's recently completed list. */
+export const RECENT_COMPLETED_MS = 2 * 60 * 60_000;
+/** Keep the recently completed section concise so older finished chats do not crowd active work. */
+const MOST_RECENT_COMPLETED = 8;
 const NEWS_MS = 5000;
 /** What fits on one line of the island. The Overview's own limit is longer; an answer that is cut must not be pressed. */
 const LONGEST_ANSWER = 44;
@@ -154,36 +187,88 @@ function requestCard(input: IslandInput, session: SessionEntry, wait: IslandWait
 }
 
 interface Waiting { session: SessionEntry; tabs: TabEntry[]; waits: IslandWait[]; failed: boolean }
+interface Completed { session: SessionEntry; tab: TabEntry | undefined; at: number | null; unread: boolean }
 
-function list(input: IslandInput, waiting: readonly Waiting[], working: readonly SessionEntry[]): IslandList | undefined {
-  const { others } = input;
-  const count = waiting.length + others.length;
+function completedTimestamp(session: SessionEntry): number | null {
+  let latest = -Infinity;
+  for (const tab of session.tabs) {
+    const raw = tab.lastMessageAt ?? tab.modified;
+    const parsed = raw ? Date.parse(raw) : NaN;
+    if (Number.isFinite(parsed) && parsed > latest) latest = parsed;
+  }
+  const sessionRaw = session.lastMessageAt ?? session.modified;
+  const sessionParsed = sessionRaw ? Date.parse(sessionRaw) : NaN;
+  if (Number.isFinite(sessionParsed) && sessionParsed > latest) latest = sessionParsed;
+  return Number.isFinite(latest) ? latest : null;
+}
+
+function recentCompletedSessions(sessions: readonly SessionEntry[], muted: IslandInput["muted"], now: number): Completed[] {
+  const completed: Completed[] = [];
+  for (const session of sessions) {
+    if (session.botDuty || session.automation) continue;
+    if (isWorking(session) || waitingTabs(session, muted).length > 0 || session.tabs.some((tab) => tabNeedsPerson(tab))) continue;
+    const unreadTab = session.tabs.find((tab) => tab.status === "completed" && !tab.turnFailed);
+    const at = completedTimestamp(session);
+    if (unreadTab) {
+      completed.push({ session, tab: unreadTab, at, unread: true });
+      continue;
+    }
+    if (session.tabs.some((tab) => tab.turnFailed)) continue;
+    const hasConversation = Boolean(session.hasMessages || session.lastMessageAt || session.tabs.some((tab) => tab.hasMessages || tab.lastMessageAt));
+    if (hasConversation && at !== null && now - at >= 0 && now - at <= RECENT_COMPLETED_MS) {
+      completed.push({ session, tab: session.tabs.find((tab) => tab.id === session.activeTab) ?? session.tabs[0], at, unread: false });
+    }
+  }
+  completed.sort((a, b) => Number(b.unread) - Number(a.unread) || (b.at ?? 0) - (a.at ?? 0) || a.session.id.localeCompare(b.session.id));
+  return completed.slice(0, MOST_RECENT_COMPLETED);
+}
+
+function list(
+  input: IslandInput,
+  waiting: readonly Waiting[],
+  sessionOthers: readonly IslandOther[],
+  working: readonly SessionEntry[],
+  recentCompleted: readonly Completed[],
+  issueOthers: readonly IslandOther[],
+): IslandList | undefined {
+  const needs = [...waiting, ...sessionOthers, ...issueOthers];
+  const needsCount = needs.length;
   // Names are what the reader asked not to show; a list without them says no more than the mark.
-  if (input.shows === "nothing" || (!count && !working.length)) return undefined;
+  if (input.shows === "nothing" || (!needsCount && !working.length && !recentCompleted.length)) return undefined;
   const row = (session: SessionEntry, tab: TabEntry | undefined, state: string, tone: IslandTone, since: number | null): IslandRow => {
     const project = input.projectName(session);
     const tabTitle = session.tabs.length > 1 ? tab?.title?.trim() : null;
     const where = tabTitle && tabTitle !== input.sessionTitle(session).trim() ? `${project} · ${tabTitle}` : project;
     return { id: session.id, agent: tab?.harness ?? "", title: input.sessionTitle(session), project: where, state, tone, since };
   };
+  const otherRow = ({ failed, id, agent, title, project, since, state }: IslandOther): IslandRow => ({
+    id: otherRowId(id),
+    agent,
+    title,
+    project,
+    state: input.shows === "everything" ? (state ?? (failed ? "Stopped" : "Needs you")) : (failed ? "Stopped" : "Needs you"),
+    tone: failed ? "failed" : "waiting",
+    since,
+  });
+  // Needs you first, then running sessions, then recently completed sessions, then opted-in issues.
   const rows = [
     ...waiting.map(({ session, tabs, waits, failed }) => failed
       ? row(session, tabs[0], "Setup failed", "failed", waits[0]?.since ?? null)
       : row(session, tabs[0], input.shows === "everything" && waits.some((wait) => wait.ask) ? "Needs approval" : "Needs you", "waiting", waits[0]?.since ?? null)),
-    ...others.map(({ failed, id, agent, title, project, since, state }): IslandRow => ({
-      id: otherRowId(id),
-      agent,
-      title,
-      project,
-      state: input.shows === "everything" ? (state ?? (failed ? "Stopped" : "Needs you")) : (failed ? "Stopped" : "Needs you"),
-      tone: failed ? "failed" : "waiting",
-      since,
-    })),
+    ...sessionOthers.map(otherRow),
     ...working.map((session) => row(session, session.tabs.find(atWork), "Working", "working", input.workingSince.get(session.id) ?? null)),
+    ...recentCompleted.map(({ session, tab, at }) => row(session, tab, "Done", "done", at)),
+    ...issueOthers.map(otherRow),
   ].slice(0, MOST_ROWS);
   const works = `${working.length} working`;
-  if (!count) return { word: works, tone: "working", rows };
-  return { word: `${count} ${count === 1 ? "needs" : "need"} you`, tone: "waiting", ...(working.length ? { note: works } : {}), rows };
+  const doneNote = recentCompleted.length ? `${recentCompleted.length} done` : undefined;
+  if (needsCount) {
+    const tone: IslandTone = needs.every(({ failed }) => failed) ? "failed" : "waiting";
+    const note = working.length ? works : doneNote;
+    return { word: `${needsCount} ${needsCount === 1 ? "needs" : "need"} you`, tone, ...(note ? { note } : {}), rows };
+  }
+  if (working.length) return { word: works, tone: "working", ...(doneNote ? { note: doneNote } : {}), rows };
+  return { word: `${recentCompleted.length} done`, tone: "done", rows };
 }
 
 export interface IslandPicture {
@@ -197,37 +282,49 @@ export interface IslandPicture {
 /** The whole island for this moment. Whether the system wants quiet is not known here: `islandLive.ts` holds the card back then. */
 export function islandView(input: IslandInput): IslandPicture {
   if (input.shows === "off") return { view: {}, request: null, told: new Set() };
+  const display: IslandDisplay = { ...DEFAULT_ISLAND_DISPLAY, ...input.display };
+  const now = input.now ?? Date.now();
   const sessions = islandSessions(input.sessions);
   const oldest = (waits: readonly IslandWait[]) => waits[0]?.since ?? Infinity;
-  const waiting: Waiting[] = sessions.flatMap((session) => {
+  const waiting: Waiting[] = display.needsYou ? sessions.flatMap((session) => {
     const tabs = waitingTabs(session, input.muted);
     if (!tabs.length) return [];
     const waits = tabs.flatMap((tab) => input.waits.get(tabKey(session.id, tab.id)) ?? []).sort((a, b) => a.since - b.since);
     return [{ session, tabs, waits, failed: setupFailed(session) && !waits.some((wait) => wait.ask) }];
-  });
+  }) : [];
   // The oldest request first: it has kept its agent the longest.
   waiting.sort((a, b) => oldest(a.waits) - oldest(b.waits) || a.session.id.localeCompare(b.session.id));
-  const working = sessions.filter((session) => isWorking(session) && !waitingTabs(session, input.muted).length);
+  const sessionOthers = display.needsYou ? input.others.filter((other) => !other.isIssue) : [];
+  const issueOthers = display.issues ? input.others.filter((other) => other.isIssue) : [];
+  const working = display.running
+    ? sessions.filter((session) => isWorking(session) && (!display.needsYou || !waitingTabs(session, input.muted).length))
+    : [];
+  const otherIds = new Set([...sessionOthers, ...issueOthers].map((other) => other.id));
+  const recentCompleted = display.recentCompleted
+    ? recentCompletedSessions(sessions, input.muted, now).filter((item) => !otherIds.has(item.session.id))
+    : [];
+  const unreadCompleted = recentCompleted.filter((item) => item.unread);
 
   const view: IslandView = {};
-  // The number Home and the sidebar give, as all of them count the same things.
-  const needs = [...waiting, ...input.others];
+  // Needs you first on the folded pill, then working, then unread completed sessions.
+  const needs = [...waiting, ...sessionOthers, ...issueOthers];
   if (needs.length) Object.assign(view, { mark: needs.every(({ failed }) => failed) ? "failed" : "waiting", count: needs.length });
   else if (working.length) Object.assign(view, { mark: "working", count: working.length });
-  const rows = list(input, waiting, working);
+  else if (unreadCompleted.length) Object.assign(view, { mark: "done", count: unreadCompleted.length });
+  const rows = list(input, waiting, sessionOthers, working, recentCompleted, issueOthers);
   if (rows) view.list = rows;
   if (!input.away) return { view, request: null, told: new Set() };
 
-  const open = waiting
+  const open = display.needsYou ? waiting
     .flatMap(({ session, waits }) => waits.filter((wait) => !input.put.has(requestCardId(session.id, wait))).map((wait) => ({ session, wait })))
-    .sort((a, b) => a.wait.since - b.wait.since);
+    .sort((a, b) => a.wait.since - b.wait.since) : [];
   if (open.length) {
     const made = requestCard(input, open[0].session, open[0].wait, open.length > 1 ? `1 of ${open.length}` : undefined);
     view.card = made.card;
     return { view, request: made.request, told: new Set(open.map(({ session, wait }) => tabKey(session.id, wait.tabId))) };
   }
   const { news } = input;
-  const finished = news && !input.put.has(newsCardId(news)) ? sessions.find((session) => session.id === news.sessionId) : undefined;
+  const finished = display.recentCompleted && news && !input.put.has(newsCardId(news)) ? sessions.find((session) => session.id === news.sessionId) : undefined;
   if (!news || !finished) return { view, request: null, told: new Set() };
   const long = took(news.tookMs);
   view.card = {

@@ -12,6 +12,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 let status: { shortcut: string | null; alwaysOnTop: boolean; retentionDays: number; shortcutError: string | null };
+let islandStatus: { shortcut: string | null; shortcutError: string | null };
 /** What the system says when it is asked to register a shortcut; null registers it. */
 let taken: string | null;
 
@@ -24,11 +25,13 @@ async function mount(which: "shortcut" | "general") {
 }
 
 const patches = () => mocks.invoke.mock.calls.filter(([command]) => command === "set_floating_settings").map(([, args]) => (args as { patch: unknown }).patch);
+const islandPatches = () => mocks.invoke.mock.calls.filter(([command]) => command === "set_island_settings").map(([, args]) => (args as { patch: unknown }).patch);
 
 beforeEach(() => {
   localStorage.clear();
   mocks.listeners.clear();
   status = { shortcut: "alt+shift+space", alwaysOnTop: true, retentionDays: 30, shortcutError: null };
+  islandStatus = { shortcut: "alt+shift+i", shortcutError: null };
   taken = null;
   mocks.invoke.mockReset();
   mocks.invoke.mockImplementation(async (command: string, args: { patch?: { shortcut?: string; alwaysOnTop?: boolean; retentionDays?: number } } = {}) => {
@@ -44,6 +47,15 @@ beforeEach(() => {
         ...(patch.retentionDays !== undefined ? { retentionDays: patch.retentionDays } : {}),
       };
       return status;
+    }
+    if (command === "island_status") return islandStatus;
+    if (command === "set_island_settings") {
+      const patch = args.patch ?? {};
+      islandStatus = {
+        ...islandStatus,
+        ...(patch.shortcut !== undefined ? { shortcut: patch.shortcut || null, shortcutError: patch.shortcut ? taken : null } : {}),
+      };
+      return islandStatus;
     }
     throw new Error(`Unexpected command: ${command}`);
   });
@@ -105,6 +117,28 @@ describe("the floating window's system-wide shortcut", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("Wayland");
     mocks.listeners.get("floating_status")?.({ payload: { ...status, shortcut: "mod+shift+k", shortcutError: null } });
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it("shows and updates the island system-wide shortcut on macOS", async () => {
+    vi.resetModules();
+    vi.doMock("@/lib/platform", async (original) => ({ ...(await original<object>()), isMac: true }));
+    try {
+      const { SystemShortcutSection } = await import("./FloatingWindowSettings");
+      render(<SystemShortcutSection />);
+      await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("island_status"));
+      const row = document.querySelector('[data-system-shortcut="island.toggle"]') as HTMLElement;
+      expect(row).toBeTruthy();
+      expect(row.textContent).toContain("Open or close the island");
+      const turnOff = row.querySelectorAll("button")[2]!;
+      fireEvent.click(turnOff);
+      await waitFor(() => expect(islandPatches()).toEqual([{ shortcut: "" }]));
+      const useDefault = row.querySelectorAll("button")[1]!;
+      fireEvent.click(useDefault);
+      await waitFor(() => expect(islandPatches().at(-1)).toEqual({ shortcut: "alt+shift+i" }));
+    } finally {
+      vi.doUnmock("@/lib/platform");
+      vi.resetModules();
+    }
   });
 });
 

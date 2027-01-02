@@ -354,6 +354,12 @@ export interface FloatingStatus {
   shortcutError: string | null;
 }
 
+/** The island's system-wide shortcut settings and registration status (macOS only). */
+export interface IslandStatus {
+  shortcut: string | null;
+  shortcutError: string | null;
+}
+
 /** A session one window asks the other to show, and the tab of it when one is meant. */
 export interface OpenTarget {
   sessionId: string;
@@ -4242,6 +4248,12 @@ export const floatingWindow = {
   takePending: () => invoke<OpenTarget | null>("floating_take_pending"),
   /** Show a session in the main window and hide the floating one. */
   openInMain: (sessionId: string, tabId?: string | null) => invoke<void>("floating_open_in_main", { sessionId, tabId: tabId ?? null }),
+};
+
+export const islandShortcut = {
+  status: () => invoke<IslandStatus>("island_status"),
+  /** `shortcut: ""` turns the system-wide island shortcut off. */
+  setSettings: (patch: { shortcut?: string }) => invoke<IslandStatus>("set_island_settings", { patch }),
 };
 
 // ---- agent setup (PRO-152)
