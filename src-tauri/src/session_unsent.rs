@@ -891,7 +891,7 @@ mod tests {
             ("any Codex", true, codex(since, item(text))),
         ];
         for (shape, is_codex, line) in known {
-            let (_dir, path) = record(&[line.clone()]);
+            let (_dir, path) = record(std::slice::from_ref(&line));
             assert_eq!(in_record(&path, is_codex, text, SENT), Some(true), "{shape}");
             // The same words were sent before: it is this one that counts.
             let old = if is_codex { codex(before, item(text)) } else { claude(before, text.into(), sdk()) };
