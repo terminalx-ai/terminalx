@@ -480,7 +480,10 @@ async function listenForBoot() {
       }),
       // A new live connection (#643): what changed during the gap was never
       // heard of here, and a window that opened during it has read nothing yet.
-      listen("local_runtime_reattached", () => void resyncSessions().catch(() => {})),
+      listen<LocalRuntimeReattachedPayload>(
+        "local_runtime_reattached",
+        (event) => void resyncSessions(event?.payload).catch(() => {}),
+      ),
     ]);
   } catch {
     /* outside a webview */
@@ -552,12 +555,49 @@ async function loadIndex() {
   }
 }
 
+type LocalRuntimeReattachedPayload = {
+  generation?: number;
+  missedEvents?: number;
+} | null | undefined;
+
+/**
+ * Projects whose workspace lists are already loaded or currently in focus.
+ * Resyncing after a reconnect refreshes only these so collapsed projects never
+ * trigger a full-account git scan.
+ */
+function activeWorkspaceProjectPaths(): string[] {
+  const known = new Set(state.projects.map((project) => project.path));
+  const targets = new Set<string>();
+  for (const path of Object.keys(state.workspaces)) {
+    if (known.has(path)) targets.add(path);
+  }
+  if (state.selectedProject && known.has(state.selectedProject)) {
+    targets.add(state.selectedProject);
+  }
+  if (state.selectedSessionId) {
+    const idx = findSessionIndex(state.sessions, state.selectedSessionId);
+    const selected = idx >= 0 ? state.sessions[idx] : undefined;
+    if (selected && selected.kind !== "quick" && known.has(selected.projectPath)) {
+      targets.add(selected.projectPath);
+    }
+  }
+  return [...targets];
+}
+
 /** Read the index again after a gap in the live connection: never send, start or stop anything. */
-async function resyncSessions() {
+async function resyncSessions(payload?: LocalRuntimeReattachedPayload) {
   if (!state.loaded) return loadIndex();
+  // On cold launch, loadIndex() already read projects and sessions from disk and
+  // started harness discovery, leaving collapsed projects' workspaces unloaded.
+  // The initial runtime attach (generation 1) only needs a session refresh to
+  // pick up orphaned-tab resets from runtime startup, without scanning every repo.
+  if (payload?.generation === 1) {
+    await refreshSessions();
+    return;
+  }
   await Promise.all([refreshSessions(), refreshHarnesses(false).catch(() => {})]);
   await refreshProjects();
-  await Promise.all(state.projects.map((project) => refreshWorkspaces(project.path)));
+  await Promise.all(activeWorkspaceProjectPaths().map((path) => refreshWorkspaces(path)));
 }
 
 export async function refreshSessions() {
