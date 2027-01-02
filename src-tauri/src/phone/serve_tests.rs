@@ -139,6 +139,8 @@ struct Held {
 /// A served connection, its phone end, and what the test drives it with.
 struct Served {
     phone: Phone,
+    /// The phone host serving this connection.
+    host: Arc<PhoneHost>,
     /// The sink agents' events go through.
     sink: Arc<crate::sink::BroadcastSink>,
     server: tokio::task::JoinHandle<Result<Ended>>,
@@ -174,7 +176,7 @@ async fn served(slow: Duration) -> Served {
     let (signals_tx, signals) = mpsc::unbounded_channel();
     let held = Arc::new(Held::default());
     let server = {
-        let (connection, signals_tx, held) = (connection.clone(), signals_tx.clone(), held.clone());
+        let (host, connection, signals_tx, held) = (host.clone(), connection.clone(), signals_tx.clone(), held.clone());
         tokio::spawn(async move {
             serve_connection(&mut socket, &mut session, &host, &connection, inbound, signals, |request| {
                 let (signals_tx, held) = (signals_tx.clone(), held.clone());
@@ -234,7 +236,7 @@ async fn served(slow: Duration) -> Served {
             .await
         })
     };
-    Served { phone: Phone { socket: phone, session: phone_session }, sink, server, signals: signals_tx, connection, held, permit, _home: home }
+    Served { phone: Phone { socket: phone, session: phone_session }, host, sink, server, signals: signals_tx, connection, held, permit, _home: home }
 }
 
 fn agent_event(seq: u64) -> Value {
@@ -245,39 +247,41 @@ fn agent_event(seq: u64) -> Value {
     })
 }
 
-/// The cause of #1282's short sessions: each agent event queued a
-/// `session.event` and a `sessions.changed`, eight fit, and the queue did not
-/// drain while a request was answered, so a Mac with agents at work closed
-/// the phone as fallen behind within seconds of it connecting.
+/// The cause of #1282's short sessions: outbound broadcasts and invalidations
+/// must keep draining while a slow request is answered, and repeated
+/// invalidations from agent events must collapse instead of flooding the queue.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_phone_stays_connected_to_a_busy_mac_through_a_slow_request() {
-    let Served { mut phone, sink, server, _home, .. } = served(Duration::from_secs(2)).await;
+    let Served { mut phone, host, sink, server, _home, .. } = served(Duration::from_secs(2)).await;
     phone.request("slow", "slow").await;
     // Never more than a quarter of the queue ahead of the phone: a pause of a
     // slow machine must not overflow it, which rightly closes the connection.
     let (was_read, reads) = std::sync::mpsc::channel();
+    let mobile = host.mobile.clone();
     let emitter = std::thread::spawn(move || {
         for seq in 0..1500 {
             if seq >= OUTBOUND_QUEUE as u64 / 4 && reads.recv().is_err() {
                 return;
             }
+            mobile.broadcast_for_test(json!({ "method": "chat.changed", "params": { "worktreeId": "session", "seq": seq } }));
             sink.emit_raw("agent_event", serde_json::value::to_raw_value(&agent_event(seq)).unwrap());
         }
     });
-    let (mut events, mut changed, mut answered) = (0, 0, false);
-    while events < 1500 || !answered {
+    let (mut broadcasts, mut changed, mut answered) = (0, 0, false);
+    while broadcasts < 1500 || !answered {
         let Some(message) = phone.read().await else {
             panic!("the Mac closed the phone's connection: {:?}", server.await);
         };
         match message["method"].as_str() {
-            Some("session.event") => {
-                events += 1;
+            Some("chat.changed") => {
+                broadcasts += 1;
                 let _ = was_read.send(());
             }
+            Some("session.event") => panic!("unsubscribed agent_event must not broadcast dead session.event frames"),
             Some("sessions.changed") => changed += 1,
             _ if message["id"] == "slow" => {
                 assert_eq!(message["ok"], true);
-                assert!(events > OUTBOUND_QUEUE, "the queue drained while the request was answered, {events} read");
+                assert!(broadcasts > OUTBOUND_QUEUE, "the queue drained while the request was answered, {broadcasts} read");
                 answered = true;
             }
             _ => {}
@@ -323,7 +327,7 @@ async fn a_close_frame_records_who_ended_the_session() {
 async fn requests_are_still_answered_in_the_order_they_came() {
     let Served { mut phone, server, _home, .. } = served(Duration::from_millis(300)).await;
     phone.request("first", "slow").await;
-    phone.request("second", "status.get").await;
+    phone.request("second", "sessions.summaries").await;
     phone.request("third", "slow").await;
     let mut order = Vec::new();
     while order.len() < 3 {
@@ -350,18 +354,19 @@ fn fault(error: &anyhow::Error) -> Option<Fault> {
 /// before any write could reach its deadline.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_phone_that_stops_reading_is_recorded_as_fallen_behind() {
-    let Served { phone, sink, server, connection, permit, _home, .. } = served(Duration::ZERO).await;
+    let Served { phone, host, server, connection, permit, _home, .. } = served(Duration::ZERO).await;
     permit.armed.store(true, std::sync::atomic::Ordering::SeqCst);
-    // One event wakes the loop's output path, if its connection check has
+    // One broadcast wakes the loop's output path, if its connection check has
     // not already come round; either check holds the loop.
-    sink.emit_raw("agent_event", serde_json::value::to_raw_value(&agent_event(0)).unwrap());
+    host.mobile.broadcast_for_test(json!({ "method": "chat.changed", "params": { "worktreeId": "session", "seq": 0 } }));
     tokio::time::timeout(Duration::from_secs(5), permit.entered.notified()).await.expect("the serve loop is held in its connection check");
     for seq in 1..=OUTBOUND_QUEUE as u64 + 1 {
-        sink.emit_raw("agent_event", serde_json::value::to_raw_value(&agent_event(seq)).unwrap());
+        host.mobile.broadcast_for_test(json!({ "method": "chat.changed", "params": { "worktreeId": "session", "seq": seq } }));
     }
     // The queue overflowed while nothing was sent.
-    assert_eq!(connection.check_buffer().err().as_ref().and_then(fault), Some(Fault::FellBehind));
+    let overflow = connection.check_buffer().err().as_ref().and_then(fault);
     permit.release();
+    assert_eq!(overflow, Some(Fault::FellBehind));
     let error = tokio::time::timeout(Duration::from_secs(10), server).await.unwrap().unwrap().unwrap_err();
     assert_eq!(fault(&error), Some(Fault::FellBehind), "{error:#}");
     assert!(!error.chain().any(|cause| cause.is::<tokio::time::error::Elapsed>()), "{error:#}");
@@ -377,14 +382,12 @@ async fn a_phone_that_stops_reading_is_recorded_as_fallen_behind() {
 /// that together they fill the socket the phone never reads.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_write_the_phone_never_reads_is_recorded_as_a_timeout() {
-    let Served { phone, sink, server, connection, _home, .. } = served(Duration::ZERO).await;
+    let Served { phone, host, server, connection, _home, .. } = served(Duration::ZERO).await;
     let payload = "x".repeat(64 * 1024);
     let events = 48;
     assert!(events < OUTBOUND_QUEUE, "the queue never overflows");
     for seq in 0..events as u64 {
-        let mut event = agent_event(seq);
-        event["payload"]["text"] = json!(payload);
-        sink.emit_raw("agent_event", serde_json::value::to_raw_value(&event).unwrap());
+        host.mobile.broadcast_for_test(json!({ "method": "chat.changed", "params": { "worktreeId": "session", "seq": seq, "blob": payload } }));
     }
     // The write deadline is 5 s; the phone stays connected and unread until then.
     let error = tokio::time::timeout(Duration::from_secs(15), server).await.unwrap().unwrap().unwrap_err();
@@ -440,18 +443,19 @@ async fn a_revoked_phone_is_closed_as_refused_and_a_cancelled_one_is_not() {
 }
 
 /// What a Mac with agents at work sends a phone after the Mac disconnects
-/// it: agent events, each queuing a `session.event` and raising
-/// `sessions.changed`, and an invalidation raised directly.
+/// it: agent events raising `sessions.changed`, outbound broadcasts, and an
+/// invalidation raised directly.
 fn emit_after_disconnect(served: &Served) {
     for seq in 0..50 {
         served.sink.emit_raw("agent_event", serde_json::value::to_raw_value(&agent_event(seq)).unwrap());
+        served.host.mobile.broadcast_for_test(json!({ "method": "chat.changed", "params": { "worktreeId": "session", "seq": seq } }));
     }
     served.connection.invalidations().raise(Invalidation::Settings);
 }
 
 /// Disconnected on the Mac while a request is still answered (#1332): the
 /// phone is told at once, before the request completes, and none of the
-/// session events or invalidations raised after the Mac disconnected it
+/// broadcasts or invalidations raised after the Mac disconnected it
 /// reach the phone. The request in flight is dropped with the connection;
 /// a reply already answered is withheld by the test after this one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -459,7 +463,7 @@ async fn a_disconnect_on_the_mac_fences_output_while_a_request_is_answered() {
     for _ in 0..20 {
         let mut served = served(Duration::ZERO).await;
         served.phone.request_with("held", "session.tail", json!({ "held": true })).await;
-        served.phone.request("after", "status.get").await;
+        served.phone.request("after", "sessions.summaries").await;
         tokio::time::timeout(Duration::from_secs(5), served.held.entered.notified()).await.expect("the request is being answered");
         served.signals.send(ConnectionSignal::Disconnect).unwrap();
         emit_after_disconnect(&served);
@@ -651,4 +655,272 @@ async fn paired_phone_can_browse_files_and_changes_over_e2ee_connection() {
     drop(phone);
     let ended = tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
     assert_eq!(ended.reason, EndReason::StreamEnded);
+}
+
+fn question_event(seq: u64, request_id: &str) -> Value {
+    json!({
+        "id": format!("event-{seq}"),
+        "sessionId": "session",
+        "tabId": "tab",
+        "harness": "claude",
+        "seq": seq,
+        "ts": "2026-11-19T00:00:00Z",
+        "payload": {
+            "type": "questions_asked",
+            "requestId": request_id,
+            "toolUseId": "tool-1",
+            "questions": [{
+                "question": "Continue with deployment?",
+                "options": [{ "label": "Yes" }, { "label": "No" }]
+            }]
+        }
+    })
+}
+
+/// High-rate agent delta bursts must not flood `OUTBOUND_QUEUE` with dead
+/// `session.event` frames or disconnect a paired phone with `Fault::FellBehind`,
+/// while real coalesced invalidations (`sessions.changed`) and actionable
+/// notifications (`notifications.event`) still deliver cleanly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn high_rate_agent_delta_burst_does_not_overflow_outbound_queue_or_drop_notifications() {
+    let Served { mut phone, sink, server, connection, permit, _home, .. } = served(Duration::ZERO).await;
+    // Hold the serve loop's next output permit so nothing drains while the burst lands:
+    // if unsubscribed `session.event` frames were queued, 600 deltas would immediately
+    // overflow `OUTBOUND_QUEUE = 128` and trip `Fault::FellBehind`.
+    permit.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    sink.emit_raw("agent_event", serde_json::value::to_raw_value(&agent_event(0)).unwrap());
+    tokio::time::timeout(Duration::from_secs(5), permit.entered.notified())
+        .await
+        .expect("serve loop paused in output permit");
+
+    for seq in 1..=600u64 {
+        sink.emit_raw("agent_event", serde_json::value::to_raw_value(&agent_event(seq)).unwrap());
+    }
+    sink.emit_raw("agent_event", serde_json::value::to_raw_value(&question_event(601, "req-ask-1")).unwrap());
+
+    let buffer_state = connection.check_buffer();
+    permit.release();
+    assert!(
+        buffer_state.is_ok(),
+        "600 unsubscribed agent deltas overflowed OUTBOUND_QUEUE: {buffer_state:?}"
+    );
+
+    // Verify zero `session.event` frames arrive, while `sessions.changed` and
+    // `notifications.event` deliver and the connection still answers RPCs.
+    phone.request("after", "status.get").await;
+    let mut dead_session_events = 0usize;
+    let mut dead_bytes = 0usize;
+    let mut sessions_changed = 0usize;
+    let mut notifications = 0usize;
+    loop {
+        let Some(message) = phone.read().await else {
+            panic!("the Mac closed the phone's connection: {:?}", server.await);
+        };
+        match message["method"].as_str() {
+            Some("session.event") => {
+                dead_session_events += 1;
+                dead_bytes += message.to_string().len();
+            }
+            Some("sessions.changed") => sessions_changed += 1,
+            Some("notifications.event") => {
+                assert_eq!(message["params"]["kind"], "question");
+                assert_eq!(message["params"]["body"], "Continue with deployment?");
+                notifications += 1;
+            }
+            _ if message["id"] == "after" => {
+                assert_eq!(message["ok"], true);
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(dead_session_events, 0, "sent {dead_session_events} dead session.event frames ({dead_bytes} bytes)");
+    assert!(sessions_changed >= 1, "expected coalesced sessions.changed invalidation");
+    assert!(sessions_changed < 20, "expected coalesced sessions.changed, got {sessions_changed}");
+    assert_eq!(notifications, 1, "expected real question notification to deliver cleanly");
+
+    phone.socket.close(Some(CloseFrame { code: 4000.into(), reason: "".into() })).await.unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
+    assert_eq!(ended, Ended { reason: EndReason::PhoneClosed, close_code: Some(4000) });
+}
+
+/// While a slow blocking RPC is running in `answering`, lightweight read-only
+/// liveness/identity probes (`pairing.getEndpoints`, `status.get`, `host.describe`)
+/// bypass the serial queue and respond immediately instead of starving past
+/// the mobile client's 1,500 ms `probeTimeout`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn liveness_probes_bypass_slow_answering_rpc_without_blocking() {
+    let Served { mut phone, server, held, _home, .. } = served(Duration::ZERO).await;
+    phone.request_with("slow-rpc", "sessions.summaries", json!({ "held": true })).await;
+    tokio::time::timeout(Duration::from_secs(5), held.entered.notified())
+        .await
+        .expect("slow RPC entered answering");
+
+    let started = std::time::Instant::now();
+    phone.request("probe-endpoints", "pairing.getEndpoints").await;
+    phone.request("probe-status", "status.get").await;
+    phone.request("probe-describe", "host.describe").await;
+
+    let mut seen = std::collections::HashSet::new();
+    while seen.len() < 3 {
+        let reply = tokio::time::timeout(Duration::from_millis(500), phone.read())
+            .await
+            .expect("liveness probe blocked behind slow RPC in answering")
+            .expect("connection stayed open");
+        let id = reply["id"].as_str().expect("probe reply id");
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_ne!(id, "slow-rpc", "slow RPC must still be held");
+        seen.insert(id.to_string());
+    }
+    let elapsed = started.elapsed();
+    assert_eq!(seen.len(), 3);
+    assert!(
+        elapsed < Duration::from_millis(200),
+        "expected fast-lane probes to finish well under 200ms while slow RPC is blocked, took {elapsed:?}"
+    );
+
+    held.release.notify_one();
+    let slow_reply = phone.read().await.expect("slow RPC reply");
+    assert_eq!(slow_reply["id"], "slow-rpc");
+    assert_eq!(slow_reply["ok"], true);
+
+    phone.socket.close(Some(CloseFrame { code: 4000.into(), reason: "".into() })).await.unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
+    assert_eq!(ended, Ended { reason: EndReason::PhoneClosed, close_code: Some(4000) });
+}
+
+/// Fast-lane probes never disturb an in-flight subscription's `opening` stream
+/// ordering fence (#1333), stay bounded under a burst exceeding `FAST_LANE_LIMIT`,
+/// and queue behind `pairing.forget` once self-unpairing is in flight.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fast_lane_probes_preserve_stream_ordering_and_respect_cap_and_forget_fence() {
+    // 1. Concurrent probe during `terminal.subscribe` must not disturb reply-before-data ordering (#1333).
+    let Served { mut phone, server, _home, .. } = served(Duration::from_millis(400)).await;
+    let params = json!({ "worktreeId": "session", "tabId": "tab", "attachMode": "observe", "client": {}, "capabilities": {} });
+    phone.request_with("subscribe", "terminal.subscribe", params).await;
+    phone.request("probe-during-sub", "pairing.getEndpoints").await;
+
+    let mut sub_order = Vec::new();
+    let mut probe_answered_before_sub = false;
+    while sub_order.len() < 2 {
+        let message = phone.read().await.expect("still connected");
+        if message["id"] == "probe-during-sub" {
+            assert_eq!(message["ok"], true);
+            probe_answered_before_sub = sub_order.is_empty();
+        } else if message["id"] == "subscribe" {
+            assert_eq!(message["ok"], true, "{message}");
+            sub_order.push(match message["result"]["type"].as_str() {
+                Some(kind) => kind.to_string(),
+                None => "reply".into(),
+            });
+        }
+    }
+    assert!(probe_answered_before_sub, "probe should answer while terminal.subscribe is still running");
+    assert_eq!(sub_order, ["reply", "data"], "probe must not disturb terminal.subscribe opening fence");
+
+    // 2. A burst exceeding FAST_LANE_LIMIT drains cleanly without dropping or rejecting.
+    let burst = FAST_LANE_LIMIT + 6;
+    for idx in 0..burst {
+        phone.request(&format!("burst-{idx}"), "pairing.getEndpoints").await;
+    }
+    let mut burst_seen = 0usize;
+    while burst_seen < burst {
+        let message = phone.read().await.expect("still connected");
+        if message["id"].as_str().is_some_and(|id| id.starts_with("burst-")) {
+            assert_eq!(message["ok"], true);
+            burst_seen += 1;
+        }
+    }
+
+    // 3. Once `pairing.forget` is sent, a subsequent probe queues behind it and does not jump ahead.
+    phone.request("forget", "pairing.forget").await;
+    phone.request("after-forget", "pairing.getEndpoints").await;
+    let reply = phone.read().await.expect("forget acknowledgement");
+    assert_eq!(reply["id"], "forget");
+    assert_eq!(reply["ok"], true);
+    assert!(phone.read().await.is_none(), "no probe reply after pairing.forget cancellation");
+    let ended = tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
+    assert_eq!(ended.reason, EndReason::Cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement, not a check"]
+async fn phone_rpc_probe_and_burst_bench() {
+    // Normal: 15 deltas/sec over 1 s on an idle host.
+    {
+        let Served { mut phone, sink, server, connection, _home, .. } = served(Duration::ZERO).await;
+        for seq in 0..15u64 {
+            sink.emit_raw("agent_event", serde_json::value::to_raw_value(&agent_event(seq)).unwrap());
+            tokio::time::sleep(Duration::from_millis(66)).await;
+        }
+        let started = std::time::Instant::now();
+        phone.request("normal-probe", "pairing.getEndpoints").await;
+        let (mut dead_events, mut dead_bytes, mut wire_bytes) = (0usize, 0usize, 0usize);
+        loop {
+            let msg = phone.read().await.expect("normal connection stayed open");
+            let len = msg.to_string().len();
+            wire_bytes += len;
+            if msg["method"] == "session.event" {
+                dead_events += 1;
+                dead_bytes += len;
+            }
+            if msg["id"] == "normal-probe" {
+                break;
+            }
+        }
+        let probe_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let overflowed = connection.check_buffer().is_err();
+        eprintln!(
+            "[bench:NORMAL] 15 deltas/s idle host: probe={probe_ms:.2}ms overflowed={overflowed} dead_session_events={dead_events} dead_bytes={dead_bytes} total_plaintext_bytes={wire_bytes}"
+        );
+        phone.socket.close(Some(CloseFrame { code: 4000.into(), reason: "".into() })).await.unwrap();
+        let _ = server.await;
+    }
+
+    // Bad: 500 deltas/sec burst + slow 3,000 ms RPC blocking `answering` + 1,500 ms `probeTimeout`.
+    {
+        let Served { mut phone, sink, server, connection, _home, .. } = served(Duration::from_secs(3)).await;
+        phone.request("slow-3s", "slow").await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let emitter = std::thread::spawn(move || {
+            for seq in 0..500u64 {
+                sink.emit_raw("agent_event", serde_json::value::to_raw_value(&agent_event(seq)).unwrap());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let started = std::time::Instant::now();
+        phone.request("bad-probe", "pairing.getEndpoints").await;
+        let (mut dead_events, mut dead_bytes, mut wire_bytes, mut probe_ms) = (0usize, 0usize, 0usize, None);
+        let mut slow_done = false;
+        while probe_ms.is_none() || !slow_done {
+            let msg = tokio::time::timeout(Duration::from_secs(5), phone.read())
+                .await
+                .expect("message within 5s")
+                .expect("bad connection stayed open");
+            let len = msg.to_string().len();
+            wire_bytes += len;
+            if msg["method"] == "session.event" {
+                dead_events += 1;
+                dead_bytes += len;
+            }
+            if msg["id"] == "bad-probe" {
+                probe_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+            }
+            if msg["id"] == "slow-3s" {
+                slow_done = true;
+            }
+        }
+        emitter.join().unwrap();
+        let probe_ms = probe_ms.unwrap();
+        let overflowed = connection.check_buffer().is_err();
+        let probe_timed_out = probe_ms > 1500.0;
+        eprintln!(
+            "[bench:BAD] 500 deltas/s + 3s slow RPC: probe={probe_ms:.2}ms probe_timeout_1500ms={probe_timed_out} overflowed={overflowed} dead_session_events={dead_events} dead_bytes={dead_bytes} total_plaintext_bytes={wire_bytes}"
+        );
+        phone.socket.close(Some(CloseFrame { code: 4000.into(), reason: "".into() })).await.unwrap();
+        let _ = server.await;
+    }
 }
