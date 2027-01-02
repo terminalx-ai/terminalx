@@ -674,6 +674,15 @@ pub(crate) fn switched(automation: &Automation, on: bool) -> Result<()> {
     } else if let AutomationEventSource::Bot(source) = &trigger.source {
         if source.only_after_start() && !state.initialized {
             let now = stamp(Utc::now());
+            // What the bot was left until now came while the duty was off. Its time alone does not always
+            // say so: times are kept to the millisecond, and one equal to the start counts as after it.
+            let left = crate::bots::wakes::left_already(automation, source).unwrap_or_else(|error| {
+                log::warn!("automation {}: read what its bot was left before it was switched on: {error:#}", automation.id);
+                Vec::new()
+            });
+            let started = parse(Some(&now));
+            let seen: Vec<_> = left.into_iter().filter(|event| !event.before(started)).map(|event| (event.key, event.value)).collect();
+            write(&mut state, &seen, &now, None);
             state.initialized = true;
             state.started_at = Some(now.clone());
             state.last_read_at = Some(now);

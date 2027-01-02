@@ -1,3 +1,4 @@
+import { goesOnByItself, tabNeedsPerson, tabTurnFailed } from "@terminalx/portable/goesOn";
 import { EllipsisVertical, Github, Hash, Home, MessageSquare, Send, SquareKanban } from "@/icons";
 import { RowActions, actionRow } from "@/components/layout/RowActions";
 import { ConversationMenuItems, RowContextMenu, rowMenuKeys } from "@/components/layout/SessionSidebar";
@@ -43,8 +44,9 @@ export function ChatRow({ chat, selected, home, onOpen, sub, place, runFailed = 
   runFailed?: boolean;
 }) {
   useMinute();
-  const waiting = chat.tabs.some((tab) => tab.status === "waiting");
-  const working = chat.tabs.some((tab) => tab.status === "in_progress");
+  const waiting = chat.tabs.some((tab) => tabNeedsPerson(tab));
+  const working = chat.tabs.some((tab) => tab.status === "in_progress" || goesOnByItself(tab));
+  const turnFailed = chat.tabs.some((tab) => tabTurnFailed(tab));
   const source = home ? null : chatSource(chat);
   const kind = chat.botChannel?.kind;
   const Icon = home ? Home : kind === "github" ? Github : kind === "linear" ? SquareKanban : kind === "slack" ? Hash : kind === "telegram" ? Send : MessageSquare;
@@ -73,7 +75,13 @@ export function ChatRow({ chat, selected, home, onOpen, sub, place, runFailed = 
                 </span>
                 {waiting ? <StatusPinwheel state="needs-you" label="Waiting for you" className="mt-0.5" />
                   : working ? <WorkingIndicator label="Working" className="mt-0.5 text-info" />
-                    : runFailed ? <StatusPinwheel state="failed" label="The run failed" className="mt-0.5" /> : null}
+                    // In a word too: beside one that waits, the mark differs only in its colour.
+                    : turnFailed || runFailed ? (
+                      <span className="mt-0.5 flex shrink-0 items-center gap-1.5">
+                        <span aria-hidden className="text-support text-destructive">Failed</span>
+                        <StatusPinwheel state="failed" label={turnFailed ? "Failed" : "The run failed"} />
+                      </span>
+                    ) : null}
               </button>
               <RowActions className="mt-1">
                 {!home && <ArchiveRowButton session={chat} title={title} />}

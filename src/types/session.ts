@@ -50,6 +50,14 @@ export interface TabEntry {
    */
   transport?: "experimentalCodexStdio" | "structuredStdio";
   status: TabStatus;
+  /** Its last turn ended in an error and nobody has looked since: beside `completed`, or `waiting` where its warning stands. */
+  turnFailed?: boolean;
+  /** The usage limit its agent stopped at, until a turn starts: read or not, it can do nothing before it resets. */
+  usageLimit?: { resetsAtMs?: number };
+  /** Its turn was cut off and it goes on by itself at this time, in ms (`@terminalx/portable/goesOn`). Only beside `waiting`. */
+  goesOnAt?: number | null;
+  /** The warning of a lost connection it waits with is a restart's: the runtime ended under its turn. Only beside `waiting`. */
+  cutOffByRestart?: boolean;
   /** A persisted reminder, independent of the agent status. */
   markedUnread?: boolean;
   created: string;

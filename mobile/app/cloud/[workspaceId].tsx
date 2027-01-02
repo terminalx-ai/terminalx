@@ -58,7 +58,10 @@ import { useTheme } from "@mobile/ui/theme";
 import { CompactingLine, PermissionCard, QuestionCard, ReaderBubble, TranscriptToolsContext, TurnCard } from "@mobile/ui/transcript";
 import { MediaPreviewProvider } from "@mobile/ui/transcript-tools/MediaPreviewRow";
 import { useCloudMediaPreviewLoader } from "@mobile/data/use-transcript-tools";
-import { ComposerStepsPanel, latestTurnSteps } from "@mobile/ui/RunningStepsBox";
+import { ProgressLine } from "@mobile/ui/ProgressLine";
+import { useChatProgress } from "@mobile/ui/use-chat-progress";
+import { offersContinue } from "@terminalx/portable/progress";
+import { CONTINUE_PROMPT } from "@terminalx/portable/recovery";
 import { useIncrementalTranscript } from "@mobile/ui/useIncrementalTranscript";
 import { linkedText } from "@mobile/ui/LinkedText";
 import { CloudBotQuestions } from "@mobile/ui/CloudBotQuestions";
@@ -682,6 +685,7 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
   const transcriptTools = useMemo(() => ({ mediaLoader: cloudMediaLoader }), [cloudMediaLoader]);
   const continuous = tab?.continuous === true;
   const transcript = useIncrementalTranscript(events ?? EMPTY_EVENTS, live, continuous);
+  const progress = useChatProgress({ transcript, tabId, phase: transcript.pendingAsks.length ? "waiting" : live && transcript.turns.at(-1)?.live ? "working" : undefined });
   const outbox = snapshot.outbox.filter((entry) => entry.tabId === tabId);
   const followUps = tab?.followUps ?? [];
   const queuedIds = new Set(followUps.map((item) => item.clientCommandId));
@@ -705,6 +709,8 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
   const hasFileAttachments = snapshot.capabilities?.hasFileAttachments === true;
   const hasSessionControls = snapshot.capabilities?.hasSessionControls === true;
   const canEdit = mayWrite && snapshot.hasKey && !wheel.heldByOther;
+  // The agent ended its turn with steps of its own still open. Never on a stopped VM, which a press here would start.
+  const continueOpenSteps = canEdit && live && !stopped && !working && !outbox.length && !followUps.length && offersContinue(progress, transcript);
   const canAttach = canEdit && (stopped || hasAttachments);
   const canOpenControls = live && !snapshot.checkingAccess && hasSessionControls && mayWrite && !!tab;
 
@@ -966,14 +972,8 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
       </TranscriptToolsContext.Provider>
     </MediaPreviewProvider>
     {failure ? <Text accessibilityRole="alert" style={[styles.notice, { color: palette.danger }]}>{failure}</Text> : null}
-    {(() => {
-      const cloudSteps = latestTurnSteps(transcript.turns);
-      return cloudSteps ? (
-        <View style={styles.readAloudWrap}>
-          <ComposerStepsPanel turnKey={cloudSteps.turnKey} steps={cloudSteps.steps} active={cloudSteps.active} />
-        </View>
-      ) : null;
-    })()}
+    {progress ? <View style={styles.readAloudWrap}><ProgressLine key={tabId ?? "none"} progress={progress} chatKey={`cloud:${scope}:${tabId}`}
+      action={continueOpenSteps ? <Button label="Continue" kind="secondary" size="small" disabled={sending} onPress={() => void run(() => session.send(tabId, CONTINUE_PROMPT))} /> : null} /></View> : null}
     {readAloud.state !== "idle" ? (
       <View style={styles.readAloudWrap}>
         <ReadingAloudBar

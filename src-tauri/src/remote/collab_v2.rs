@@ -520,6 +520,14 @@ impl Permit {
         self
     }
 
+    /// Whose words these are, where that person's right can be looked up again
+    /// later. Every member's message carries a permit; only one under a v2
+    /// policy admits that one message and says nothing about the next.
+    pub(crate) fn turn_owner(&self) -> Option<crate::session_recovery::owner::TurnOwner> {
+        (!self.collaboration.runtime_policy.is_v2() && !self.actor.is_empty())
+            .then(|| crate::session_recovery::owner::TurnOwner::Member { user: self.actor.clone() })
+    }
+
     fn check_attachment(&self) -> Result<()> {
         if self.collaboration.runtime_policy.is_v2() {
             if let Some(peer) = &self.peer {

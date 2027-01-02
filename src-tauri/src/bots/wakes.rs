@@ -809,6 +809,17 @@ fn messages_for(bot_id: &str, source: &BotSource) -> Result<Vec<BotEvent>> {
         .collect())
 }
 
+/// What lies in the bot's own inbox for `source` now: its messages, or its
+/// Slack events. Nothing for a source read from a service.
+pub fn left_already(automation: &Automation, source: &BotSource) -> Result<Vec<BotEvent>> {
+    let Some(owner) = super::duties::owner(automation) else { return Ok(Vec::new()) };
+    match source.kind.as_str() {
+        "botMessage" => messages_for(&owner.id, source),
+        "slackMessage" | "slackMention" => slack_events_for(&owner.id, &source.kind),
+        _ => Ok(Vec::new()),
+    }
+}
+
 /// A duty of a bot that waits for messages, and what it has seen.
 struct Waiting {
     source: BotSource,
@@ -893,6 +904,11 @@ pub fn release(bot_id: &str) -> Result<()> {
 pub fn post(sink: &dyn crate::sink::EventSink, from: &Bot, to: &Bot, kind: MessageKind, text: &str, hops: u32) -> Result<(BotMessage, bool)> {
     if from.id == to.id {
         return Err(refused("A bot does not leave itself a message."));
+    }
+    // Refused, never cut: the other bot would act on half of it, and the sender would not know.
+    let count = text.trim().chars().count();
+    if count > BODY_CHARS {
+        return Err(refused(super::items::too_long("A message", count, BODY_CHARS)));
     }
     let text = capped(text, BODY_CHARS);
     if text.is_empty() {

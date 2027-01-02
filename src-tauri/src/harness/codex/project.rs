@@ -108,6 +108,14 @@ fn folders(cwd: &Path, looks_further: bool) -> Vec<(PathBuf, String)> {
     all
 }
 
+/// The configuration files of the project that Codex may read from `cwd`, with
+/// the configuration in `home`: whether each exists and is trusted is not asked.
+pub(super) fn configurations(cwd: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+    let own: Vec<PathBuf> = [home.map(Path::to_path_buf), super::home::user_root()].into_iter().flatten().map(|home| real(&home)).collect();
+    folders(cwd, theirs(home).looks_further).into_iter().map(|(folder, _)| folder.join(FOLDER))
+        .filter(|at| !own.contains(&real(at))).map(|at| at.join("config.toml")).collect()
+}
+
 /// Whether Codex, climbing the path as it is given, comes through no other
 /// folder than along the real one.
 pub fn climbs_only_its_own(cwd: &Path, home: Option<&Path>) -> bool {

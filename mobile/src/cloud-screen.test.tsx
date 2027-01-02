@@ -421,6 +421,27 @@ describe("a cloud workspace screen", () => {
     await click("Retry wake");
   });
 
+  it("offers Continue where the agent ended with steps open, to whoever may write, and not on a stopped VM", async () => {
+    const events = [
+      event(1, { type: "user_message", text: "Mend it", queued: false }),
+      event(2, { type: "tool_call_started", callId: "c", name: "TodoWrite", toolType: "plan", input: { todos: [{ content: "Find the fault", status: "completed" }, { content: "Mend it", status: "pending" }] } }),
+      event(3, { type: "tool_call_completed", callId: "c", result: { text: "ok", isError: false } }),
+      event(4, { type: "turn_completed", status: "ok" }),
+    ];
+    const { session } = world({ events });
+    session.getSnapshot().tabs[0].status = "completed";
+    await show(<CloudWorkspaceScreen />);
+    await click("Continue");
+    expect(session.send).toHaveBeenCalledExactlyOnceWith("t1", "continue");
+    for (const without of [{ role: "viewer" }, { state: "suspended" }, { followUps: [{ clientCommandId: "f", text: "Then this" }] }]) {
+      const other = world({ events, ...without });
+      other.session.getSnapshot().tabs[0].status = "completed";
+      await show(<CloudWorkspaceScreen />);
+      expect(text(), JSON.stringify(without)).toContain("1 of 2 done, 1 open");
+      expect(() => button("Continue"), JSON.stringify(without)).toThrow();
+    }
+  });
+
   it("keeps the composer for an online workspace needing attention", async () => {
     const { session } = world({ state: "attention-required", role: "manager", connection: "connected" });
     await show(<CloudWorkspaceScreen />);

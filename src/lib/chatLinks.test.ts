@@ -8,7 +8,7 @@ import { resetPanelTabs, takePanelFile, takePanelTab } from "@/lib/panelTab";
 import { getSessionStore, selectSession } from "@/lib/sessions";
 import { scrollToInOwnScroller } from "@/lib/shellScroll";
 import { getActiveSwarmId, setActiveSwarmId } from "@/lib/swarmCommand";
-import { openChatLink, openChatLinkExternally, parseChatLink, revealChatLink } from "./chatLinks";
+import { inspectChatFile, openChatLink, openChatLinkExternally, parseChatLink, revealChatLink } from "./chatLinks";
 
 vi.mock("@/lib/api", () => ({ fs: { inspectPath: vi.fn(), authorizeRead: vi.fn(), openPath: vi.fn() } }));
 vi.mock("@/lib/browser", () => ({ openBrowserTab: vi.fn(), openBrowserPage: vi.fn(async () => "panel-page"), focusBrowserPage: vi.fn(async () => undefined) }));
@@ -255,6 +255,17 @@ describe("chat link routing", () => {
     }));
     await openChatLink(parseChatLink("/Users/developer/Documents/Skydive/TerminalX-Website-Review.zip"), context);
     expect(fs.openPath).toHaveBeenCalledWith("/Users/developer/Documents/Skydive/TerminalX-Website-Review.zip");
+  });
+
+  it("finds the file of a cloud chat's link at once, however many slashes the link has", async () => {
+    const cloudContext = { sessionId: "cloud:org-1:ws-1:sess-1", cwd: "/var/lib/terminalx/workspace", fileSourceKey: "cloud:org-1:ws-1:repo" };
+    const at = async (path: string) => (await inspectChatFile({ kind: "local", href: path, path }, cloudContext));
+    expect(await at("src/lib///")).toMatchObject({ rel: "src/lib", kind: "directory" });
+    expect(await at("src///lib/app.ts")).toMatchObject({ rel: "src/lib/app.ts", kind: "file" });
+
+    const started = performance.now();
+    expect(await at(`src${"/".repeat(150_000)}app.ts`)).toMatchObject({ rel: "src/app.ts", kind: "file" });
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   it("opens Cloud VM chat file links directly in the Right Sidebar without touching local fs", async () => {

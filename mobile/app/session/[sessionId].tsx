@@ -9,6 +9,8 @@ import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppWindow, ArrowUp, ArrowUpRight, AudioLines, Bell, BellOff, Check, CornerDownLeft, FileText, Film, GitBranch, Keyboard as KeyboardIcon, ListOrdered, MessageCircleQuestion, MessageSquare, Mic, MoreHorizontal, Pause, Pencil, Play, Plus, RotateCcw, Search, Shield, ShieldAlert, Square, SquareTerminal, StickyNote, TextCursorInput, WifiOff, X, Zap } from "lucide-react-native";
 import type { ModelInfo } from "@terminalx/portable/agentSettings";
+import { tabEndUnread } from "@terminalx/portable/goesOn";
+import { useTabGoesOn } from "@mobile/data/use-goes-on";
 import { lateAnswer, type PendingAsk } from "@terminalx/portable/transcript";
 import type { AgentEvent } from "@terminalx/portable/events";
 import { heldQueueFrom } from "@terminalx/portable/heldQueue";
@@ -90,8 +92,12 @@ import { LinkedText } from "@mobile/ui/LinkedText";
 import { CompactingLine, PermissionCard, QuestionCard, TranscriptRow, TranscriptToolsContext } from "@mobile/ui/transcript";
 import { useIncrementalTranscript } from "@mobile/ui/useIncrementalTranscript";
 import { SessionControls } from "@mobile/ui/SessionControls";
-import { StatusLine, statusLineState } from "@mobile/ui/StatusLine";
-import { ComposerStepsPanel, latestTurnSteps, type RunningStepItem } from "@mobile/ui/RunningStepsBox";
+import { progressPhase, StatusLine, statusLineState } from "@mobile/ui/StatusLine";
+import { ProgressLine } from "@mobile/ui/ProgressLine";
+import { useChatProgress } from "@mobile/ui/use-chat-progress";
+import { offersContinue, openSteps, type Progress } from "@terminalx/portable/progress";
+import { CONTINUE_PROMPT } from "@terminalx/portable/recovery";
+import { useSessionTeam, type SessionTeam } from "@mobile/data/use-session-team";
 import { useMessageQueue } from "@mobile/ui/useMessageQueue";
 import { inTranscript, pendingSendRows, usePendingSends, type PendingQueuedSend } from "@mobile/state/pending-sends";
 import { conversationItems, queuedRows, type ConversationItem } from "@mobile/ui/conversation-items";
@@ -266,6 +272,7 @@ export function SessionDetailView({
   const hasShellTerminals = features?.shellTerminals === 1 && typeof app.api?.hasShellTerminals === "function";
   const hasIssuesPipeline = features?.issuesPipeline === 1 && typeof app.api?.hasIssuesPipeline === "function";
   const hasSwarmOrchestration = features?.swarmOrchestration === 1 && typeof app.api?.hasSwarmOrchestration === "function";
+  const team = useSessionTeam(app.api, sessionId, linked && hasSwarmOrchestration);
   const hasArtifacts = features?.artifacts === 1 && typeof app.api?.hasArtifacts === "function";
   const hasHostAdmin = features?.hostAdmin === 1 && typeof app.api?.hasHostAdmin === "function";
   const hasPreviewsSnapshots = features?.previewsSnapshots === 1 && typeof app.api?.hasPreviewsSnapshots === "function";
@@ -521,8 +528,7 @@ export function SessionDetailView({
     <MenuSheet testID="session-menu-sheet" visible={menuFor !== null} title={named} groups={menuGroups} onClose={() => setMenuFor(null)} />
     {hasSwarmOrchestration ? (
       <SessionSwarmRunPills
-        api={app.api}
-        sessionId={sessionId}
+        team={team}
         enabled={linked && hasSwarmOrchestration}
         onOpenSwarm={(swarmId) => {
           router.push({
@@ -819,10 +825,10 @@ export function SessionDetailView({
                 canDrive={canDrive}
                 connected={linked}
                 onCheckNow={
-                  summary?.botId && typeof app.api?.botsCheckInNow === "function"
+                  summary?.bot && typeof app.api?.botsCheckInNow === "function"
                     ? async () => {
                         const res = await app.api.botsCheckInNow({
-                          id: summary.botId!,
+                          id: summary.bot!.id,
                           ...(sessionCheckIn.id ? { checkInId: sessionCheckIn.id } : {}),
                           sessionId,
                         });
@@ -831,10 +837,10 @@ export function SessionDetailView({
                     : undefined
                 }
                 onCancel={
-                  summary?.botId && typeof app.api?.botsCheckInCancel === "function"
+                  summary?.bot && typeof app.api?.botsCheckInCancel === "function"
                     ? async () => {
                         const res = await app.api.botsCheckInCancel({
-                          id: summary.botId!,
+                          id: summary.bot!.id,
                           ...(sessionCheckIn.id ? { checkInId: sessionCheckIn.id } : {}),
                           sessionId,
                         });
@@ -884,6 +890,7 @@ export function SessionDetailView({
         hasArtifacts={hasArtifacts}
         hasSwarmOrchestration={hasSwarmOrchestration}
         hasVoiceDuplex={hasVoiceDuplex}
+        team={team}
         onSelectTab={select}
         tools={chatTools}
       />
@@ -970,7 +977,7 @@ const NO_CHAT_TOOLS: ChatTools = { find: null, turns: null, turnCount: 0, side: 
 const MAX_JUMP_BACKFILL_PAGES = 15;
 const MESSAGE_JUMP_HIGHLIGHT_MS = 3200;
 
-function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected, state, machine, epoch, answersQuestions, canDrive, deviceScope, hasComposerExtras, hasTranscriptTools, hasArtifacts, hasSwarmOrchestration, hasVoiceDuplex, onSelectTab, tools }: {
+function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected, state, machine, epoch, answersQuestions, canDrive, deviceScope, hasComposerExtras, hasTranscriptTools, hasArtifacts, hasSwarmOrchestration, hasVoiceDuplex, team, onSelectTab, tools }: {
   hostId: string;
   sessionId: string;
   tabId: string;
@@ -988,6 +995,7 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
   hasArtifacts: boolean;
   hasSwarmOrchestration: boolean;
   hasVoiceDuplex: boolean;
+  team: SessionTeam;
   onSelectTab?: (next: string) => void;
   /** Where the session's menu finds what this chat offers. */
   tools?: RefObject<ChatTools | null>;
@@ -1018,8 +1026,10 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
   const answeringAsk = useRef(false);
   const currentTab = app.sessions.find((item) => item.id === sessionId)?.tabs.find((tab) => tab.id === tabId);
   const tabStatus = currentTab?.status;
+  // A turn that failed ends too, though its warning keeps the chat waiting.
+  const tabEnded = !!currentTab && tabEndUnread(currentTab);
   const tabMarkedUnread = currentTab?.markedUnread;
-  const lastMarkedRef = useRef<{ identity: string; status: string | undefined } | null>(null);
+  const lastMarkedRef = useRef<{ identity: string; ended: boolean } | null>(null);
   useEffect(() => {
     if (!connected) {
       lastMarkedRef.current = null;
@@ -1027,12 +1037,12 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
     }
     const identity = `${sessionId}/${tabId}`;
     const entered = lastMarkedRef.current?.identity !== identity;
-    const completed = tabStatus === "completed" && lastMarkedRef.current?.status !== "completed";
-    lastMarkedRef.current = { identity, status: tabStatus };
-    if (entered || (completed && !tabMarkedUnread)) {
+    const justEnded = tabEnded && !lastMarkedRef.current?.ended;
+    lastMarkedRef.current = { identity, ended: tabEnded };
+    if (entered || (justEnded && !tabMarkedUnread)) {
       void app.api.markRead(sessionId, tabId).catch(() => {});
     }
-  }, [app.api, connected, sessionId, tabId, tabStatus, tabMarkedUnread]);
+  }, [app.api, connected, sessionId, tabId, tabEnded, tabMarkedUnread]);
   // Evict heavy transcript events from in-memory map on unmount; disk transcript-cache reloads them fast.
   useEffect(() => () => { evictConversationKey(`${stateKey}:events`); }, [stateKey]);
   // Whether this connection's watcher read the Mac's history to its end: only then is a compaction shown as running (#644).
@@ -1175,8 +1185,17 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
     const extra = queuedRows(queue, transcript.pendingAsks.length > 0).concat(connected && !caughtUp ? [] : pendingSendRows(pendingSends, queue, connected));
     return extra.length ? history.concat(extra) : history;
   }, [history, queue, pendingSends, connected, caughtUp, transcript.pendingAsks.length]);
-  const activeSteps = useMemo(() => latestTurnSteps(transcript.turns), [transcript.turns]);
-  const status = useMemo(() => statusLineState({ transcript, events, tabStatus }), [events, tabStatus, transcript]);
+  const goesOn = useTabGoesOn(app.sessions, sessionId, tabId);
+  const said = useMemo(() => statusLineState({ transcript, events, tabStatus, goesOn }), [events, goesOn, tabStatus, transcript]);
+  const branch = app.sessions.find((item) => item.id === sessionId)?.rowStatus;
+  const progress = useChatProgress({ transcript, tabId, phase: progressPhase(said), branch, team });
+  const unfinished = said?.kind === "done" && !progress?.scope && !progress?.earlier && openSteps(progress).length > 0;
+  // The agent ended its turn with steps of its own still open: a person may ask it to go on. The message is named after
+  // that turn, so a second tap after a lost reply is the same message and reaches the agent once.
+  const endedAt = transcript.turns.findLast((turn) => turn.completed)?.completed?.ts;
+  const continueId = said?.kind === "done" && endedAt && canDrive && available && connected && !queue.length && !pendingSends.length && offersContinue(progress, transcript)
+    ? `continue-${tabId}-${Date.parse(endedAt)}`.replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 128) : null;
+  const status = useMemo(() => unfinished && said?.kind === "done" ? { ...said, open: true } : said, [said, unfinished]);
 
   // PRO-631 Transcript Tools (ChatFind, Prompt map, Side question, Checkpoints/Reset/Fork, Media Preview).
   const [promptMapOpen, setPromptMapOpen] = useState(false);
@@ -1673,7 +1692,8 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
     hasVoiceDuplex={hasVoiceDuplex}
     agentLabel={agentLabel}
     readAloud={readAloud}
-    activeSteps={activeSteps}
+    progress={progress}
+    continueId={continueId}
     onQueuedSend={recordQueued}
     onHeightChange={setComposerHeight}
     onNotePosted={addNote}
@@ -1687,7 +1707,7 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
  * re-render `ChatPane` or `TranscriptList`. Draft writes to `AsyncStorage`
  * are debounced and flushed on unmount.
  */
-const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stateKey, available, connected, state, harness, status, events, asks, composerHeight, canDrive, deviceScope, hasComposerExtras, hasVoiceDuplex, agentLabel, readAloud, activeSteps, onQueuedSend, onHeightChange, onNotePosted, onOpenTab, onSendingChange }: {
+const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stateKey, available, connected, state, harness, status, events, asks, composerHeight, canDrive, deviceScope, hasComposerExtras, hasVoiceDuplex, agentLabel, readAloud, progress, continueId, onQueuedSend, onHeightChange, onNotePosted, onOpenTab, onSendingChange }: {
   hostId: string;
   sessionId: string;
   tabId: string;
@@ -1706,7 +1726,9 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   hasVoiceDuplex: boolean;
   agentLabel: string;
   readAloud: ReturnType<typeof useReadAloud>;
-  activeSteps: { turnKey: string; steps: RunningStepItem[]; active: boolean } | null;
+  progress: Progress | null;
+  /** The id "Continue" is sent under; `null` where it is not offered. */
+  continueId: string | null;
   onQueuedSend(entry: PendingQueuedSend): Promise<void>;
   onHeightChange(height: number): void;
   onNotePosted(note: ChatNote): void;
@@ -1714,6 +1736,8 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   onSendingChange(sending: boolean): void;
 }) {
   const app = useApp();
+  // Cut off and about to go on, it has no turn to interrupt: only ending the session takes that away.
+  const goesOn = useTabGoesOn(app.sessions, sessionId, tabId);
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
   const tabBarInset = useTabBarInset();
@@ -1931,6 +1955,22 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
     void duplexVoice.transport.sendPcmFrame(new Uint8Array(2), { isFinal: true });
   };
 
+  /** "Continue": `id` names the turn it follows, so the agent gets it once. */
+  const goOn = async (id: string) => {
+    if (sending || sendInFlight.current) return;
+    sendInFlight.current = true;
+    setSending(true);
+    setSendFailure(null);
+    try {
+      const sent = await app.api.sendSession(tabId, CONTINUE_PROMPT, [], id);
+      if (!sent.sent) setSendFailure({ message: sent.message });
+    } catch (error) {
+      setSendFailure({ message: screenMessage(error, "The agent could not be asked to continue.") });
+    } finally {
+      sendInFlight.current = false;
+      setSending(false);
+    }
+  };
   /** `released`: the held message, now that the phone is connected (from this screen or from the app, if it was left). */
   const send = async (released = false) => {
     if (!available) return;
@@ -2491,12 +2531,11 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
           </Pressable>
         </View>
       ) : null}
-      {/* Pinned collapsible tasks checklist above the composer, mirroring desktop's running steps panel. */}
-      {activeSteps ? (
-        <ComposerStepsPanel turnKey={activeSteps.turnKey} steps={activeSteps.steps} active={activeSteps.active} />
-      ) : null}
+      {/* What is done, open and next, as the desktop's standing line says it. */}
+      <ProgressLine key={stateKey} progress={progress} chatKey={stateKey} stateBelow={connected && !!status}
+        action={continueId ? <Button label="Continue" kind="secondary" size="small" disabled={sending} onPress={() => void goOn(continueId)} /> : null} />
       {/* What the agent is doing now, right under the latest card and over the composer (22.03). Not connected, the line would only repeat what was true when the phone last heard: it goes, and the connection says why (22.01). */}
-      {connected ? <StatusLine state={status} onStop={controls && !isViewer ? controls.interrupt : undefined} onStopSession={isViewer ? undefined : stopSession} stopping={!!controls?.working} /> : null}
+      {connected ? <StatusLine state={status} onStop={controls && !isViewer ? (goesOn ? controls.stop : controls.interrupt) : undefined} onStopSession={isViewer ? undefined : stopSession} stopping={!!controls?.working} /> : null}
       {/* PRO-642: Active Full-Duplex Voice Mode bar (phases, waveform, barge-in, PTT, recovery). */}
       {hasVoiceDuplex && canDrive ? (
         <VoiceModeBar

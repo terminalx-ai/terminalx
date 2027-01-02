@@ -39,8 +39,11 @@ const STOP_LATE_WITHIN_HOURS: i64 = 1;
 const WAKE_RETRY_AFTER: [Duration; 3] = [Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(120)];
 /// After a start, how long agents that outlived it are given to be known as running again.
 const SETTLE_AFTER: Duration = Duration::from_secs(20);
-/// How much longer it waits to hear which turns go on by themselves, for which transcripts are read.
-const TAKEN_UP_WITHIN: Duration = Duration::from_secs(60);
+/// How long a cloud workspace's runtime waits to be told its members before it judges whose turns were cut off.
+pub(crate) const MEMBERS_KNOWN_WITHIN: Duration = Duration::from_secs(300);
+/// How much longer it waits to hear which turns go on by themselves: for the members, then a minute
+/// in which transcripts are read.
+const TAKEN_UP_WITHIN: Duration = Duration::from_secs(MEMBERS_KNOWN_WITHIN.as_secs() + 60);
 /// A message that ends a cut-off turn's timer starts a turn itself. Has none begun by then, it went nowhere.
 const MESSAGE_STARTS_WITHIN: Duration = Duration::from_secs(60);
 /// How long an agent that is being stopped may count as busy for it.
@@ -3284,7 +3287,7 @@ pub fn on_turn_completed(
         // Whether a lost connection is the end of the turn is being found out.
         auto_resume.wait_until_decided(&sid, &tid);
         if let Err(err) = host.on_turn_finished(&sid, &tid, outcome) {
-            log::warn!("swarm on_turn_completed failed for {sid}/{tid}: {err:#}");
+            log::warn!("swarm on_turn_completed failed for tab {tid}: {err:#}");
         }
     });
 }
@@ -4438,7 +4441,7 @@ mod tests {
         .unwrap_err();
         assert!(
             err.contains("could not be resolved") || err.contains("does not exist"),
-            "unexpected error: {err}"
+            "it has to say that the folder is not there"
         );
     }
 

@@ -3411,20 +3411,32 @@ impl ControlService {
     }
 
     /// For a wait that asked for it (`withReply`): what the agent said when its turn ended, so that the one who waited
-    /// need not ask again. `share` tabs answer the same call.
+    /// need not ask again. Of a turn that failed, the words of the agent or its service for why. `share` tabs answer
+    /// the same call.
     fn add_reply(&self, answer: &mut Value, end: WaitEnd, params: &Value, target: &Target, share: usize) {
         const LIMIT: usize = 12_000;
-        if params["withReply"] != true || !matches!(end, WaitEnd::Stop | WaitEnd::Stopped) {
+        if params["withReply"] != true || !matches!(end, WaitEnd::Stop | WaitEnd::Stopped | WaitEnd::Recovery(_)) {
             return;
         }
         let Ok((tail_events, has_more_older)) = self.manager.load_events_recent_turns(&target.session.id, &target.tab.id, 2) else { return };
-        let reply = if !has_more_older || tail_has_complete_deciding_turn(&tail_events) {
-            crate::worker_report::last_reply(&tail_events, LIMIT / share.max(1))
+        let failed = matches!(end, WaitEnd::Recovery(_));
+        // Why a turn failed stands at its end alone; what it said before may begin further up.
+        let enough = if failed {
+            tail_events.iter().any(|event| event.subagent.is_none() && matches!(event.payload, crate::events::Payload::TurnCompleted { .. }))
+        } else {
+            tail_has_complete_deciding_turn(&tail_events)
+        };
+        let events = if !has_more_older || enough {
+            tail_events
         } else {
             let Ok(events) = self.manager.load_events(&target.session.id, &target.tab.id) else { return };
-            crate::worker_report::last_reply(&events, LIMIT / share.max(1))
+            events
         };
-        if let Some((reply, more)) = reply {
+        if failed {
+            if let Some(words) = crate::worker_report::why_it_failed(&events) { answer["reply"] = json!(words); }
+            return;
+        }
+        if let Some((reply, more)) = crate::worker_report::last_reply(&events, LIMIT / share.max(1)) {
             answer["reply"] = json!(reply);
             if more {
                 answer["replyShortened"] = json!(true);
@@ -6545,6 +6557,9 @@ fn wait_end(view: &WaitView) -> Option<WaitEnd> {
     if view.asks {
         return Some(WaitEnd::Permission);
     }
+    if view.goes_on {
+        return None;
+    }
     if view.status == TabStatus::Waiting {
         return Some(view.recovery.map_or(WaitEnd::Terminal, WaitEnd::Recovery));
     }
@@ -6553,7 +6568,11 @@ fn wait_end(view: &WaitView) -> Option<WaitEnd> {
         return None;
     }
     match view.status {
+        // A chat over pipes leaves no warning for a general failure, and its turn has not ended well for that.
+        TabStatus::Completed if view.failed => Some(WaitEnd::Recovery(view.recovery.unwrap_or(RecoveryKind::Failed))),
         TabStatus::Completed => Some(WaitEnd::Stop),
+        // A failed turn somebody looked at: the tab rests, and the error it stopped on stands.
+        TabStatus::Idle if view.recovery.is_some() => view.recovery.map(WaitEnd::Recovery),
         TabStatus::Idle if !view.running => Some(WaitEnd::Stopped),
         _ => None,
     }
@@ -6564,6 +6583,9 @@ fn wait_end(view: &WaitView) -> Option<WaitEnd> {
 /// with its agent running is in none.
 pub(crate) fn open_turn(view: &WaitView) -> Option<crate::worker_report::OpenTurn> {
     use crate::worker_report::OpenTurn;
+    if view.goes_on && !view.asks {
+        return Some(OpenTurn::Working);
+    }
     if view.asks || view.status == TabStatus::Waiting {
         return Some(OpenTurn::Waiting);
     }
@@ -7055,7 +7077,10 @@ mod tests {
     #[test]
     fn a_report_is_not_read_while_its_tabs_turn_is_open() {
         use crate::worker_report::OpenTurn;
-        let view = |status, asks, queued, running| WaitView { status, asks, recovery: None, queued, running };
+        let view = |status, asks, queued, running| WaitView { status, asks, recovery: None, queued, running, goes_on: false, failed: false };
+        let soon = WaitView { goes_on: true, ..view(TabStatus::Waiting, false, false, true) };
+        assert_eq!(open_turn(&soon), Some(OpenTurn::Working), "it goes on by itself");
+        assert_eq!(open_turn(&WaitView { asks: true, ..soon }), Some(OpenTurn::Waiting));
         assert_eq!(open_turn(&view(TabStatus::InProgress, false, false, true)), Some(OpenTurn::Working));
         assert_eq!(open_turn(&view(TabStatus::Completed, false, true, true)), Some(OpenTurn::Working), "a prompt behind the turn starts as it ends");
         assert_eq!(open_turn(&view(TabStatus::Waiting, false, false, true)), Some(OpenTurn::Waiting));
@@ -10651,8 +10676,9 @@ mod tests {
 
     #[test]
     fn wait_says_permission_only_for_a_request_someone_can_answer() {
-        let view = |status, asks, recovery, queued, running| WaitView { status, asks, recovery, queued, running };
+        let view = |status, asks, recovery, queued, running| WaitView { status, asks, recovery, queued, running, goes_on: false, failed: false };
         let failed = Some(RecoveryKind::Failed);
+        let lost = view(TabStatus::Waiting, false, Some(RecoveryKind::Disconnected), false, true);
         for (seen, expected) in [
             // A request held for an answer, whatever else the tab is doing.
             (view(TabStatus::Waiting, true, None, false, true), Some(WaitEnd::Permission)),
@@ -10662,9 +10688,18 @@ mod tests {
             (view(TabStatus::Waiting, false, Some(RecoveryKind::SignedOut), false, true), Some(WaitEnd::Recovery(RecoveryKind::SignedOut))),
             // A prompt behind the error goes nowhere until it is dealt with.
             (view(TabStatus::Waiting, false, failed, true, true), Some(WaitEnd::Recovery(RecoveryKind::Failed))),
+            // Looked at since: the chat rests, and its error still stands.
+            (view(TabStatus::Idle, false, failed, false, true), Some(WaitEnd::Recovery(RecoveryKind::Failed))),
             // Waiting on the agent's own terminal prompt: said, without a request to look for.
             (view(TabStatus::Waiting, false, None, false, true), Some(WaitEnd::Terminal)),
             (view(TabStatus::Waiting, false, None, true, true), Some(WaitEnd::Terminal)),
+            // Cut off: it needs nobody while it is about to go on by itself, but for what it asks.
+            (WaitView { goes_on: true, ..lost }, None),
+            (WaitView { goes_on: true, asks: true, ..lost }, Some(WaitEnd::Permission)),
+            (lost, Some(WaitEnd::Recovery(RecoveryKind::Disconnected))),
+            // Over pipes a general failure leaves no warning: its turn failed all the same.
+            (WaitView { failed: true, ..view(TabStatus::Completed, false, None, false, true) }, Some(WaitEnd::Recovery(RecoveryKind::Failed))),
+            (WaitView { failed: true, ..view(TabStatus::Completed, false, None, true, true) }, None),
             (view(TabStatus::InProgress, false, None, false, true), None),
             (view(TabStatus::Completed, false, None, false, true), Some(WaitEnd::Stop)),
             // The prompt sent behind the turn that just ended has not started yet.
@@ -11942,6 +11977,58 @@ mod tests {
             let mut expected = service.report_of(sid, tid, &service.manager.load_events(sid, tid).unwrap());
             expected["title"] = row["title"].clone();
             assert_eq!(row, &expected, "sessions_reports mismatch for {sid}");
+        }
+    }
+
+    /// Only the end of a long log is read for it. The reason must be the one the whole log gives, also where that
+    /// short read has no end of a turn in it.
+    #[test]
+    fn a_wait_says_why_a_turn_failed_however_long_its_log_is() {
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let project = projects::add(dir.path().to_str().unwrap()).unwrap();
+        let (service, _sink) = headless_service();
+        const WHY: &str = "API Error: 400 The request was refused.";
+        let turn = |n: usize, end: Value| vec![
+            json!({"type": "user_message", "text": format!("Task {n}")}),
+            json!({"type": "turn_started"}),
+            json!({"type": "assistant_text", "text": format!("Answer {n}")}),
+            end,
+        ];
+        let ok = || json!({"type": "turn_completed", "status": "ok"});
+        let failed = || json!({"type": "turn_completed", "status": "error", "detail": WHY});
+        let before = || (0..10).flat_map(|n| turn(n, ok())).collect::<Vec<_>>();
+        // (what the log ends with, whether the short read has the end of the turn, what is said)
+        let mut long_turn = turn(10, failed());
+        drop(long_turn.splice(2..2, (0..650).map(|n| json!({"type": "status", "text": format!("step {n}")}))));
+        let sent_since = [json!({"type": "user_message", "text": "Try again"}), json!({"type": "user_message", "text": "Are you there?"})];
+        let cases = [
+            ("the last of many turns", turn(10, failed()), true, Some(WHY)),
+            ("a turn longer than the short read", long_turn, true, Some(WHY)),
+            ("messages sent since, which it never took", [turn(10, failed()), sent_since.to_vec()].concat(), false, Some(WHY)),
+            ("a turn that failed without a word", turn(10, json!({"type": "turn_completed", "status": "error"})), true, None),
+        ];
+        for (label, end, short_has_it, said) in cases {
+            let session = crate::session_ops::create_session_entry(serde_json::from_value(json!({
+                "projectPath": project.path, "useWorktree": false, "title": label, "tab": {"harness": "codex"},
+            })).unwrap()).unwrap();
+            let tab = session.tabs[0].id.clone();
+            let log = crate::store::log_path(&session.id, &tab).unwrap();
+            for (at, payload) in before().into_iter().chain(end).enumerate() {
+                let seq = at + 1;
+                let event = json!({"id": format!("e{seq}"), "sessionId": session.id, "tabId": tab, "harness": "codex", "seq": seq, "ts": "2026-11-10T10:00:00.000Z", "payload": payload});
+                crate::store::append_line(&log, &event.to_string()).unwrap();
+            }
+            let (short, more) = service.manager.load_events_recent_turns(&session.id, &tab, 2).unwrap();
+            let has_end = short.iter().any(|event| matches!(event.payload, crate::events::Payload::TurnCompleted { .. }));
+            assert_eq!((more, has_end), (true, short_has_it), "{label}: the log is not what this case is about");
+
+            let target = resolve_target(&session.id).unwrap();
+            let mut answer = json!({});
+            service.add_reply(&mut answer, WaitEnd::Recovery(RecoveryKind::Failed), &json!({"withReply": true}), &target, 1);
+            // Never the answer of the turn before it, nor what this one said before it failed.
+            assert_eq!(answer, said.map_or(json!({}), |why| json!({"reply": why})), "{label}");
+            assert_eq!(said.map(str::to_owned), crate::worker_report::why_it_failed(&service.manager.load_events(&session.id, &tab).unwrap()), "{label}");
         }
     }
 

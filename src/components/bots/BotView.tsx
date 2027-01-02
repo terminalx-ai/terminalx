@@ -1,3 +1,4 @@
+import { goesOnByItself, tabNeedsPerson } from "@terminalx/portable/goesOn";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeftRight,
@@ -55,7 +56,7 @@ import {
   useNeedsYouError,
   useOpeningItem,
 } from "@/lib/botItems";
-import { heldLine, pausedBySentence, usePauseHeld } from "@/lib/botPause";
+import { heldLine, pausedBySentence, usePauseHeld, wasSentence } from "@/lib/botPause";
 import { dismissResume, reloadBots, resumeBot, useBotStore } from "@/lib/bots";
 import { clearBotInspectorRequest, showBotsTeam, useBotInspectorRequest, type BotInspectorTab } from "@/lib/botsPage";
 import { runQuestionsIn } from "@/lib/botRuns";
@@ -257,33 +258,36 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
   const planned = open ? runQuestionsIn(botItems?.items ?? [], open.id, !!open.bot?.home, chats).map((item) => item.number) : [];
   const bandEntries = askingEntries.filter((entry) => (entry.kind === "item" ? !planned.includes(entry.item.number) : entry.sessionId !== openId || entry.tabId !== openTab));
 
+  const pause = bot.paused && (
+    <PausedBanner
+      bot={bot}
+      busy={busy}
+      onResume={() => act(() => resumeBot(bot.id))}
+      onDismiss={() => act(() => dismissResume(bot.id))}
+    />
+  );
+  // One limit and one scroller for all that stands above the chat: each part with a limit of its own was cut to a strip
+  // with no whole line in it in a small window or at a large zoom, and several together covered the message box. What is
+  // left out is a composer whose controls wrap to two rows and the Latest button above it (15rem). The 6rem keep a first
+  // part readable where that leaves nothing. With nothing to say it has no height and no line.
   const notices = (
-    <>
+    <div className="flex max-h-[max(6rem,min(55%,calc(100%-15rem)))] shrink-0 flex-col overflow-y-auto scrollbar-thin empty:hidden" data-testid="bot-notices">
       {failure && <FailureStrip failure={failure} onDismiss={() => setFailure(null)} onFailed={(message) => setFailure({ ...failure, message })} />}
       {open && homeError !== null && <FailureStrip failure={{ message: `The home chat could not be opened: ${homeError}`, retry: openHomeAgain }} />}
-      {bot.paused && (
-        <PausedBanner
-          bot={bot}
-          busy={busy}
-          onResume={() => act(() => resumeBot(bot.id))}
-          onDismiss={() => act(() => dismissResume(bot.id))}
-        />
-      )}
+      {/* What waits for an answer first: in a small window the rest is scrolled to. */}
+      {bot.resumeRequest && pause}
       {bandEntries.length > 0 && <NeedsYouTopBar bot={bot} entries={bandEntries} onInspectItem={showItem} />}
-      {open && (
-        <ErrorBoundary label="what stands above the chat" resetKey={open.id}>
-          <HandoffStrip bot={bot} chatId={open.id} />
-          <RunPlanCards bot={bot} chatId={open.id} chats={chats} />
-        </ErrorBoundary>
-      )}
-    </>
+      {open && <ErrorBoundary label="the run's plan" resetKey={open.id}><RunPlanCards bot={bot} chatId={open.id} chats={chats} /></ErrorBoundary>}
+      {!bot.resumeRequest && pause}
+      {open && <ErrorBoundary label="the hand-offs" resetKey={open.id}><HandoffStrip bot={bot} chatId={open.id} /></ErrorBoundary>}
+    </div>
   );
   const place = <BotPlaceName bot={bot} chat={open} onError={onMenuError} />;
   // Beside the chat's title, so it is that chat's: what the bot does elsewhere is on its row in the sidebar.
-  const inChat = (status: string) => !!open?.tabs.some((tab) => tab.status === status);
+  const inChat = (says: (tab: SessionEntry["tabs"][number]) => boolean) => !!open?.tabs.some(says);
   const state = bot.paused ? <ChatState tone="neutral">Paused</ChatState>
-    : inChat("waiting") ? <ChatState tone="attention">Waiting for you</ChatState>
-      : inChat("in_progress") ? <ChatState tone="working">Working</ChatState>
+    : inChat((tab) => tabNeedsPerson(tab)) ? <ChatState tone="attention">Waiting for you</ChatState>
+      : inChat((tab) => tab.status === "in_progress" || goesOnByItself(tab)) ? <ChatState tone="working">Working</ChatState>
         : waitingOnCheckin ? <ChatState tone="neutral" testId="bot-header-waiting">Waiting</ChatState> : null;
   const actions = <NewChatButton bot={bot} busy={busy} onNewChat={newChat} />;
 
@@ -481,8 +485,9 @@ function BotPlaceName({ bot, chat, onError }: { bot: Bot; chat: SessionEntry | n
   const source: BotSessionSource = chat ? botSessionSource(chat) : "home";
   const { label, icon: SourceIcon } = SOURCE_META[source];
   return (
-    // As wide as the name needs, up to its share: the chat's title is what gets shorter beside it.
-    <span className="flex max-w-[60%] shrink-0 items-center gap-1.5" data-testid="bot-header">
+    // As wide as the name needs, up to its share: the chat's title is what gets shorter beside it. Once only a few letters
+    // of that are left (SessionView keeps them), the name gives way too, and in the tightest header its picture stands for it.
+    <span className="flex max-w-[60%] min-w-16 shrink items-center gap-1.5 @max-[430px]/session-header:min-w-0 @max-[430px]/session-header:shrink-0" data-testid="bot-header">
       <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} size="xs" paused={!!bot.paused} className="size-5 shrink-0" />
       <BotMenu
         bot={bot}
@@ -491,12 +496,12 @@ function BotPlaceName({ bot, chat, onError }: { bot: Bot; chat: SessionEntry | n
         onDeleted={() => showBotsTeam(true)}
         trigger={
           <button type="button" title={`More for ${bot.name}`} className="-mx-1 flex h-6 min-w-0 items-center gap-1 rounded-md px-1 text-muted-foreground outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 data-[state=open]:bg-surface-hover data-[state=open]:text-foreground" data-testid="bot-menu">
-            <span className="truncate">{bot.name}</span>
+            <span className="truncate @max-[430px]/session-header:sr-only">{bot.name}</span>
             <ChevronDown aria-hidden className="size-3 shrink-0 text-faint" />
           </button>
         }
       />
-      {chat && <span aria-hidden className="shrink-0 text-faint">/</span>}
+      {chat && <span aria-hidden className="shrink-0 text-faint @max-[430px]/session-header:hidden">/</span>}
       {chat && source !== "home" && source !== "chat" && (
         <span role="img" aria-label={`From ${label}`} title={label} className="flex shrink-0 text-muted-foreground" data-testid="bot-header-source" data-source={source}><SourceIcon aria-hidden className="size-3.5" /></span>
       )}
@@ -595,7 +600,8 @@ function NeedsYouTopBar({
       role="region"
       aria-label="Needs you"
       data-testid="bot-needs-you-bar"
-      className="@container/needs-you flex max-h-[min(45%,calc(100%-16rem))] shrink-0 flex-col gap-2 overflow-y-auto border-b border-hairline px-4 py-2 scrollbar-thin [@media(max-height:600px)]:max-h-[30%]"
+      // Its height is the band's around it, where everything above the chat scrolls as one.
+      className="@container/needs-you flex shrink-0 flex-col gap-2 border-b border-hairline px-4 py-2"
     >
       <div className={cn("flex min-w-0 items-center gap-2", collapsed ? "flex-nowrap" : "flex-wrap @min-[30rem]/needs-you:flex-nowrap")}>
         {/* Disclosure trigger comes first in DOM so keyboard Tab order matches visual order at every width. */}
@@ -646,7 +652,7 @@ function PausedBanner({ bot, busy, onResume, onDismiss }: { bot: Bot; busy: bool
   const bots = useBotStore().bots;
   const held = usePauseHeld();
   const by = pausedBySentence([bot], bots);
-  const was = bot.paused?.stopped?.was;
+  const was = wasSentence(bot, held);
   const holding = heldLine(bot, held);
   return (
     <div
@@ -664,7 +670,7 @@ function PausedBanner({ bot, busy, onResume, onDismiss }: { bot: Bot; busy: bool
         ) : (
           <>
             <span className="font-medium text-foreground">Paused.</span> <span data-testid="bot-paused-by">{by}</span>
-            {was && was !== "was quiet" ? ` It ${was}.` : ""}
+            {was && ` ${was}`}
             {holding !== "Nothing held" ? <span data-testid="bot-paused-held"> {holding}.</span> : null} It still answers you here, but changes and starts nothing until you resume it.
           </>
         )}

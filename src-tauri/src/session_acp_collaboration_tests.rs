@@ -322,11 +322,12 @@ fn provider_acp_collaboration_real_approval_new_deny_survives_old_allow_attempt(
     // Read-only/request delivery is association-scoped, rather than fenced by
     // the previous prompt's Drive permit. This fixture owns the exact child.
     adapter.handle(&ask);
+    let asked = adapter.ask_id(&json!(77));
     let approval = |attempt: &str| policy.operation(&wire.binding, "explicit", RequiredAction::Approve,
-        Correlation::Approval { ask_id: "acp:77".into(), provider_request: "77".into(), attempt: attempt.into() });
-    let allow = adapter.answer_carried("acp:77", "allow", approval("allow-1")).unwrap();
+        Correlation::Approval { ask_id: asked.clone(), provider_request: "77".into(), attempt: attempt.into() });
+    let allow = adapter.answer_carried(&asked, "allow", approval("allow-1")).unwrap();
     adapter.defer_carried(allow);
-    let deny = adapter.answer_carried("acp:77", "deny", approval("deny-2")).unwrap();
+    let deny = adapter.answer_carried(&asked, "deny", approval("deny-2")).unwrap();
     let stale = adapter.take_deferred_carried().pop().unwrap();
     assert!(!adapter.answer_current(&stale.context));
     assert_eq!(wire.send(&stale), Attempt::Withdrawn);

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { tabNeedsPerson } from "@terminalx/portable/goesOn";
 import { MessageCircleQuestion } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { askChoices, askClamp, askOpens, askSubject, askTitle, openAskKey, sendAnswer, useOpenWait, type AskChoice } from "@/components/dashboard/askInPlace";
@@ -107,7 +108,7 @@ export function AskNotice({ notice, session, onScreen }: { notice: Notice; sessi
     else if (late) releaseNotice(notice.id);
     else if (notice.stays && !underWay) {
       // Answered in the chat, on the phone or in another window. Still waiting without a request: its log is being read.
-      if (tab?.status === "waiting") releaseNotice(notice.id);
+      if (tab && tabNeedsPerson(tab)) releaseNotice(notice.id);
       else dismissNotice(notice.id);
     }
   }, [onScreen, waiting, late, underWay, notice.id, notice.stays, tab?.status]);

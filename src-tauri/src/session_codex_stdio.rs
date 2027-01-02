@@ -58,6 +58,18 @@ impl std::fmt::Display for UnsupportedCommand {
 
 impl std::error::Error for UnsupportedCommand {}
 
+/// The connection is over and its Codex is being ended: the next message
+/// starts another. Nothing new failed, so no second warning is raised.
+#[derive(Debug)]
+pub(super) struct Ended;
+
+impl std::fmt::Display for Ended {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Codex's connection ended and is being cleared away. Send this again in a moment.")
+    }
+}
+impl std::error::Error for Ended {}
+
 /// Refuse only the extra request; accepted queue entries and the turn survive.
 #[derive(Debug)]
 pub(super) struct QueueFull;
@@ -239,8 +251,9 @@ pub(super) fn in_workspace() -> bool {
 /// user's own `~/.codex` is left as it was (#705).
 ///
 /// Only an answer is kept, so a Codex that was too slow is asked again. The
-/// question ends early once `cancel` is set.
-fn codex_version(program: &Path, patience: Duration, cancel: &AtomicBool) -> std::result::Result<String, NoVersion> {
+/// question ends early once `cancel` is set. With no `patience`, only what is
+/// known already.
+fn codex_version(program: &Path, patience: Option<Duration>, cancel: &AtomicBool) -> std::result::Result<String, NoVersion> {
     use std::collections::HashMap;
     use std::sync::LazyLock;
     use std::time::SystemTime;
@@ -264,10 +277,13 @@ fn codex_version(program: &Path, patience: Duration, cancel: &AtomicBool) -> std
         }
     }
 
+    let patience = patience.ok_or(NoVersion::Silent)?;
     let mut probe = crate::binpath::command_for(program);
     probe.arg("--version").env("PATH", crate::binpath::login_path());
     if workspace { probe.env("CODEX_HOME", codex::home::native_root().map_err(|_| NoVersion::Refused)?); }
-    let version = crate::git::output_within_until(probe, patience, cancel).map_err(|error| match error {
+    let answer = crate::git::output_within_until(probe, patience, cancel);
+    SILENT.note(program, matches!(answer, Err(crate::git::RunError::TimedOut)));
+    let version = answer.map_err(|error| match error {
         crate::git::RunError::TimedOut => NoVersion::Silent,
         _ => NoVersion::Refused,
     })?;
@@ -291,9 +307,17 @@ enum NoVersion {
     Refused,
 }
 
-/// How long Codex has for its version while the engine is being chosen. That
-/// is done under admission, which every other tab's sends and starts wait for.
+/// Who left its version unsaid when it was asked ahead ([`SessionManager::admit`]).
+static SILENT: codex::Silent = codex::Silent::new();
+
+/// How long Codex has for its version while a message or start waits for the
+/// engine to be chosen.
 const CHOOSING: Duration = Duration::from_secs(5);
+/// How long a message waits for the end of a Codex that has exited, before
+/// what keeps it open is ended.
+const ENDED_WITHIN: Duration = Duration::from_secs(2);
+/// The same once every other tab waits too.
+const ENDED_UNDER_ADMISSION: Duration = Duration::from_millis(100);
 /// How long it has when it is started, on a thread that holds nothing up.
 const STARTING: Duration = Duration::from_secs(20);
 
@@ -305,10 +329,12 @@ fn patience(limit: Duration) -> Duration {
 
 /// Whether the installed Codex can serve the app-server connection, or `None`
 /// when it did not say in time.
-/// Reuses `codex_version`'s `(path, mtime, len, workspace)` cache.
-fn codex_serves() -> Option<bool> {
+/// Reuses `codex_version`'s `(path, mtime, len, workspace)` cache. Asked again
+/// `ahead` of admission, and under it only what was not asked a moment ago.
+fn codex_serves(ahead: bool) -> Option<bool> {
     let Some(program) = crate::binpath::resolve("codex") else { return Some(false) };
-    match codex_version(&program, patience(CHOOSING), &AtomicBool::new(false)) {
+    let patience = (ahead || !SILENT.lately(&program)).then(|| patience(CHOOSING));
+    match codex_version(&program, patience, &AtomicBool::new(false)) {
         Ok(version) => Some(codex::stdio::supported(&version)),
         Err(NoVersion::Refused) => Some(false),
         Err(NoVersion::Silent) => None,
@@ -337,10 +363,10 @@ impl SessionManager {
     /// than the app server's minimum, or missing. One that only did not answer
     /// in time stays: its start asks again, with more patience, and a move to
     /// the terminal is for good. Decided at its first launch,
-    /// so an update since the tab was made is followed, and under admission
-    /// like the terminal engine's own `--help` probe. Says whether it moved.
-    /// Runs the multi-second CLI probe outside `Mutex<TabRuntime>` so other
-    /// readers (`running_agents`, `delete_session`) never stall on it.
+    /// so an update since the tab was made is followed, and under admission,
+    /// for which [`Self::admit`] asked Codex already. Says whether it moved.
+    /// Not under `Mutex<TabRuntime>`, so other readers (`running_agents`,
+    /// `delete_session`) never stall on it.
     pub(super) fn codex_stdio_falls_back_unlocked(&self, rt_arc: &Arc<Mutex<TabRuntime>>, tab: &TabEntry) -> Result<bool> {
         let (first_launch, session_id, tab_id) = {
             let rt = rt_arc.lock().unwrap();
@@ -348,13 +374,45 @@ impl SessionManager {
                 && matches!(rt.engine, Engine::None) && rt.child.is_none();
             (first, rt.session_id.clone(), rt.tab_id.clone())
         };
-        if !first_launch || codex_serves() != Some(false) { return Ok(false); }
+        if !first_launch || codex_serves(false) != Some(false) { return Ok(false); }
         index::update_tab(&session_id, &tab_id, |tab| {
             if selected(tab) && tab.provider_session_id.is_none() { tab.transport = AgentTransport::Pty; }
             Ok(())
         })?;
         if let Ok(session) = index::get(&session_id) { self.sink.emit("session_updated", &session); }
         Ok(true)
+    }
+
+    /// Admission for a message or start that may launch this tab's agent.
+    /// Every other tab's wait for it, so what Codex has to say of itself, to
+    /// choose the engine or to start it in the terminal, is asked first: one
+    /// that does not answer keeps only its own tab waiting. So does one that
+    /// has just ended.
+    pub(crate) fn admit(&self, session_id: &str, tab_id: &str) -> crate::issue_pipeline::admission::Admitted {
+        self.ask_codex_ahead(session_id, tab_id);
+        self.settle_ended_codex_ahead(session_id, tab_id);
+        crate::issue_pipeline::admission::lock_for(session_id, tab_id)
+    }
+
+    /// [`Self::settle_ended_codex`], before admission is taken.
+    pub(crate) fn settle_ended_codex_ahead(&self, session_id: &str, tab_id: &str) {
+        let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
+        if let Some(rt_arc) = runtime { self.settle_ended_codex(&rt_arc, true); }
+    }
+
+    /// Nothing is asked for an agent that runs, or whose thread is resumed on
+    /// native Codex: that start asks by itself, and holds nothing up.
+    pub(crate) fn ask_codex_ahead(&self, session_id: &str, tab_id: &str) {
+        let Ok(entry) = index::get(session_id) else { return };
+        let Some(tab) = entry.tab(tab_id).filter(|tab| tab.harness == "codex") else { return };
+        let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
+        if runtime.is_some_and(|rt| match &rt.lock().unwrap().engine {
+            Engine::Cli(cli) => self.terminals.is_running(&cli.pane_id),
+            Engine::CodexStdio(_) => true,
+            _ => false,
+        }) { return; }
+        if selected(tab) && (tab.provider_session_id.is_some() || tab.fork_from.is_some() || codex_serves(true) != Some(false)) { return; }
+        codex::pty::Launcher::ask_ahead();
     }
 
     pub(super) fn refuse_codex_stdio_operation(&self, session: &str, tab: &str) -> Result<()> {
@@ -469,6 +527,36 @@ impl SessionManager {
         Ok(true)
     }
 
+    /// A Codex that ended by itself is settled before a message is sent: what
+    /// it wrote last is read, and the message then starts another. Its end is
+    /// asked for here, as it is noticed a little later. Never with the tab's
+    /// lock held: its readers need it.
+    ///
+    /// `ahead` of admission there is time for that, and for ending what such a
+    /// Codex left running, which keeps its output open. With admission held
+    /// every other tab waits as well: only one that ended since is waited for,
+    /// and shortly.
+    pub(crate) fn settle_ended_codex(&self, rt_arc: &Arc<Mutex<TabRuntime>>, ahead: bool) {
+        let began = Instant::now();
+        let mut let_go = false;
+        loop {
+            {
+                let mut rt = rt_arc.lock().unwrap();
+                let (Engine::CodexStdio(engine), Some(child)) = (&rt.engine, &rt.child) else { return };
+                if rt.stopping || rt.stdio_starting || !codex_ended(&rt) { return; }
+                if child.terminal_receipt().is_some() && !crate::harness::host::group_or_process_alive(child.pid) { return; }
+                let waited = began.elapsed();
+                if !ahead && waited >= ENDED_UNDER_ADMISSION { return; }
+                if let_go && (!retiring(&rt, &engine.launch) || waited >= ENDED_WITHIN + RESTART_WAIT) { return; }
+                if !let_go && waited >= ENDED_WITHIN {
+                    self.let_go_codex_stdio_later(&mut rt);
+                    let_go = true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// `receipt`: a continuation's sender, told once Codex takes the prompt's
     /// turn, or why it never did. Nothing is replayed into a later turn.
     #[allow(clippy::too_many_arguments)]
@@ -489,8 +577,7 @@ impl SessionManager {
         anyhow::ensure!(tab.harness == "codex", "Experimental stdio requires Codex");
         if rt.turn_open || !rt.pending.is_empty() {
             if manual || receipt.is_some() { return Err(Busy.into()); }
-            anyhow::ensure!(matches!(&rt.engine, Engine::CodexStdio(engine) if !engine.failed() && !engine.exited && !engine.blocked),
-                "Codex's connection ended. Stop the session before sending again; this message was not queued.");
+            if !matches!(&rt.engine, Engine::CodexStdio(engine) if !engine.failed() && !engine.exited && !engine.blocked) { return Err(Ended.into()); }
             if rt.queued.len() >= 32 { return Err(QueueFull.into()); }
             let tab_cwd = tab.effective_cwd(&entry.cwd).to_string();
             rt.suppress_unarchive = require_live_portfolio_manager;
@@ -514,6 +601,7 @@ impl SessionManager {
         }
         Stdio::validate_mode(&tab.permission_mode)?;
         self.reclaim_ended_codex_stdio(rt);
+        if matches!(&rt.engine, Engine::CodexStdio(engine) if engine.failed()) || codex_ended(rt) { return Err(Ended.into()); }
         if !matches!(rt.engine, Engine::CodexStdio(_)) {
             anyhow::ensure!(matches!(rt.engine, Engine::None) && rt.child.is_none(), "Another engine owns this tab");
             anyhow::ensure!(tab.fork_from.is_none(), "Experimental Codex cannot fork a thread. Create a new experimental session.");
@@ -573,6 +661,8 @@ impl SessionManager {
             self.withdraw_codex_followups(rt);
             return Ok(());
         }
+        // Codex is gone: the end of its output offers them again, unsent.
+        if matches!(&rt.engine, Engine::CodexStdio(engine) if engine.exited) { return Ok(()); }
         self.accepting_work()?;
         let pending = rt.queued.remove(0);
         rt.asker.begin_queued(pending.seq);
@@ -746,12 +836,15 @@ impl SessionManager {
             // Only this worker writes. It may wait for admission, but reader
             // settlement and the Host terminal receipt never wait for it.
             while let Ok(Delivery { line, sender, privacy, collaboration }) = rx.recv() {
+                let prompt = line.delivers_prompt();
                 if let Err(error) = manager.write_codex_frame(&runtime, &launch, line, sender, privacy, collaboration) {
                     if error.is::<PartialFrameRetired>() { return; }
                     if let Some(rt_arc) = runtime.upgrade() {
                         let notification = {
                             let mut rt = rt_arc.lock().unwrap();
-                            if same_launch(&rt, &launch) && !rt.stopping {
+                            // What Codex wrote before it exited says how the turn went.
+                            let unread = !prompt && matches!(&rt.engine, Engine::CodexStdio(engine) if engine.unread());
+                            if same_launch(&rt, &launch) && !rt.stopping && !unread {
                                 let was_open = rt.turn_open;
                                 let generation = rt.turn_generation;
                                 let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
@@ -808,7 +901,7 @@ impl SessionManager {
                 if current().is_err() { cancel.store(true, Ordering::SeqCst); return; }
                 std::thread::park_timeout(Duration::from_millis(50));
             });
-            let version = codex_version(&program, patience(STARTING), &cancel);
+            let version = codex_version(&program, Some(patience(STARTING)), &cancel);
             answered.store(true, Ordering::SeqCst);
             watch.thread().unpark();
             version
@@ -974,6 +1067,8 @@ impl SessionManager {
         }
         // Last, so that what is said of the project's folder is as it is now.
         let home = env.iter().rev().find(|(name, _)| name == "CODEX_HOME").map(|(_, home)| PathBuf::from(home)).or_else(codex::home::user_root);
+        let steps = codex::plan::arguments(Path::new(cwd), home.as_deref(), &native.args);
+        with_server(&mut native.args, steps);
         let said = self.codex_project_word(rt_arc, &index::get(session)?, cwd, home.as_deref(), outside);
         with_server(&mut native.args, said);
         if outside {
@@ -1043,6 +1138,23 @@ impl SessionManager {
         self.deliver_codex_followup(rt)
     }
 
+    /// Codex began a turn of its own before the prompt was written. The prompt
+    /// waits behind that turn, first in line and under its sender's authority,
+    /// as one sent while Codex works does.
+    fn codex_prompt_forestalled(&self, rt: &mut TabRuntime, frame: &Outbound, sender: Option<Authority>, privacy: Option<crate::data_privacy::Ticket>) -> Result<()> {
+        let Engine::CodexStdio(engine) = &mut rt.engine else { bail!("Codex owner was replaced") };
+        let prompt = engine.take_back(frame);
+        match (prompt, rt.stdio_followups.active.take()) {
+            (Some((text, images)), Some((seq, _))) => {
+                if let Some(sender) = sender { rt.stdio_followups.authorities.insert(seq, sender); }
+                rt.queued.insert(0, PendingMessage { message: QueuedMessage { id: seq.to_string(), text, images }, privacy, seq });
+            }
+            _ => { self.publish(rt, Payload::Status { text: "Codex began to work before it compacted the chat. Compact it once the turn is done.".into(), handoff: None }, None); }
+        }
+        // That turn may be over by now.
+        self.deliver_codex_followup(rt)
+    }
+
     /// `sender`: the phone's or share's authority a prompt frame carries,
     /// checked before its first byte. It is taken in the order every sender
     /// takes it (`send_mobile`, `type_prompt`, a phone's reconcile): sharing,
@@ -1090,6 +1202,7 @@ impl SessionManager {
                 let Engine::CodexStdio(engine) = &mut rt.engine else { unreachable!() };
                 if !engine.write_is_current(&frame) {
                     anyhow::ensure!(offset == 0, "Codex frame expired after a partial write; delivery is uncertain and will not be replayed");
+                    if frame.delivers_prompt() { return self.codex_prompt_forestalled(&mut rt, &frame, sender.cloned(), control.clone()); }
                     anyhow::ensure!(frame.can_discard_unsent(), "Codex input expired before delivery; no input was replayed");
                     engine.retire_write(&frame, false);
                     return Ok(());
@@ -1187,6 +1300,9 @@ impl SessionManager {
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {},
                     Err(error) => return Err(error).context("Codex write failed; delivery is uncertain and will not be replayed"),
                 }
+                if offset > 0 && frame.delivers_prompt() {
+                    if let Engine::CodexStdio(engine) = &mut rt.engine { engine.prompt_begun(); }
+                }
                 if offset == bytes.len() {
                     if let Engine::CodexStdio(engine) = &mut rt.engine { engine.retire_write(&frame, true); }
                     if let Some((request, allow)) = frame.approval() {
@@ -1223,7 +1339,11 @@ impl SessionManager {
                             // Retiring this uncertain frame cannot settle them.
                             let queued = std::mem::take(&mut rt.queued);
                             let authorities = std::mem::take(&mut rt.stdio_followups.authorities);
+                            // Its Codex is ended below, and the next message takes
+                            // the engine down: letting it go would withdraw them.
+                            let retiring = rt.stdio_retiring.clone();
                             self.codex_stdio_failed(&mut rt, error, None);
+                            rt.stdio_retiring = retiring;
                             rt.queued = queued;
                             rt.stdio_followups.authorities = authorities;
                             if was_open && !rt.turn_open {
@@ -1298,9 +1418,13 @@ impl SessionManager {
                         sender.as_ref().and_then(|sender| sender.collaboration.clone())
                     } else { collaboration_v2::current().or_else(|| rt.stdio_launch_permit.clone()) };
                     let delivery = Delivery { line, sender, privacy: crate::data_privacy::remote_ticket(), collaboration };
+                    let prompts = delivery.line.delivers_prompt();
                     let refused = match rt.stdio_writer.as_ref() {
                         Some(writer) => match writer.try_send(delivery) {
-                            Ok(()) => None,
+                            Ok(()) => {
+                                if let Engine::CodexStdio(engine) = &mut rt.engine { if prompts { engine.prompt_queued(); } }
+                                None
+                            }
                             Err(std::sync::mpsc::TrySendError::Full(delivery) | std::sync::mpsc::TrySendError::Disconnected(delivery)) => Some(delivery),
                         },
                         None => Some(delivery),
@@ -1336,7 +1460,8 @@ impl SessionManager {
                 }
                 StdioAction::Emit(mut payload) => {
                     if let Payload::TurnStarted { prompt_seq, .. } = &mut payload {
-                        *prompt_seq = rt.stdio_followups.active.take().map(|(seq, _)| seq);
+                        // One Codex began by itself answers no message.
+                        *prompt_seq = rt.stdio_followups.active.take_if(|(_, accepted)| *accepted).map(|(seq, _)| seq);
                         rt.stdio_followups.last_assistant_text = None;
                     }
                     if let Payload::AssistantText { ref text, .. } = payload {
@@ -1474,11 +1599,15 @@ impl SessionManager {
         // the stderr read at the close can say more: a refused sign-in.
         if matches!(&rt.engine, Engine::CodexStdio(engine) if engine.failed()) && !exit.as_ref().is_some_and(|exit| exit.sign_in_refused) { return; }
         let unaccepted = matches!(&rt.engine, Engine::CodexStdio(engine) if engine.unaccepted());
-        let not_started = error.is::<NotStarted>();
+        // Or it ended between the send and the write.
+        let never_written = !starting && matches!(&rt.engine, Engine::CodexStdio(engine) if engine.never_written());
+        let not_started = never_written || error.is::<NotStarted>();
         // Never sent, so it can be offered again without a doubt.
         if let Some((seq, _)) = rt.stdio_followups.active.take_if(|(_, accepted)| not_started && !*accepted) {
             self.publish(rt, Payload::PromptWithdrawn { prompt_seq: seq, unconfirmed: false }, None);
         }
+        let manual = matches!(&rt.engine, Engine::CodexStdio(engine) if engine.is_manual_compact());
+        let idle = !starting && !manual && !rt.turn_open && rt.pending.is_empty();
         self.withdraw_codex_followups(rt);
         rt.stdio_writer = None;
         rt.stdio_authority = None;
@@ -1486,6 +1615,14 @@ impl SessionManager {
         self.codex_stdio_unfinished(rt);
         self.cancel_asks(rt);
         self.codex_stdio_loss(rt, CompactionLoss::Disconnected);
+        // One that had started is ended by the app, so the next message starts
+        // Codex again on the same thread, with no Stop in between.
+        if !starting { self.let_go_codex_stdio_later(rt); }
+        // Nothing was asked of it, so nothing was lost.
+        if idle {
+            log::info!("[tab:{}] an idle Codex connection ended: {said}", rt.tab_id);
+            return;
+        }
         if let Some((_, receipt)) = rt.stdio_receipt.take() {
             let _ = receipt.send(Err(format!("The new session opened, but Codex did not acknowledge its continuation prompt; delivery is unconfirmed: {}. The prepared prompt is retained.", said.trim_end_matches('.'))));
         }
@@ -1497,7 +1634,8 @@ impl SessionManager {
                 self.needs_recovery(rt, RecoveryKind::SignedOut, crate::recovery_log::Source::SignIn);
             }
             exit if not_started && rt.turn_open => {
-                self.apply(rt, Payload::Error { message: said, fatal: false, detail: exit.and_then(|exit| exit.detail) }, None);
+                let message = if never_written { format!("Codex's connection ended before your message was written to it, so it was not sent: {}.", said.trim_end_matches('.')) } else { said };
+                self.apply(rt, Payload::Error { message, fatal: false, detail: exit.and_then(|exit| exit.detail) }, None);
                 self.close_open_turn(rt, TurnStatus::Aborted, None);
                 self.needs_recovery(rt, RecoveryKind::Unsent, crate::recovery_log::Source::Unsent);
             }
@@ -1509,10 +1647,18 @@ impl SessionManager {
                 self.close_open_turn(rt, TurnStatus::Aborted, None);
                 self.needs_recovery(rt, RecoveryKind::DeliveryUnconfirmed, crate::recovery_log::Source::Delivery);
             }
+            // The turn ends as any does that lost its connection, and what
+            // goes on by itself after one goes on after this one.
+            exit if rt.turn_open && !manual => {
+                let detail = exit.and_then(|exit| exit.detail).or_else(|| recovery::detail(&said));
+                let duration_ms = rt.turn_started_at.map(|at| at.elapsed().as_millis() as u64);
+                self.apply(rt, Payload::TurnCompleted { status: TurnStatus::Error, final_text: Some(RecoveryKind::Disconnected.message().into()), usage: None, duration_ms, head: None, auth_failed: false, detail }, None);
+            }
             exit => {
-                let message = format!("Experimental Codex connection failed: {said}. Stop this session, then send again to resume it; input will not be replayed.");
+                if manual { rt.turn_open = false; }
+                let message = format!("Codex's connection was lost: {}. Your next message starts it again; nothing is sent twice.", said.trim_end_matches('.'));
                 self.apply(rt, Payload::Error { message, fatal: false, detail: exit.and_then(|exit| exit.detail) }, None);
-                self.needs_recovery(rt, RecoveryKind::Disconnected, crate::recovery_log::Source::Connection);
+                if rt.recovery != Some(RecoveryKind::Disconnected) { self.needs_recovery(rt, RecoveryKind::Disconnected, crate::recovery_log::Source::Connection); }
             }
         }
     }
@@ -1536,8 +1682,25 @@ impl SessionManager {
         }
     }
 
-    pub(super) fn stop_codex_stdio(&self, rt_arc: &Arc<Mutex<TabRuntime>>, keep_unread: bool) -> Result<()> {
-        self.end_codex_stdio(rt_arc, keep_unread, false)
+    /// End the tab's Codex for a stop. One that comes while the app lets go of
+    /// a connection that is over ([`Self::retire_codex_stdio`]) waits for that
+    /// instead of being refused: both end the same Codex. `false` where the app
+    /// had ended it by then. A move off an organization route (PRO-310) goes on
+    /// with what it carries, so a stop of one is refused as ever.
+    pub(super) fn stop_codex_stdio(&self, rt_arc: &Arc<Mutex<TabRuntime>>, keep_unread: bool) -> Result<bool> {
+        #[cfg(test)]
+        tests::before_stop();
+        let deadline = Instant::now() + RESTART_WAIT;
+        loop {
+            {
+                let rt = rt_arc.lock().unwrap();
+                let Engine::CodexStdio(engine) = &rt.engine else { return Ok(false) };
+                let by_app = rt.stop_in_flight && retiring(&rt, &engine.launch) && rt.route_notice.is_none();
+                // Under the lock it was looked at with: the app may begin at any moment.
+                if !by_app || Instant::now() >= deadline { return self.end_codex_stdio_held(rt_arc, rt, keep_unread, false).map(|()| true); }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// A turn ended refused for its sign-in, and the tab still has the
@@ -1548,6 +1711,14 @@ impl SessionManager {
     pub(super) fn retire_codex_stdio_later(&self, rt: &mut TabRuntime) {
         let Engine::CodexStdio(engine) = &rt.engine else { return };
         if engine.exited || engine.blocked || rt.stopping || retiring(rt, &engine.launch) { return; }
+        self.let_go_codex_stdio_later(rt);
+    }
+
+    /// [`Self::retire_codex_stdio_later`] for a connection that takes no more
+    /// prompts either.
+    fn let_go_codex_stdio_later(&self, rt: &mut TabRuntime) {
+        let Engine::CodexStdio(engine) = &rt.engine else { return };
+        if rt.stopping || retiring(rt, &engine.launch) { return; }
         let launch = engine.launch.clone();
         rt.stdio_retiring = Some(launch.clone());
         let (manager, runtime) = (self.clone(), rt.me.clone());
@@ -1556,7 +1727,7 @@ impl SessionManager {
         });
         if let Err(error) = spawned {
             rt.stdio_retiring = None;
-            log::warn!("[{}] keep the Codex connection of a refused turn: {error}", rt.key());
+            log::warn!("[tab:{}] keep a Codex connection that is over: {error}", rt.tab_id);
         }
     }
 
@@ -1601,6 +1772,8 @@ impl SessionManager {
                 Default::default()
             }
         };
+        #[cfg(test)]
+        tests::before_retire();
         let retired = self.end_codex_stdio(rt_arc, false, true);
         let status = {
             let mut rt = rt_arc.lock().unwrap();
@@ -1637,15 +1810,20 @@ impl SessionManager {
             // again, so what waited on the connection (a queued cloud
             // message) looks again.
             Ok(()) => self.sink.emit("tab_status", &TabStatusEvent { session_id: session, tab_id: tab, status }),
-            Err(error) => log::warn!("[{}] let go of the Codex connection of a refused turn: {error:#}", key_of(&session, &tab)),
+            Err(error) => log::warn!("[tab:{tab}] let go of a Codex connection that is over: {error:#}"),
         }
     }
 
     /// `retire`: the connection of a refused turn, let go with the tab left
     /// as it is, still showing the refusal.
     fn end_codex_stdio(&self, rt_arc: &Arc<Mutex<TabRuntime>>, keep_unread: bool, retire: bool) -> Result<()> {
+        self.end_codex_stdio_held(rt_arc, rt_arc.lock().unwrap(), keep_unread, retire)
+    }
+
+    /// [`Self::end_codex_stdio`] of the tab held as `rt`, which is let go.
+    fn end_codex_stdio_held(&self, rt_arc: &Arc<Mutex<TabRuntime>>, rt: std::sync::MutexGuard<'_, TabRuntime>, keep_unread: bool, retire: bool) -> Result<()> {
         let (launch, unconfirmed) = {
-            let mut rt = rt_arc.lock().unwrap();
+            let mut rt = rt;
             anyhow::ensure!(!rt.stop_in_flight, "Stop is already in progress");
             // Stopped before acknowledgement: delivery is uncertain, not
             // proof the prompt was never received. Decided now: the reader's
@@ -1761,6 +1939,7 @@ pub(super) fn recovery_on_open(tab: &TabEntry, log: &Path, kind: RecoveryKind) -
 /// A phone's or a share's prompt, as `type_prompt` holds a PTY one: what the
 /// sender may give is decided again when its frame is written, and a prompt
 /// refused there is withdrawn with nothing of it sent.
+#[derive(Clone)]
 pub(super) struct Authority {
     session: String,
     tab: String,
@@ -1805,6 +1984,8 @@ impl StdioSink {
 }
 impl Sink for StdioSink {
     fn stdout_line(&self, line: String) {
+        #[cfg(test)]
+        tests::before_line(&line);
         let notification = {
             let mut rt = self.rt.lock().unwrap();
             if !self.current(&rt) { return; }
@@ -1875,10 +2056,12 @@ impl Sink for StdioSink {
         }));
     }
     fn stdout_closed(&self, _end: crate::harness::host::ReaderEnd) {
+        #[cfg(test)]
+        tests::before_end();
         let notification = {
             let mut rt = self.rt.lock().unwrap();
             if !self.current(&rt) { return; }
-            if let Engine::CodexStdio(engine) = &mut rt.engine { engine.exited = true; }
+            if let Engine::CodexStdio(engine) = &mut rt.engine { engine.read_out(); }
             rt.stdio_writer = None;
             self.manager.codex_stdio_loss(&mut rt, CompactionLoss::Disconnected);
             if !rt.stopping {
@@ -1918,14 +2101,19 @@ impl Sink for StdioSink {
         }
     }
     fn exited(&self, pid: u32, code: Option<i32>) {
+        #[cfg(test)]
+        tests::before_end();
         let mut rt = self.rt.lock().unwrap();
         if !self.current(&rt) || rt.child_pid != Some(pid) { return; }
         recovery::diagnose_codex_stdio(&rt.diagnostics_path(), serde_json::json!({
             "stage": "exit", "code": code, "stop_requested": rt.stopping,
         }));
-        if let Engine::CodexStdio(engine) = &mut rt.engine { engine.exited = true; }
+        let Engine::CodexStdio(engine) = &mut rt.engine else { return };
+        engine.leave();
+        let unread = engine.unread();
         rt.stdio_writer = None;
-        self.manager.codex_stdio_loss(&mut rt, CompactionLoss::Exited);
+        // Told once its last lines are read, which may still say how it went.
+        if !unread { self.manager.codex_stdio_loss(&mut rt, CompactionLoss::Exited); }
     }
     fn drained(&self, receipt: &TerminalReceipt) {
         let notification = {
@@ -1958,7 +2146,10 @@ impl Sink for StdioSink {
                 self.manager.close_open_turn(&mut rt, TurnStatus::Aborted, None);
             }
             // A refused turn's connection, let go, leaves the refusal shown.
-            let status = if rt.recovery.is_some() && (!stopping || retiring(&rt, &self.launch)) { TabStatus::Waiting } else { TabStatus::Idle };
+            // An idle one that ended leaves its last turn as unread as it was.
+            let status = if rt.recovery.is_some() && (!stopping || retiring(&rt, &self.launch)) { TabStatus::Waiting }
+                else if rt.status == TabStatus::Completed && (!stopping || retiring(&rt, &self.launch)) { TabStatus::Completed }
+                else { TabStatus::Idle };
             self.manager.set_status(&mut rt, status);
             if was_open && !rt.turn_open && !manual && !stopping {
                 rt.automation_completions_in_flight += 1;
@@ -1979,6 +2170,11 @@ impl Sink for StdioSink {
             self.manager.notify_codex_turn_completed(&self.rt, done);
         }
     }
+}
+
+/// Whether the tab's Codex has exited, noticed or not.
+fn codex_ended(rt: &TabRuntime) -> bool {
+    matches!(&rt.engine, Engine::CodexStdio(engine) if engine.exited || rt.child.as_ref().is_some_and(|child| crate::harness::host::has_ended(child.pid)))
 }
 
 fn same_launch(rt: &TabRuntime, launch: &Arc<()>) -> bool {

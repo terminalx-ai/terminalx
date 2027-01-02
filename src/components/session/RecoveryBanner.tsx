@@ -17,6 +17,7 @@ import { formatResetCountdown, useCountdownNow } from "@/lib/statusTime";
 import {
   autoResumeText,
   isAutoResumePending,
+  timerCard,
   type AutoResumeControls,
 } from "@/lib/sessionAutoResume";
 import { inputOf, type ActionInput } from "@/lib/recoveryReports";
@@ -113,8 +114,7 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
     setSelectedModel("");
   }, [kind]);
   const now = useCountdownNow([kind === "usage_limit" ? limit?.resetsAt ?? null : null]);
-  // A limit's timer under a limit, and a lost connection's under that: one left from before says nothing of this.
-  const autoResumeHere = kind === "usage_limit" ? !autoResume?.entry.cutOff : kind === "disconnected" && autoResume?.entry.cutOff?.cause === "disconnected";
+  const autoResumeHere = timerCard(autoResume?.entry, kind) === "warning";
   const autoResumePending = autoResumeHere && isAutoResumePending(autoResume?.entry);
   const [autoResumeNow, setAutoResumeNow] = useState(() => Date.now());
   useEffect(() => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AgentTabInfo } from "@terminalx/portable/workspace";
+import type { AgentTabInfo, RuntimeSessionTab } from "@terminalx/portable/workspace";
 import type { RemoteRepository } from "@terminalx/portable/workspaceGit";
 import type { CloudAgentTab } from "@/lib/cloudAgents";
 import { sessionPlace, shownRepository, tabEntry, terminalProcess } from "@/lib/cloudSession";
@@ -32,6 +32,22 @@ describe("a cloud chat's status", () => {
 
   it("is idle in a stopped workspace, whatever was asked before it stopped", () => {
     expect(tabEntry(chat({ status: "waiting", pendingPermissions: [ask] }), true).status).toBe("idle");
+  });
+});
+
+describe("when a chat on another computer goes on by itself", () => {
+  const listed = { goesOnAt: 5_000 } as RuntimeSessionTab;
+
+  it("is kept from its runtime's session list, also where the process has ended", () => {
+    expect(tabEntry(chat({ status: "waiting" }), false, listed).goesOnAt).toBe(5_000);
+    expect(tabEntry(chat({ status: "waiting", process: "exited" }), false, listed)).toMatchObject({ status: "idle", goesOnAt: 5_000 });
+  });
+
+  it("is not said of one at work, one that asks, one in a stopped workspace, or one whose runtime does not say", () => {
+    expect(tabEntry(chat({ status: "in_progress" }), false, listed).goesOnAt).toBeUndefined();
+    expect(tabEntry(chat({ status: "waiting", pendingPermissions: [ask] }), false, listed).goesOnAt).toBeUndefined();
+    expect(tabEntry(chat({ status: "waiting" }), true, listed).goesOnAt).toBeUndefined();
+    expect(tabEntry(chat({ status: "waiting" }), false).goesOnAt).toBeUndefined();
   });
 });
 

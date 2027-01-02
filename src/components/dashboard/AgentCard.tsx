@@ -1,3 +1,4 @@
+import { goesOnByItself, tabNeedsPerson } from "@terminalx/portable/goesOn";
 import { useEffect, useRef, type ReactNode } from "react";
 import { Archive, EllipsisVertical, PanelsTopLeft, Square } from "@/icons";
 import { AgentMark, agentName as agentDisplayName } from "@/components/AgentMark";
@@ -104,7 +105,7 @@ function SessionCard({ session, column, project, line, agentName, ask = null, ma
   const { card, title } = useCardFocus(focused, focusSignal);
   const harnesses = [...new Set(session.tabs.map((tab) => tab.harness))];
   const { pipeline: rawPipeline } = session;
-  const works = !session.tabs.some((tab) => tab.status === "waiting") && session.tabs.some((tab) => tab.status === "in_progress");
+  const works = !session.tabs.some((tab) => tabNeedsPerson(tab)) && session.tabs.some((tab) => tab.status === "in_progress" || goesOnByItself(tab));
   const pipeline = works && rawPipeline?.group === "needs" ? null : rawPipeline;
   const issue = ((session as Pick<SessionEntry, "issue">).issue ?? pipeline?.issue) || null;
   const asking = pipeline ? askingFor(session as SessionEntry) : null;

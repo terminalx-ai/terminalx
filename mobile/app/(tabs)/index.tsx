@@ -16,6 +16,7 @@ import {
   type LiveStatusFilter,
   type LiveStatusGroup,
 } from "@mobile/data/session-list";
+import { useGoesOnRunOut } from "@mobile/data/use-goes-on";
 import { useApp } from "@mobile/state/AppProvider";
 import { SERVER_INSTALL_COMMAND, SERVER_QR_COMMAND, SERVER_QR_HELP, SERVER_QR_NOT_FOUND, type AvailableMachine, type Machine, type MachineTone, type PairedMachine } from "@mobile/state/machines";
 import { requestSplitSession } from "@mobile/state/split-session-handoff";
@@ -150,9 +151,10 @@ function MachinesScreen() {
     return poolSnapshot.hosts[selectedMachine.id]?.sessions ?? [];
   }, [app.sessions, poolSnapshot.hosts, selectedMachine]);
 
+  const ranOut = useGoesOnRunOut(selectedHostSessions);
   const selectedChatRows = useMemo(
     () => chatRows([...selectedHostSessions], detailQuery),
-    [detailQuery, selectedHostSessions],
+    [detailQuery, ranOut, selectedHostSessions],
   );
   const selectedLiveCounts = useMemo(
     () => liveStatusCounts(selectedChatRows, { includeArchived: false }),

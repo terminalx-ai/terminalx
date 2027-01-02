@@ -3651,7 +3651,7 @@ pub async fn reopen_tab(app: AppHandle, session_id: String, tab_id: String) -> C
 #[tauri::command]
 pub async fn rename_tab(app: AppHandle, session_id: String, tab_id: String, title: Option<String>) -> CmdResult<()> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::session_ops::rename_tab_entry(&session_id, &tab_id, title)?;
+        crate::session_ops::name_tab_by_person(&session_id, &tab_id, title)?;
         announce_session(&app, &session_id);
         Ok(())
     })
@@ -3964,8 +3964,9 @@ pub async fn adopt_agent_title(app: AppHandle, session_id: String) -> CmdResult<
         let named = crate::session_ops::adopt_agent_title(&session_id)?;
         // Then its tabs, so a lone tab takes the session's new name.
         let tabs = crate::session_ops::adopt_tab_titles(&session_id)?;
-        if let Some(session) = tabs.or(named) {
-            let _ = app.emit("session_updated", &session);
+        if tabs.or(named).is_some() {
+            // As it is by now: a turn may have ended or begun since it was named, and the window takes over its state.
+            let _ = app.emit("session_updated", &index::get(&session_id).map_err(err)?);
         }
         Ok(())
     })
@@ -9970,6 +9971,12 @@ pub async fn bot_new_chat(state: State<'_, AppState>, id: String, org: Option<St
 #[tauri::command]
 pub async fn bot_dismiss_resume(state: State<'_, AppState>, id: String) -> CmdResult<crate::bots::Bot> {
     bots_call(state, "dismissResume", serde_json::json!({"id": id})).await
+}
+
+/// Pin a bot in the sidebar, or change the folders the bots are in; answers with the whole list.
+#[tauri::command]
+pub async fn bots_arrange(state: State<'_, AppState>, change: serde_json::Value) -> CmdResult<crate::bots::BotList> {
+    bots_call(state, "arrange", serde_json::json!({"change": change})).await
 }
 
 /// A bot's work items, newest first (PRO-469).

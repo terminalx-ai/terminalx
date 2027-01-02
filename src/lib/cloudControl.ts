@@ -1,6 +1,7 @@
 import { startWorkspaceSshProxy } from "@/lib/cloudSsh";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { GOES_ON_KNOWN_MS, goesOnByItself } from "@terminalx/portable/goesOn";
 import { sessionStatus } from "@terminalx/portable/sessionStatus";
 import { api, type CloudWorkspaceListItem } from "@/lib/api";
 import { getAccount } from "@/lib/account";
@@ -31,7 +32,7 @@ import { cloudPipelineSettings, pipelineLaunchDefaults } from "@/lib/issuePipeli
 import { issueWorktreeName } from "@/lib/issueSession";
 import { personName } from "@/lib/cloudPeople";
 import { deriveCloudActivity } from "@/lib/cloudRowState";
-import { cloudAgentRan } from "@/lib/cloudSessions";
+import { cloudAgentRan, liveGoesOnAt } from "@/lib/cloudSessions";
 import { mayStartCloudSessions } from "@/lib/multiOrg";
 import { cloudControlNative } from "@/lib/cloudControlNative";
 import { getPrefs } from "@/lib/prefs";
@@ -823,11 +824,16 @@ function movesOn(event: AgentEvent | undefined): boolean {
  *   nothing to answer is a prompt only the agent's own terminal shows.
  * - A status the transcript has moved past (a tab that streams here hears of
  *   an event before the status that follows it) ends nothing.
+ * - A chat that was cut off and goes on by itself (`soon`) needs nobody until
+ *   its time has run out, by the rule of the rows (`goesOn.ts`).
+ * - A turn that failed is no turn that ended, also where the failure left no
+ *   warning. One a person stopped is.
  */
-export function settledReason(info: Pick<AgentTabInfo, "status" | "pendingPermissions" | "followUps" | "lastSeq">, events: AgentEvent[], onItsWay: boolean): WaitSettled | null {
+export function settledReason(info: Pick<AgentTabInfo, "status" | "pendingPermissions" | "followUps" | "lastSeq">, events: AgentEvent[], onItsWay: boolean, soon?: { goesOnAt: number | null | undefined; now: number }): WaitSettled | null {
   if (info.pendingPermissions.length > 0) return { reason: "permission" };
   // A message still on its way is work to wait for: what the tab says now is from before it.
   if (onItsWay) return null;
+  if (soon && goesOnByItself({ status: info.status, goesOnAt: soon.goesOnAt }, soon.now)) return null;
   const last = lastCommitted(events);
   const seen = last?.seq ?? 0;
   if (info.status === "waiting") {
@@ -838,8 +844,27 @@ export function settledReason(info: Pick<AgentTabInfo, "status" | "pendingPermis
   }
   // A follow-up the runtime holds starts as soon as the turn ends, and a prompt after the status starts a turn of its own.
   if (info.followUps.length > 0 || (last?.payload.type === "user_message" && !last.payload.queued)) return null;
+  if ((info.status === "completed" || info.status === "idle") && seen >= info.lastSeq && lastEnd(events)?.status === "error") return { reason: "recovery", recovery: recoveryFromEvents(events) ?? "failed" };
   if (info.status === "completed") return { reason: "stop" };
   if (info.status === "idle") return { reason: "stopped" };
+  return null;
+}
+
+/**
+ * How long a wait that has settled is held before it is told: a chat that lost
+ * its connection may go on by itself, which is known only a moment later, and
+ * a reply may come after the tab's status.
+ */
+export function settledFor(settled: WaitSettled, reply: "behind" | object): number {
+  return Math.max(settled.reason === "recovery" && settled.recovery === "disconnected" ? GOES_ON_KNOWN_MS : 0, reply === "behind" ? REPLY_WAIT_MS : 0);
+}
+
+/** The end of the agent's last turn. */
+function lastEnd(events: AgentEvent[]) {
+  for (let at = events.length - 1; at >= 0; at--) {
+    const { payload, subagent } = events[at];
+    if (!subagent && payload.type === "turn_completed") return payload;
+  }
   return null;
 }
 
@@ -866,10 +891,17 @@ export const REPLY_WAIT_MS = 5_000;
  * (`worker_report::last_reply`): the last turn somebody prompted, not one the
  * agent started itself to note that a background task finished.
  *
+ * Of a turn that failed, the words of the agent or its service for why, where
+ * they are known: the sentence the chat shows for it is ours.
+ *
  * "behind" while the transcript has not reached the tab's status: its last
  * reply would be the one to an earlier message.
  */
 export function endedReply(params: Params, settled: WaitSettled, info: Pick<AgentTabInfo, "lastSeq">, events: AgentEvent[]): { reply?: string; replyShortened?: true } | "behind" {
+  if (params.withReply === true && settled.reason === "recovery") {
+    const end = lastEnd(events);
+    return end?.status === "error" && end.detail ? { reply: end.detail } : {};
+  }
   if (params.withReply !== true || (settled.reason !== "stop" && settled.reason !== "stopped")) return {};
   if ((lastCommitted(events)?.seq ?? 0) < info.lastSeq) return "behind";
   const own = events.filter((event) => !event.subagent);
@@ -933,11 +965,11 @@ async function wait(params: Params, sleep: (ms: number) => Promise<void> = (ms) 
       const current = snapshot.tabs.find((candidate) => candidate.tabId === tab.tabId) ?? tab;
       const onItsWay = messageOnItsWay(current, snapshot.outbox, lastSends.get(sendKey(target.workspaceKey, tab.tabId)));
       const { events } = getTabLog(target.sessionId, tab.tabId);
-      const settled = settledReason(current.info, events, onItsWay);
+      const settled = settledReason(current.info, events, onItsWay, { goesOnAt: liveGoesOnAt(target.orgId, target.workspaceId, tab.tabId), now: now() });
       if (settled) {
         const reply = endedReply(params, settled, current.info, events);
         endedAt ??= now();
-        if (reply !== "behind" || now() >= Math.min(deadline, endedAt + REPLY_WAIT_MS)) return { session: target.key, tabId: tab.tabId, ...settled, status: current.info.status, ...(reply === "behind" ? {} : reply) };
+        if (now() >= Math.min(deadline, endedAt + settledFor(settled, reply))) return { session: target.key, tabId: tab.tabId, ...settled, status: current.info.status, ...(reply === "behind" ? {} : reply) };
       } else endedAt = null;
       if (now() >= deadline) return { session: target.key, tabId: tab.tabId, reason: "timeout", status: current.info.status };
       await sleep(Math.min(checkpoint ? WAIT_CHECKPOINT_MS : WAIT_LIVE_MS, Math.max(0, deadline - now())));

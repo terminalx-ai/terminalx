@@ -11,6 +11,7 @@
 
 pub mod acp;
 pub mod acp_registry;
+pub mod ask_ids;
 pub mod by_hand;
 pub mod claude;
 pub mod codex;

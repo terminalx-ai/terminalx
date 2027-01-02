@@ -190,6 +190,12 @@ export async function openSession(page, sessionId, name, { timeout = 30_000 } = 
   return view;
 }
 
+/** Moves the pointer to the middle of `target` over everything on the way, as a hand does. */
+export async function walkTo(target) {
+  const box = await target.boundingBox();
+  await target.page().mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 12 });
+}
+
 /**
  * Show the bot's page in the right panel of its chat (`view`, as `openSession` gives it): the panel opened by the
  * header's own button when it is closed, on the Bot tab. `tab` is one of that page's: home, chats, connectors, files.
@@ -214,7 +220,11 @@ export async function openBotPanel(view, tab = null) {
   await page.waitFor();
   // Its space opens from nothing: what is measured next is measured once it is still.
   await view.getByTestId("panel-presence").evaluate((element) => Promise.all(element.getAnimations({ subtree: true }).filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity).map((animation) => animation.finished.catch(() => {}))));
-  if (tab) await page.getByTestId(`inspector-tab-${tab}`).click();
+  if (tab) {
+    // The pointer walks there, as a hand does: at rest on the panel's tab it holds that tab's tooltip open, over these.
+    await walkTo(page.getByTestId(`inspector-tab-${tab}`));
+    await page.getByTestId(`inspector-tab-${tab}`).click();
+  }
   return page;
 }
 

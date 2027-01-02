@@ -253,13 +253,15 @@ export function ContextPopover({ tab, used, max: reportedMax, reportedModel, loc
 const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
 const second = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
 
-/** "Thu 5 Nov · 14:21:04 → 14:22:16"; the second day is named when the turn ran past midnight. */
-export function turnRange(start: string, end: string): string | null {
+/** "Thu 5 Nov · 14:21:04" and "→ 14:22:16", for a line that breaks between the two; the second day is named when the turn ran past midnight. */
+export function turnRange(start: string, end: string): { began: string; ended: string | null } | null {
   const from = Date.parse(start);
   const to = Date.parse(end);
   if (!Number.isFinite(from)) return null;
-  if (!Number.isFinite(to)) return `${day(from)} · ${second(from)}`;
-  return `${day(from)} · ${second(from)} → ${day(to) === day(from) ? "" : `${day(to)} · `}${second(to)}`;
+  return {
+    began: `${day(from)} · ${second(from)}`,
+    ended: Number.isFinite(to) ? `→ ${day(to) === day(from) ? "" : `${day(to)} · `}${second(to)}` : null,
+  };
 }
 
 /** A settled turn's cache hit (whole percent) and average output rate (whole tokens a second), when it reported them. */
@@ -312,7 +314,9 @@ export function TurnDetailsPopover({ turn, fallback, label, children }: { turn: 
         {harness && <AgentMark id={harness} decorative className="size-4" />}
         <span className="truncate">{[harness ? cloudAgentLabel(harness) : "Agent", model ? modelLabel(harness, model) : null].filter(Boolean).join(" · ")}</span>
       </div>
-      {(range || model) && <p className="mt-1 truncate font-mono text-code text-faint" title={model ?? undefined}>{range ?? model}</p>}
+      {/* A long time of day, or a second day, does not fit beside the first: the end then goes to a line of its own, whole. */}
+      {range ? <p className="mt-1 font-mono text-code text-faint" title={model ?? undefined} data-testid="turn-range"><span className="inline-block">{range.began}</span>{range.ended && <> <span className="inline-block">{range.ended}</span></>}</p>
+        : model && <p className="mt-1 truncate font-mono text-code text-faint" title={model}>{model}</p>}
       <dl className="mt-3 border-t border-hairline pt-2 text-body">
         <Detail label="Effort">{effort ? effortLabel(effort) : "Not recorded"}</Detail>
         <Detail label="Fast mode">{usage?.fast == null ? "Not recorded" : usage.fast ? "On" : "Off"}</Detail>

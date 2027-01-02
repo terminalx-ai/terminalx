@@ -3978,6 +3978,11 @@ impl ApprovedSecretHandleStore {
                 scrub_opt(label, &mut changed);
                 scrub_opt(error, &mut changed);
             }
+            StructuredEvent::OfSubagent { parent: _, event } => {
+                if self.scrub_structured_event(event, extra_secrets, now_ms) {
+                    changed = true;
+                }
+            }
             StructuredEvent::ConfigOptionsUpdated {
                 models,
                 current_model,
@@ -6131,6 +6136,15 @@ mod tests {
             },
             StructuredEvent::RetryNotice {
                 cause: format!("retry {sentinel}"),
+            },
+            StructuredEvent::OfSubagent {
+                parent: "c-1".into(),
+                event: Box::new(StructuredEvent::ToolResult {
+                    call_id: "c-2".into(),
+                    output: format!("read {sentinel}"),
+                    is_error: false,
+                    exit_code: None,
+                }),
             },
         ];
 

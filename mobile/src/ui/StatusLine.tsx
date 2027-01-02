@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Check, CircleAlert, CircleHelp, CircleX, ShieldAlert, Square } from "lucide-react-native";
 import { Spinner } from "./Spinner";
 import type { AgentEvent, RecoveryKind } from "@terminalx/portable/events";
+import type { ProgressPhase } from "@terminalx/portable/progress";
 import { recoveryFromEvents } from "@terminalx/portable/recovery";
 import { sessionStatus, type StatusTab } from "@terminalx/portable/sessionStatus";
 import { messageTime, type Transcript } from "@terminalx/portable/transcript";
@@ -19,7 +20,8 @@ export type StatusLineState =
   /** `since`: when the agent asked (ms). */
   | { kind: "needs_answer" | "needs_approval"; since?: number }
   /** `at`: when the turn ended (RFC 3339). */
-  | { kind: "done"; at: string }
+  /** `open`: the agent's own steps are not all done, so the turn is over but the work is not. */
+  | { kind: "done"; at: string; open?: boolean }
   | { kind: "stopped" | "failed"; reason: string | null; at?: string }
   /** The Mac says the tab waits on the reader for something the transcript does not show. */
   | { kind: "needs_you" };
@@ -62,9 +64,11 @@ const timeOf = (events: readonly AgentEvent[], seq: number) => {
  * second: an ask waiting wins, then a turn under way, then how the last turn
  * ended. `tabStatus` is the Sessions list's, which may lag the transcript.
  */
-export function statusLineState({ transcript, events, tabStatus }: { transcript: Transcript; events: readonly AgentEvent[]; tabStatus?: StatusTab["status"] | null }): StatusLineState | null {
+export function statusLineState({ transcript, events, tabStatus, goesOn = false }: { transcript: Transcript; events: readonly AgentEvent[]; tabStatus?: StatusTab["status"] | null; goesOn?: boolean }): StatusLineState | null {
   const ask = transcript.pendingAsks.at(-1);
   if (ask) return { kind: ask.kind === "questions" ? "needs_answer" : "needs_approval", since: timeOf(events, ask.seq) };
+  // Its turn was cut off, and it goes on by itself soon (`goesOn.ts`): at work, as its row says.
+  if (goesOn) return { kind: "working" };
   const own = events.filter((event) => !event.subagent);
   const latest = own.at(-1)?.payload;
   const recovery = recoveryFromEvents([...own]);
@@ -72,6 +76,8 @@ export function statusLineState({ transcript, events, tabStatus }: { transcript:
   if (latest?.type === "error" && latest.fatal) return { kind: "failed", reason: fewWords(latest.message), at: own.at(-1)!.ts };
   let last = transcript.turns.at(-1);
   if (last && !last.completed) {
+    // The computer's program ended under it, and nothing goes on: the turn has no end, and nobody works on it.
+    if (tabStatus === "waiting" && recovery === "disconnected") return { kind: "needs_you" };
     if (transcript.workingSince !== undefined) return { kind: "working", since: transcript.workingSince };
     if (tabStatus === "in_progress") return { kind: "working", since: Date.parse(last.ts) || undefined };
     // A status or error line after a turn ended opens a turn of no one's
@@ -119,7 +125,7 @@ export function statusLineText(state: StatusLineState, now: number, locales?: st
     case "needs_answer": return { label: "Needs your answer", detail: state.since !== undefined ? elapsed(state.since, now) : null };
     case "needs_approval": return { label: listLabel({ status: "waiting", activity: "needs_permission" }), detail: state.since !== undefined ? elapsed(state.since, now) : null };
     case "needs_you": return { label: listLabel({ status: "waiting", activity: null }), detail: null };
-    case "done": return { label: "Done", detail: time(state.at) };
+    case "done": return { label: state.open ? "Ended" : "Done", detail: time(state.at) };
     case "stopped": return { label: "Stopped", detail: state.reason ?? time(state.at) };
     case "failed": return { label: "Failed", detail: state.reason ?? time(state.at) };
   }
@@ -167,7 +173,7 @@ export function StatusLine({ state, onStop, onStopSession, stopping = false }: {
     : state.kind === "needs_answer" ? <CircleHelp size={16} color={palette.warning} />
       : state.kind === "needs_approval" ? <ShieldAlert size={16} color={palette.warning} />
         : state.kind === "needs_you" ? <CircleAlert size={16} color={palette.warning} />
-          : state.kind === "done" ? <Check size={16} color={palette.success} />
+          : state.kind === "done" ? <Check size={16} color={state.open ? palette.muted : palette.success} />
             : state.kind === "stopped" ? <Square size={14} color={palette.muted} />
               : <CircleX size={16} color={palette.danger} />;
   const spoken = detail ? `${label} · ${detail}` : label;
@@ -193,3 +199,13 @@ const styles = StyleSheet.create({
   stop: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 34, borderRadius: 10, borderCurve: "continuous", paddingHorizontal: 12 },
   stopText: { ...typography.body, fontWeight: "600" },
 });
+
+/** The standing line's word for the same state; `undefined` where the transcript alone has to say. */
+export function progressPhase(state: StatusLineState | null): ProgressPhase | undefined {
+  switch (state?.kind) {
+    case undefined: return undefined;
+    case "needs_answer": case "needs_approval": case "needs_you": return "waiting";
+    case "done": return "ended";
+    default: return state!.kind as ProgressPhase;
+  }
+}

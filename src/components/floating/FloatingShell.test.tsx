@@ -21,6 +21,7 @@ import "./FloatingShell";
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
+  handlers: new Map<string, Set<(event: { payload: unknown }) => void>>(),
   ask: vi.fn(),
   message: vi.fn().mockResolvedValue(undefined),
   emitTo: vi.fn().mockResolvedValue(undefined),
@@ -30,8 +31,11 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, Channel: class {}
 vi.mock("@tauri-apps/api/event", () => ({
   emitTo: mocks.emitTo,
   listen: vi.fn(async (event: string, handler: (event: { payload: unknown }) => void) => {
-    mocks.listeners.set(event, handler);
-    return () => mocks.listeners.delete(event);
+    // Several parts of the app listen for the same event, in any order.
+    const handlers = mocks.handlers.get(event) ?? new Set();
+    mocks.handlers.set(event, handlers.add(handler));
+    mocks.listeners.set(event, (sent) => { for (const each of [...handlers]) each(sent); });
+    return () => handlers.delete(handler);
   }),
 }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setBadgeCount: vi.fn(async () => undefined), setTheme: vi.fn(async () => undefined) }) }));
@@ -106,6 +110,7 @@ const called = (command: string) => mocks.invoke.mock.calls.filter(([name]) => n
 beforeEach(() => {
   localStorage.clear();
   mocks.listeners.clear();
+  mocks.handlers.clear();
   mocks.ask.mockReset();
   mocks.emitTo.mockReset().mockResolvedValue(undefined);
   mocks.message.mockClear();

@@ -5,7 +5,7 @@ import sharedCases from "./sharedBranchCases.json";
 import { combinedSessionStatus, SESSION_STATUSES, sessionStatus, sharedBranchSessions, statusText, statusTooltip, type AgentActivity, type SessionStatusInput, type StatusDescription, type StatusTab, type WorkState } from "./sessionStatus";
 
 /** The screens' set (17.07, 02.15): no other label may reach a row. */
-const SCREEN_LABELS = ["Working", "Needs approval", "Needs you", "Checks failing", "Ready to merge", "Draft PR", "In review", "Merged", "Uncommitted", "No changes", "Not started"];
+const SCREEN_LABELS = ["Working", "Needs approval", "Needs you", "Failed", "Checks failing", "Ready to merge", "Draft PR", "In review", "Merged", "Uncommitted", "No changes", "Not started"];
 
 describe("session status shared by desktop, CLI and phone", () => {
   it.each(cases)("$name", ({ input, expected }) => {
@@ -32,6 +32,7 @@ describe("session status shared by desktop, CLI and phone", () => {
     ["setup_failed", "Needs you", "Setup failed", /could not start/],
     ["stopping", "Working", "Stopping", /stop/],
     ["background", "Working", "Waiting on background task", /background/],
+    ["going_on", "Working", "Goes on soon", /by itself/],
     ["local_only", "Uncommitted", "Local only", /no pull request/],
     ["checks_running", "In review", "Checks running", /pending or running/],
     ["merge_conflict", "Needs you", "Merge conflict", /conflicts/],
@@ -134,6 +135,10 @@ describe("session status shared by desktop, CLI and phone", () => {
       { tabs: [{ status: "in_progress", activity: "background" }, { status: "idle", activity: "stopping" }] },
       { tabs: [{ status: "waiting", activity: "needs_answer" }, { status: "in_progress", activity: "needs_permission" }] },
       { tabs: [{ status: "in_progress", activity: "background" }] },
+      { tabs: [{ status: "in_progress" }, { status: "in_progress", activity: "going_on" }] },
+      { tabs: [{ status: "completed", activity: "going_on" }, { status: "waiting", activity: "turn_failed" }] },
+      { tabs: [{ status: "completed", activity: "turn_failed" }, { status: "idle", activity: "background" }] },
+      { tabs: [{ status: "completed", activity: "turn_failed" }], work: "uncommitted" },
       { tabs: [], branch: "f", branchStatus: { branch: "f", checked: true, headMatches: true, pr: { number: 5, state: "OPEN", draft: true, mergeable: "CONFLICTING", mergeStateStatus: "DIRTY", checks: "ERROR", inMergeQueue: true } } },
       { tabs: [], branch: "f", branchStatus: { branch: "f", checked: true, headMatches: true, pr: { number: 6, state: "OPEN", draft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", checks: "EXPECTED", inMergeQueue: false } } },
     ];
@@ -152,7 +157,7 @@ describe("session status shared by desktop, CLI and phone", () => {
     const pick = <T,>(items: readonly T[]): T => items[nextInt(items.length)]!;
     const tabStatuses: readonly StatusTab["status"][] = ["idle", "in_progress", "completed", "waiting"];
     const activities: readonly (AgentActivity | null | undefined)[] = [
-      null, undefined, "needs_permission", "needs_answer", "review_plan", "setup_failed", "stopping", "setting_up", "background",
+      null, undefined, "needs_permission", "needs_answer", "review_plan", "setup_failed", "stopping", "setting_up", "background", "turn_failed", "going_on",
     ];
     const prStates = ["OPEN", "MERGED", "CLOSED"] as const;
     const mergeables = ["MERGEABLE", "CONFLICTING", "UNKNOWN"] as const;

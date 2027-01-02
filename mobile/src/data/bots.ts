@@ -20,6 +20,8 @@ export interface BotTeamLine {
   workingSince?: string | null;
   /** The soonest next run of its duties that are on. */
   nextCheck?: string | null;
+  /** The usage limit its agent stopped at, while none of its sessions is at work. Absent from an older computer. */
+  usageLimit?: { resetsAtMs?: number } | null;
 }
 
 /** `bots.list`: every bot, what needs the owner across them, and what each is doing. */
@@ -107,7 +109,9 @@ function isEntry(value: unknown): value is NeedsYouEntry {
 /** A `bots.list` answer, with any entry this phone cannot read left out. */
 export function readOverview(value: unknown): BotsOverview | null {
   if (!object(value) || !object(value.bots) || !Array.isArray(value.bots.bots) || !object(value.needsYou) || !Array.isArray(value.needsYou.entries)) return null;
-  const bots = value.bots.bots.filter(isBot);
+  // Pinned on the computer, first here too. Its folders are the sidebar's, and the phone's list has none.
+  const read = value.bots.bots.filter(isBot);
+  const bots = [...read.filter((bot) => bot.pinned), ...read.filter((bot) => !bot.pinned)];
   const needs = value.needsYou as Record<string, unknown>;
   const hasFixes = "fixes" in value || "appliedFixesCount" in value || "applied_fixes_count" in value;
   const parsedFixes = hasFixes ? readBotFixesPayload(value) : null;
@@ -190,6 +194,13 @@ export function clock(iso: string): string {
   return `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
 }
 
+/** "14:30", or "Sat 14:30" on another day: when a usage limit resets. */
+function resetClock(at: number, now: number): string {
+  const when = new Date(at);
+  const time = clock(when.toISOString());
+  return when.toDateString() === new Date(now).toDateString() ? time : `${when.toLocaleDateString(undefined, { weekday: "short", day: "numeric" })} ${time}`;
+}
+
 export type TeamTone = "needs" | "working" | "quiet" | "paused";
 
 /** A bot's row on the Bots tab (23.08): what it is doing, in a word or a line, and since when. */
@@ -197,6 +208,8 @@ export function teamStatus(bot: Bot, line: BotTeamLine | undefined, needsYou: nu
   if (bot.paused) return { text: "Paused", tone: "paused", at: ago(bot.paused.at, now) };
   if (needsYou > 0) return { text: "Needs your answer", tone: "needs", at: "" };
   if (line?.working) return { text: line.working, tone: "working", at: ago(line.workingSince, now) };
+  const limit = line?.usageLimit;
+  if (limit && (limit.resetsAtMs === undefined || limit.resetsAtMs > now)) return { text: limit.resetsAtMs === undefined ? "Usage limit reached" : `Limit until ${resetClock(limit.resetsAtMs, now)}`, tone: "paused", at: "" };
   const next = line?.nextCheck ? clock(line.nextCheck) : "";
   return { text: next ? `Quiet · next check ${next}` : "Quiet", tone: "quiet", at: "" };
 }

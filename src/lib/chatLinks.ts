@@ -256,16 +256,23 @@ function collapseRelative(parts: string[]): string | null {
   return stack.join("/");
 }
 
+/** `path` without the slashes at its end. Counted from there: `/\/+$/` begins anew at every slash of a long row of them. */
+function withoutTrailingSlashes(path: string): string {
+  let end = path.length;
+  while (end > 0 && path[end - 1] === "/") end -= 1;
+  return path.slice(0, end);
+}
+
 /** Resolve a chat file path inside a remote/cloud workspace without touching the local PC filesystem. */
 function resolveRemoteChatPath(destinationPath: string, context: ChatLinkContext): LocalPathInfo {
   const raw = normalizePosix(destinationPath).trim();
   if (!raw || raw.includes("\0") || WINDOWS_ABSOLUTE.test(destinationPath.trim()) || UNC_PATH.test(destinationPath.trim())) {
     throw new Error("This file is outside the workspace.");
   }
-  const rootPath = normalizePosix(context.cwd || "").replace(/\/+$/, "");
-  const basePath = normalizePosix(context.basePath ?? context.cwd ?? "").replace(/\/+$/, "");
+  const rootPath = withoutTrailingSlashes(normalizePosix(context.cwd || ""));
+  const basePath = withoutTrailingSlashes(normalizePosix(context.basePath ?? context.cwd ?? ""));
   const trailingSlash = raw.endsWith("/") && raw.length > 1;
-  const cleanRaw = raw.replace(/\/+$/, "");
+  const cleanRaw = withoutTrailingSlashes(raw);
 
   let rel: string | null = null;
   if (cleanRaw.startsWith("/")) {

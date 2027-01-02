@@ -63,7 +63,8 @@ pub(crate) fn request(
     // A guest's prompt or stop for a tab whose agent is being stopped waits
     // for that stop, as the host's own prompt does (#727).
     let admission = match (method, params["tabId"].as_str()) {
-        ("session.send" | "session.queue" | "session.steer" | "session.stop", Some(tab)) => admission::lock_for(session, tab),
+        ("session.send" | "session.queue" | "session.steer", Some(tab)) => sessions.admit(session, tab),
+        ("session.stop", Some(tab)) => admission::lock_for(session, tab),
         _ => admission::lock(),
     };
     let mut sharing = sessions.sharing.lock().unwrap();
@@ -275,11 +276,12 @@ pub(crate) fn request(
             Ok(json!({ "stopped": true, "interrupted": false }))
         }
         "permission.respond" => {
-            sessions.respond_permission(
+            sessions.respond_permission_from_guest(
                 session,
                 tab_id,
                 params["requestId"].as_str().context("Request required.")?,
                 params["optionId"].as_str().context("Option required.")?,
+                &share.write_permit(connection, tab_id)?,
             )?;
             share.record(
                 &person.user_id,
@@ -309,6 +311,12 @@ pub(crate) fn drain_queue(
     owner: Option<&super::owner::Actor>,
     session: &str,
 ) -> Result<()> {
+    let waiting: std::collections::BTreeSet<String> = sessions.sharing.lock().unwrap().sessions.get(session)
+        .map(|share| share.queue.iter().map(|input| input.tab_id.clone()).collect()).unwrap_or_default();
+    for tab in &waiting {
+        sessions.ask_codex_ahead(session, tab);
+        sessions.settle_ended_codex_ahead(session, tab);
+    }
     // Never wait for checkout admission while holding sharing or a view lease.
     let admission = admission::lock();
     let mut sharing = sessions.sharing.lock().unwrap();

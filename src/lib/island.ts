@@ -1,3 +1,4 @@
+import { goesOnByItself, tabNeedsPerson } from "@terminalx/portable/goesOn";
 import { askChoices, askOpens, askSubject, askTitle, type AskChoice, type OpenAsk, type OpenWait, type RowAsk } from "@/components/dashboard/askInPlace";
 import { LATE_WORDS, UNKNOWN_WORDS } from "@/lib/requestAnswers";
 import type { SessionEntry, TabEntry } from "@/types/session";
@@ -80,9 +81,9 @@ export function islandSessions(sessions: readonly SessionEntry[]): SessionEntry[
   return sessions.filter((session) => !session.archived && !session.parent);
 }
 
-/** Every tab that waits: one that was folded away must not hide another. */
+/** Every tab that waits for the reader: one that was folded away must not hide another. */
 export function waitingTabs(session: SessionEntry, muted: IslandInput["muted"]): TabEntry[] {
-  return session.tabs.filter((tab) => tab.status === "waiting" && !muted(session, tab.id));
+  return session.tabs.filter((tab) => tabNeedsPerson(tab) && !muted(session, tab.id));
 }
 
 /** The row of something that is no session of this computer. A session's row has the session's own id. */
@@ -90,7 +91,9 @@ export const otherRowId = (id: string): string => `desk:${id}`;
 
 export const tabKey = (sessionId: string, tabId: string): string => `${sessionId}/${tabId}`;
 
-export const isWorking = (session: SessionEntry): boolean => session.tabs.some((tab) => tab.status === "in_progress");
+/** A turn that was cut off and goes on by itself is at work, as on its row. */
+export const atWork = (tab: TabEntry): boolean => tab.status === "in_progress" || goesOnByItself(tab);
+export const isWorking = (session: SessionEntry): boolean => session.tabs.some(atWork);
 
 /** Its setup broke: the runtime says so beside the plain "waiting". */
 const setupFailed = (session: SessionEntry): boolean => session.rowStatus?.tabs.some((tab) => tab.activity === "setup_failed") === true;
@@ -176,7 +179,7 @@ function list(input: IslandInput, waiting: readonly Waiting[], working: readonly
       tone: failed ? "failed" : "waiting",
       since,
     })),
-    ...working.map((session) => row(session, session.tabs.find((tab) => tab.status === "in_progress"), "Working", "working", input.workingSince.get(session.id) ?? null)),
+    ...working.map((session) => row(session, session.tabs.find(atWork), "Working", "working", input.workingSince.get(session.id) ?? null)),
   ].slice(0, MOST_ROWS);
   const works = `${working.length} working`;
   if (!count) return { word: works, tone: "working", rows };

@@ -4217,6 +4217,8 @@ pub fn structured_event_to_payloads(event: &StructuredEvent) -> Vec<crate::event
                 handoff: None,
             }]
         }
+        // Whose they are is said where they are published.
+        StructuredEvent::OfSubagent { event, .. } => structured_event_to_payloads(event),
         StructuredEvent::ConfigOptionsUpdated { .. }
         | StructuredEvent::SlashCommandsUpdated { .. } => Vec::new(),
         StructuredEvent::RetryNotice { cause } => vec![Payload::Status {
@@ -4574,8 +4576,9 @@ done
             assert!(Instant::now() < deadline, "timed out waiting for manual permission prompt");
             std::thread::sleep(Duration::from_millis(20));
         }
+        let asked = engine.pending_requests("s-neon", "t-neon").remove(0).request_id;
         engine
-            .respond_request("s-neon", "t-neon", "perm-1", StructuredDecision::AllowOnce)
+            .respond_request("s-neon", "t-neon", &asked, StructuredDecision::AllowOnce)
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {

@@ -15,13 +15,14 @@ import { HostRefusal } from "./host-refusal";
 /**
  * What stopped the tab and what can be done about it, as the desktop's banner
  * says. `tab`: what the Mac says the tab runs; a native Codex tab (#644) is
- * never sent to a terminal it does not have.
+ * never sent to a terminal it does not have. `goesOn`: the chat goes on by
+ * itself soon, and nothing here may send a second time.
  */
-export function recoveryState(events: AgentEvent[], asks: number, tab?: Pick<TabControls, "transport"> | null): { kind: RecoveryKind | null; offer: RecoveryOffer } {
+export function recoveryState(events: AgentEvent[], asks: number, tab?: Pick<TabControls, "transport"> | null, goesOn = false): { kind: RecoveryKind | null; offer: RecoveryOffer } {
   const kind = recoveryFromEvents(events);
   const native = tab?.transport === "experimentalCodexStdio";
   // Signing an agent in is done in its terminal, which the phone does not open.
-  return { kind, offer: recoveryOffer(kind, { asks, canResend: true, canSendContinue: true, canSignIn: false, native }) };
+  return { kind, offer: recoveryOffer(kind, { asks, canResend: true, canSendContinue: true, canSignIn: false, native, goesOn }) };
 }
 
 /** What the tab runs and the choices its pickers offer: the desktop composer's. */

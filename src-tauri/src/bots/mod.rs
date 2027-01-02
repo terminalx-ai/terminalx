@@ -8,6 +8,7 @@
 //! every operation here refuses, and nothing about the app changes.
 
 pub mod access;
+pub mod arrange;
 pub mod changes;
 pub mod channels;
 pub mod chat_apps;
@@ -353,13 +354,16 @@ pub struct Bot {
 pub struct BotList {
     pub revision: u64,
     pub bots: Vec<Bot>,
+    /// The folders the sidebar shows them in (`arrange`): a bot names its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<arrange::BotFolder>,
     /// Records in `bots.json` this build cannot read. They are kept as they are, and listed by none.
     pub unreadable: usize,
 }
 
 impl From<&bot_store::Snapshot> for BotList {
     fn from(snapshot: &bot_store::Snapshot) -> Self {
-        Self { revision: snapshot.revision, bots: snapshot.bots.clone(), unreadable: snapshot.unreadable.len() }
+        Self { revision: snapshot.revision, bots: snapshot.bots.clone(), folders: snapshot.folders.clone(), unreadable: snapshot.unreadable.len() }
     }
 }
 
@@ -528,8 +532,13 @@ fn memory_text() -> String {
 /// Change the bots and announce the saved list (`bots_changed`) while the
 /// store is still locked, so announcements leave in the order of the saves.
 fn change_listed<T>(sink: &dyn EventSink, f: impl FnOnce(&mut Vec<Bot>) -> Result<T>) -> Result<(T, BotList)> {
+    change_arranged(sink, |bots, _| f(bots))
+}
+
+/// [`change_listed`], with the folders the bots are in.
+fn change_arranged<T>(sink: &dyn EventSink, f: impl FnOnce(&mut Vec<Bot>, &mut Vec<arrange::BotFolder>) -> Result<T>) -> Result<(T, BotList)> {
     let mut saved = None;
-    let out = bot_store::change(f, |snapshot| {
+    let out = bot_store::change_arranged(f, |snapshot| {
         let mut list = BotList::from(snapshot);
         let now = chrono::Utc::now();
         list.bots.iter_mut().for_each(|bot| forget_stale_request(bot, now));
@@ -1211,6 +1220,10 @@ pub fn call(sink: &dyn EventSink, operation: &str, params: &Value) -> Result<Val
         "pauseAll" => serde_json::to_value(pause_all_from(sink, OWNER, pause::from_param(params))?)?,
         "resumeAll" => serde_json::to_value(resume_all(sink)?)?,
         "dismissResume" => serde_json::to_value(dismiss_resume(sink, string("id")?)?)?,
+        "arrange" => {
+            let change = serde_json::from_value(params["change"].clone()).map_err(|error| refused(format!("Invalid change: {error}")))?;
+            serde_json::to_value(arrange::arrange(sink, change)?)?
+        }
         "roleRead" => json!(role_read(string("id")?)?),
         "spentToday" => json!({"usd": spent_today(string("id")?)?, "day": crate::stats::today()}),
         "roleWrite" => serde_json::to_value(role_write(sink, string("id")?, string("text")?, params["expected"].as_str())?)?,

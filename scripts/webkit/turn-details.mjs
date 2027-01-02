@@ -19,15 +19,16 @@ const SOON = new Date(NOW.getTime() + 88 * 60_000);
 const fiveHourReset = `Resets at ${clock(SOON)} · in 1h 28m`;
 const weeklyReset = `Resets ${WEEKLY_RESET.toLocaleDateString(LOCALE, { weekday: "short" })} ${clock(WEEKLY_RESET)}`;
 
-const fixture = `
+// The first turn begins `began` minutes ago and ends 71 minutes ago, at 12:18 PM: the widest time of day.
+const fixture = (began) => `
   const backend = window.__PW_STUB__;
   const now = Date.now();
   const at = (minutesAgo) => new Date(now - minutesAgo * 60_000).toISOString();
   const session = {
     id: "td-s1", projectPath: "/repos/p0", cwd: "/repos/p0", branch: "dedupe-permission-cards", worktreeRemoved: false,
-    title: "Fix duplicate permission cards", created: at(30), modified: at(1), archived: false, pinned: false, activeTab: "td-t1",
+    title: "Fix duplicate permission cards", created: at(3000), modified: at(1), archived: false, pinned: false, activeTab: "td-t1",
     tabs: [{ id: "td-t1", harness: "claude", title: "Fix duplicate permission cards", model: "claude-opus-5-5", effort: "high", permissionMode: "manual",
-      status: "completed", created: at(30), modified: at(1), providerSessionId: "11111111-1111-4111-8111-111111111111" }],
+      status: "completed", created: at(3000), modified: at(1), providerSessionId: "11111111-1111-4111-8111-111111111111" }],
   };
   backend.answers.list_sessions = [session];
   backend.answers.list_workspaces = [{ path: "/repos/p0", name: "main", branch: "dedupe-permission-cards", head: "abc", isMain: true, managed: false, uncommitted: 0, additions: 0, deletions: 0, unpushed: 0, ahead: 0, behind: 0 }];
@@ -37,10 +38,10 @@ const fixture = `
   const event = (minutesAgo, payload, extra = {}) => ({ id: "e" + (++seq), seq, sessionId: "td-s1", tabId: "td-t1", harness: "claude", ts: at(minutesAgo), payload, ...extra });
   const usage = { inputTokens: 66, outputTokens: 1058, cacheReadTokens: 96065, cacheWriteTokens: 36895, costUsd: 0.38, model: "claude-opus-5-5", effort: "high", fast: false, contextUsed: 312000, contextMax: 1000000 };
   backend.answers.load_tab_events = () => [
-    event(12, { type: "user_message", text: "Permission cards show up twice. Dedupe them by tool_use_id in AskCards and add a regression test.", queued: false }, { messageTs: at(12) }),
-    event(12, { type: "turn_started" }),
-    event(11, { type: "assistant_text", text: "Done. Permission cards are now keyed by \`tool_use_id\`, so the hook frame and the transcript line collapse into one card." }, { messageTs: at(11) }),
-    event(11, { type: "turn_completed", status: "ok", durationMs: 72000, usage, authFailed: false }),
+    event(${began}, { type: "user_message", text: "Permission cards show up twice. Dedupe them by tool_use_id in AskCards and add a regression test.", queued: false }, { messageTs: at(${began}) }),
+    event(${began}, { type: "turn_started" }),
+    event(71, { type: "assistant_text", text: "Done. Permission cards are now keyed by \`tool_use_id\`, so the hook frame and the transcript line collapse into one card." }, { messageTs: at(71) }),
+    event(71, { type: "turn_completed", status: "ok", durationMs: 72000, usage, authFailed: false }),
     event(3, { type: "user_message", text: "Commit it and open a PR using the template I attached.", queued: false }, { messageTs: at(3) }),
     event(3, { type: "turn_started" }),
     event(2, { type: "assistant_text", text: "Committed and opened a PR against main with the template's Summary, Test plan and Risk sections." }, { messageTs: at(2) }),
@@ -70,9 +71,16 @@ async function layout(root) {
   });
 }
 
+/** The line that says when a turn began and ended: its words, its size, and whether each end is whole and on one line. */
+const timeRange = (details) => details.getByTestId("turn-range").evaluate((line) => {
+  const box = line.getBoundingClientRect();
+  const ends = [...line.children].map((end) => { const r = end.getBoundingClientRect(); return { width: Math.round(r.width), lines: Math.round(r.height / parseFloat(getComputedStyle(line).lineHeight)), inside: r.left >= box.left - 1 && r.right <= box.right + 1 }; });
+  return { text: line.textContent, width: Math.round(box.width), needs: line.scrollWidth, ends, whole: line.scrollWidth <= line.clientWidth + 1 && ends.length === 2 && ends.every((end) => end.inside && end.lines === 1) };
+});
+
 try {
   for (const colorScheme of ["dark", "light"]) {
-    const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width: 1440, height: 900 }, { extra: fixture, colorScheme, locale: LOCALE, now: NOW });
+    const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width: 1440, height: 900 }, { extra: fixture(72), colorScheme, locale: LOCALE, now: NOW });
     await openConversation(page, "Fix duplicate permission cards");
     const footers = page.getByTestId("turn-footer");
     await footers.first().waitFor();
@@ -113,8 +121,8 @@ try {
       "nothing under 12px": geometry.small.length === 0,
       "nothing spills": geometry.spill.length === 0,
     }, geometry);
-    const range = await details.locator("p.font-mono").first().evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
-    failed += report(`turn details ${colorScheme}`, { "time range fits on its line": range });
+    const range = await timeRange(details);
+    failed += report(`turn details ${colorScheme}`, { "the time range is whole": range.whole && /12:17:00.PM → 12:18:00.PM$/.test(range.text) }, range);
     await page.waitForTimeout(400);
     if (shots) await page.screenshot({ path: `${shots}/turn-details-${colorScheme}.png` });
     await page.keyboard.press("Escape");
@@ -169,6 +177,19 @@ try {
     await page.waitForTimeout(400);
     if (shots) await page.screenshot({ path: `${shots}/context-${colorScheme}.png` });
     await page.close();
+
+    // A turn that ran for a day: both ends name theirs.
+    const overnight = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width: 1440, height: 900 }, { extra: fixture(72 + 24 * 60), colorScheme, locale: LOCALE, now: NOW });
+    await openConversation(overnight, "Fix duplicate permission cards");
+    await overnight.evaluate(() => document.fonts.ready);
+    const long = overnight.getByTestId("turn-footer").first();
+    await long.hover();
+    await long.getByRole("button", { name: /^Turn details: / }).click();
+    const twoDays = await timeRange(overnight.getByRole("dialog", { name: "Turn details" }));
+    failed += report(`turn over two days ${colorScheme}`, { "the time range is whole, with both days": twoDays.whole && /Nov 19 · 12:17:00.PM → Fri, Nov 20 · 12:18:00.PM$/.test(twoDays.text) }, twoDays);
+    await overnight.waitForTimeout(400);
+    if (shots) await overnight.screenshot({ path: `${shots}/turn-details-two-days-${colorScheme}.png` });
+    await overnight.close();
   }
 } finally {
   await browser.close();

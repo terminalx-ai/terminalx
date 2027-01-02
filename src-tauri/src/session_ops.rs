@@ -1860,10 +1860,22 @@ pub(crate) fn adopt_tab_titles(session_id: &str) -> Result<Option<SessionEntry>>
     .map_err(err)
 }
 
+/// Where the entry records a title someone gave it: with Rename in a window, from a phone, or with the CLI. Not every
+/// way pins the tab's name too, and a given name may read like one the app makes, so its words do not tell.
+const GIVEN_TITLE_KEY: &str = "givenTitle";
+
+/// Whether `session` goes by a title someone gave it, which nothing the app makes up replaces.
+pub(crate) fn has_given_title(session: &SessionEntry) -> bool {
+    session.unknown.get(GIVEN_TITLE_KEY).and_then(|value| value.as_str()) == Some(session.title.as_str())
+}
+
 /// Whether `session` still carries a placeholder title made before anything
 /// was asked in it (`""`, `"New session"`, `"Quick chat"`, or a plain bot
 /// chat's `"Chat with <bot>"`, PRO-585).
 pub(crate) fn is_placeholder_title(session: &SessionEntry) -> bool {
+    if has_given_title(session) {
+        return false;
+    }
     let title = session.title.trim();
     title.is_empty()
         || title == "New session"
@@ -1876,7 +1888,7 @@ pub(crate) fn is_placeholder_title(session: &SessionEntry) -> bool {
 /// first request or agent. System-owned bot chat titles (home chat, channel
 /// chats, duty runs) are never replaced (PRO-585).
 pub(crate) fn automatic_session_title(session: &SessionEntry, first_prompt: &str) -> bool {
-    if crate::bots::chat::has_fixed_title(session) {
+    if crate::bots::chat::has_fixed_title(session) || has_given_title(session) {
         return false;
     }
     // A title written for the session from its opening message is kept, even
@@ -1929,7 +1941,23 @@ pub(crate) fn update_session_meta(session_id: &str, patch: &SessionPatch) -> Res
     let switched_on = patch.auto_pr.is_some_and(|choice| choice.on == Some(true)).then(|| crate::outside_code::switched_on_for(session_id));
     index::update_session(session_id, |s| {
         if let Some(title) = &patch.title {
-            s.title = title.clone();
+            let before = std::mem::replace(&mut s.title, title.clone());
+            // An emptied one gives the choice back to the app.
+            if title.trim().is_empty() {
+                s.unknown.remove(GIVEN_TITLE_KEY);
+            } else {
+                s.unknown.insert(GIVEN_TITLE_KEY.into(), title.clone().into());
+                // The lists show a one-tab session by its tab. A window renames that too; a phone and the CLI do not.
+                if let [tab] = s.tabs.as_mut_slice() {
+                    // One a person named goes along while both bear the same name: it was given to the chat.
+                    if !tab.follow.title_pinned {
+                        keep_generated_title(tab, title);
+                        tab.title = Some(title.clone());
+                    } else if tab.title.as_deref() == Some(before.as_str()) {
+                        tab.title = Some(title.clone());
+                    }
+                }
+            }
         }
         if let Some(pinned) = patch.pinned {
             s.pinned = pinned;
@@ -2078,6 +2106,15 @@ pub(crate) fn reopen_tab_entry(session_id: &str, tab_id: &str) -> Result<TabEntr
     index::reopen_tab(session_id, tab_id).map_err(err)
 }
 
+/// Keep the name `tab` goes by now, before `next` takes its place, for when the reader takes theirs away again. A
+/// window renames the session and then its tab: the second finds `next` there already, and the first name stays kept.
+fn keep_generated_title(tab: &mut TabEntry, next: &str) {
+    if let Some(prev) = tab.title.as_deref().map(str::trim).filter(|prev| !prev.is_empty() && *prev != next.trim()) {
+        let prev = prev.to_string();
+        tab.unknown.insert("generatedTitle".into(), serde_json::Value::String(prev));
+    }
+}
+
 /// Give an agent tab the reader's own title: its name from then on, whatever
 /// runs in the tab and whichever conversation it moves on to (#437). `None`
 /// or a blank one takes it away, and the tab goes by the first request of
@@ -2089,9 +2126,7 @@ pub(crate) fn rename_tab_entry(session_id: &str, tab_id: &str, title: Option<Str
     index::update_tab(session_id, tab_id, |tab| {
         if let Some(next) = title {
             if !tab.follow.title_pinned {
-                if let Some(prev) = tab.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    tab.unknown.insert("generatedTitle".into(), serde_json::Value::String(prev.to_string()));
-                }
+                keep_generated_title(tab, &next);
             }
             tab.follow.title_pinned = true;
             tab.title = Some(next);
@@ -2110,6 +2145,42 @@ pub(crate) fn rename_tab_entry(session_id: &str, tab_id: &str, title: Option<Str
         let _ = store::conversation_titles::name_tab(session_id, tab_id);
     }
     Ok(())
+}
+
+/// The session's own title, and whether that was given, from before its only tab was named: for when that name is
+/// taken away again.
+const TITLE_BEFORE_KEY: &str = "titleBeforeTab";
+
+/// A person names a tab, in a window or on a phone. The only tab's name is the chat's: the session takes it too, as a
+/// tab takes its session's in [`update_session_meta`], since some lists go by the one and some by the other. Beside
+/// other tabs it is the tab's alone. Taken away again, the session goes by the title it had before.
+pub(crate) fn name_tab_by_person(session_id: &str, tab_id: &str, title: Option<String>) -> Result<()> {
+    let title = title.map(|title| title.trim().to_string()).filter(|title| !title.is_empty());
+    let before = index::get(session_id).map_err(err)?.tab(tab_id).and_then(|tab| tab.title.clone());
+    rename_tab_entry(session_id, tab_id, title.clone())?;
+    index::update(|sessions| {
+        let Some(session) = sessions.iter_mut().find(|session| session.id == session_id && session.tabs.len() == 1) else { return Ok(()) };
+        if let Some(title) = title {
+            if session.title != title {
+                let own = std::mem::replace(&mut session.title, title.clone());
+                let given = session.unknown.contains_key(GIVEN_TITLE_KEY);
+                session.unknown.entry(TITLE_BEFORE_KEY.into()).or_insert(serde_json::json!({ "title": own, "given": given }));
+            }
+            session.unknown.insert(GIVEN_TITLE_KEY.into(), title.into());
+        } else if let Some(own) = session.unknown.remove(TITLE_BEFORE_KEY) {
+            // Named otherwise since: that name is not this one's to take away.
+            if let Some(title) = own["title"].as_str().filter(|_| before.as_deref() == Some(session.title.as_str())) {
+                session.title = title.to_string();
+                if own["given"] == true {
+                    session.unknown.insert(GIVEN_TITLE_KEY.into(), title.into());
+                } else {
+                    session.unknown.remove(GIVEN_TITLE_KEY);
+                }
+            }
+        }
+        Ok(())
+    })
+    .map_err(err)
 }
 
 /// Delete one session: its index entry, logs, attachments and the agents'
@@ -2400,6 +2471,65 @@ mod tests {
         .unwrap();
     }
 
+    fn names(session_id: &str) -> (String, Option<String>) {
+        let session = index::get(session_id).unwrap();
+        (session.title.clone(), session.tabs[0].title.clone())
+    }
+
+    /// The phone renamed the only tab, and the lists that go by the session's title kept the old name.
+    #[test]
+    fn a_chat_named_by_its_only_tab_goes_by_that_name_everywhere_until_it_is_taken_away() {
+        let _home = crate::store::temp_home();
+        one_tab_session("Sweep the yard", "codex");
+        let both = |name: &str| (name.to_string(), Some(name.to_string()));
+        name_tab_by_person("n", "only", Some("  The printer ".into())).unwrap();
+        assert_eq!(names("n"), both("The printer"));
+        name_tab_by_person("n", "only", Some("The scanner".into())).unwrap();
+        assert_eq!(names("n"), both("The scanner"));
+        name_tab_by_person("n", "only", None).unwrap();
+        assert_eq!(names("n").0, "Sweep the yard", "its first name, not the one between");
+        assert!(!index::get("n").unwrap().unknown.contains_key(GIVEN_TITLE_KEY), "nobody gave it that one");
+    }
+
+    /// Named by its tab, then by the command, which knows only the session: one name still.
+    #[test]
+    fn a_session_renamed_after_its_only_tab_takes_the_tab_along() {
+        let _home = crate::store::temp_home();
+        one_tab_session("Sweep the yard", "codex");
+        name_tab_by_person("n", "only", Some("The printer".into())).unwrap();
+        update_session_meta("n", &SessionPatch { title: Some("By command".into()), ..Default::default() }).unwrap();
+        assert_eq!(names("n"), ("By command".into(), Some("By command".into())));
+    }
+
+    /// A name a person gave wins over the one made from the first words, whichever of the two they renamed.
+    #[test]
+    fn a_name_given_by_the_tab_or_the_session_is_not_replaced_after_a_turn() {
+        for by_tab in [true, false] {
+            let _home = crate::store::temp_home();
+            one_tab_session("You are the owner's chief of staff for the company.", "codex");
+            if by_tab {
+                name_tab_by_person("n", "only", Some("Inbox".into())).unwrap();
+            } else {
+                update_session_meta("n", &SessionPatch { title: Some("Inbox".into()), ..Default::default() }).unwrap();
+            }
+            said("n", "only", LONG_PROMPT);
+            store::conversation_titles::name_tab("n", "only").unwrap();
+            adopt_agent_title("n").unwrap();
+            adopt_tab_titles("n").unwrap();
+            assert_eq!(names("n"), ("Inbox".into(), Some("Inbox".into())), "by its tab: {by_tab}");
+        }
+    }
+
+    #[test]
+    fn a_tab_named_beside_others_leaves_the_sessions_name_alone() {
+        let _home = crate::store::temp_home();
+        two_tab_session();
+        let before = index::get("s").unwrap().title;
+        name_tab_by_person("s", "talked", Some("My review".into())).unwrap();
+        let session = index::get("s").unwrap();
+        assert_eq!((&session.title, session.tab("talked").unwrap().title.as_deref()), (&before, Some("My review")));
+    }
+
     const LONG_PROMPT: &str = "You are the owner's chief of staff for the company.\nPlease triage the support inbox every morning, then report.";
 
     fn a_session_from_a_long_prompt_gets_a_short_name_for_any_agent() {
@@ -2425,9 +2555,7 @@ mod tests {
         // A lone tab in a session given its name when it was started.
         one_tab_session("Tabs show the generated title", "claude");
         said("n", "only", LONG_PROMPT);
-        store::conversation_titles::name_tab("n", "only").unwrap();
-        assert_eq!(index::get("n").unwrap().tabs[0].title.as_deref(), Some("You are the owner's chief of staff for"));
-        let named = adopt_tab_titles("n").unwrap().expect("renamed");
+        let named = store::conversation_titles::name_tab("n", "only").unwrap().expect("named with its first message");
         assert_eq!(named.tabs[0].title.as_deref(), Some("Tabs show the generated title"));
         let phone = crate::summaries::generated_tab_titles(&named);
         assert_eq!(phone.get("only").map(String::as_str), named.tabs[0].title.as_deref(), "the Mac and the phone say the same");
@@ -2541,6 +2669,25 @@ mod tests {
         assert!(add_swarm_worker_tab_entry(&session.id, &claude(), " @ ").is_err(), "a worker needs a name");
     }
 
+    /// A session renamed from a phone or with the CLI is shown by its new name at once: the lists read its one tab. The
+    /// name it had is kept, also when a window renames the tab right after, and comes back when the reader's is taken away.
+    #[test]
+    fn a_rename_reaches_the_one_tab_the_lists_show() {
+        let _home = crate::store::temp_home();
+        one_tab_session("Fix the login bug", "codex");
+        said("n", "only", "Fix the login bug");
+        store::conversation_titles::name_tab("n", "only").unwrap();
+        let rename = |title: &str| update_session_meta("n", &SessionPatch { title: Some(title.into()), ..Default::default() }).unwrap();
+        assert_eq!(rename("Inbox").tabs[0].title.as_deref(), Some("Inbox"));
+        assert!(adopt_agent_title("n").unwrap().is_none() && adopt_tab_titles("n").unwrap().is_none(), "and it stays");
+        rename_tab_entry("n", "only", Some("Inbox".into())).unwrap();
+        rename_tab_entry("n", "only", None).unwrap();
+        assert_eq!(index::get("n").unwrap().tabs[0].title.as_deref(), Some("Fix the login bug"));
+        // A tab the reader named keeps its own name.
+        rename_tab_entry("n", "only", Some("Mine".into())).unwrap();
+        assert_eq!(rename("Outbox").tabs[0].title.as_deref(), Some("Mine"));
+    }
+
     #[test]
     fn bot_chat_titles_keep_request_name_and_preserve_home_handoff_and_renames() {
         let _home = crate::store::temp_home();
@@ -2568,6 +2715,19 @@ mod tests {
         let pinned = index::get("plain-short").unwrap();
         assert_eq!(pinned.title, "STL archive");
         assert_eq!(pinned.tabs[0].title.as_deref(), Some("STL archive"));
+
+        // 2b. A name given without pinning the tab (from the phone, or with the CLI) stays too, also when it reads like
+        // one the app makes: the start of the first message, or "Chat with …".
+        for (id, given) in [("given-start", "Clone this repo"), ("given-chat", "Chat with the design team")] {
+            bot_session(id, "Chat with Tony Stark", false, serde_json::json!({}));
+            said(id, "only", "clone this repo in ~/code/ai/ and zip stl files");
+            store::conversation_titles::name_tab(id, "only").unwrap();
+            update_session_meta(id, &SessionPatch { title: Some(given.into()), ..Default::default() }).unwrap();
+            assert!(adopt_agent_title(id).unwrap().is_none(), "{given}");
+            adopt_tab_titles(id).unwrap();
+            let kept = index::get(id).unwrap();
+            assert_eq!((kept.title.as_str(), kept.tabs[0].title.as_deref()), (given, Some(given)));
+        }
 
         // 3. New non-home bot chat with a long prompt gets its short generated name.
         bot_session("plain-long", "Chat with Tony Stark", false, serde_json::json!({}));

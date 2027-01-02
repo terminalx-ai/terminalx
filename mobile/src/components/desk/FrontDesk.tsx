@@ -257,7 +257,7 @@ function DeskRow({ thing, gone, hereId, colliding, placeOf, asks, still, moved, 
   const place = hereId !== null && thing.hostId === hereId ? undefined : thing.place;
   const subjectId = colliding ? thing.id : bareSubjectId(thing);
   return <WaitingCard
-    subject={{ id: subjectId, title: thing.away ? `Not connected · ${thing.title}` : thing.title, place, words: thing.words, detail: thing.detail, tabs: chat?.tabs.length, time: thing.since ?? 0 }}
+    subject={{ id: subjectId, title: thing.away ? `Not connected · ${thing.title}` : thing.title, bot: chat?.bot?.name, place, words: thing.words, detail: thing.detail, tabs: chat?.tabs.length, time: thing.since ?? 0 }}
     waiting={waiting} settled={settled} keepHeight={height}
     onLayout={(event) => { moved(); if (!settled) setHeight(event.nativeEvent.layout.height); }}
     busy={chat ? asks.answering === chat.key : botBusy} disabled={!reached || (chat ? asks.answering !== null : botBusy)}
@@ -275,7 +275,7 @@ function ReadyRow({ thing, place, colliding, first, last, active, actions, onLon
   const { palette } = useTheme();
   const { title, time, facts } = thing;
   const row = thing.source === "chat" ? thing.row : null;
-  const where = [thing.away && "Not connected", row?.session.project, row?.branch, place].filter(Boolean).join(" · ");
+  const where = [thing.away && "Not connected", row?.bot?.name, row?.session.project, row?.branch, place].filter(Boolean).join(" · ");
   const said = row?.session.lastReply?.replace(/\s+/g, " ").trim() || null;
   return <View style={[styles.card, { borderColor: palette.border }, first && styles.top, last && styles.bottom, active && { backgroundColor: palette.selected }]}>
     {first ? null : <View style={[styles.divider, { backgroundColor: palette.border }]} />}

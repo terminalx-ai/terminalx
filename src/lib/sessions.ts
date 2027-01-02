@@ -1,3 +1,4 @@
+import { GOES_ON_GRACE_MS, goesOnByItself, tabEndUnread } from "@terminalx/portable/goesOn";
 import { dropEditors, isReviewEditor, pruneReviewTabs } from "@/lib/editors";
 import { forgetClosedTabViews } from "@/lib/tabViews";
 import { isSwarmWorkerTab } from "@/lib/tabFront";
@@ -261,6 +262,10 @@ function isKnownWorkspacePath(projectPath: string, cwd: string): boolean {
   return false;
 }
 
+/** Whether a row drawn from this tab may read otherwise now: another status, a failed turn, or another time to go on by itself. */
+const tabReadsOtherwise = (before: TabEntry, after: TabEntry | undefined) =>
+  after?.status !== before.status || (after.goesOnAt ?? null) !== (before.goesOnAt ?? null) || !!after.turnFailed !== !!before.turnFailed;
+
 function diffSessionTabs(
   prevTabs: readonly TabEntry[],
   nextTabs: readonly TabEntry[],
@@ -275,7 +280,7 @@ function diffSessionTabs(
         sameOrderIds = false;
         break;
       }
-      if (prevTabs[i].status !== nextTabs[i].status) tabStatusChanged = true;
+      if (tabReadsOtherwise(prevTabs[i], nextTabs[i])) tabStatusChanged = true;
     }
     if (sameOrderIds) {
       return { closed: EMPTY_STRINGS, tabIdsUnchanged: true, tabStatusChanged };
@@ -283,7 +288,7 @@ function diffSessionTabs(
   }
   if (!tabStatusChanged) {
     for (let i = 0; i < prevLen; i++) {
-      if (nextTabs[i]?.status !== prevTabs[i].status) {
+      if (tabReadsOtherwise(prevTabs[i], nextTabs[i])) {
         tabStatusChanged = true;
         break;
       }
@@ -446,6 +451,7 @@ function set(
     } else {
       syncSessionActivity(next.sessions);
     }
+    watchGoesOn(next.sessions);
   }
   for (const l of listeners) l();
 }
@@ -486,9 +492,6 @@ const workspaceFollowUps = new Map<string, Promise<void>>();
 const singleWorkspaceRefreshVersions = new Map<string, number>();
 const singleWorkspaceReads = new Map<string, Promise<void>>();
 const singleWorkspaceFollowUps = new Map<string, Promise<void>>();
-// Backfill can publish while the first list is being read. Subscribe first,
-// retaining message activity until initialization supplies the session rows.
-const initialMessageTimes = new Map<string, Pick<SessionEntry, "lastMessageAt" | "hasMessages">>();
 export async function bootSessions() {
   if (booted) return;
   booted = true;
@@ -511,10 +514,14 @@ async function listenForBoot() {
     await Promise.all([
       listen<SessionEntry>("session_updated", (e) => {
         if (state.loaded) upsertSession(e.payload);
-        else initialMessageTimes.set(e.payload.id, keepMessageTime(
-          { lastMessageAt: e.payload.lastMessageAt, hasMessages: e.payload.hasMessages }, initialMessageTimes.get(e.payload.id),
-        ));
+        else hearSession(e.payload);
       }),
+      // Before the first list too: it may have been taken before these.
+      listen<SessionEntry>("session_created", (e) => {
+        if (state.loaded) upsertSession(e.payload);
+        else hearSession(e.payload);
+      }),
+      listen<string>("session_deleted", (e) => removeSessions([e.payload])),
       // A new live connection (#643): what changed during the gap was never
       // heard of here, and a window that opened during it has read nothing yet.
       listen<LocalRuntimeReattachedPayload>(
@@ -555,21 +562,21 @@ let indexListened = false;
 async function loadIndex() {
   // Projects and sessions are two file reads; the harness probe may shell out
   // to a login shell and take seconds, so it lands on its own.
-  const [projects, sessions] = await Promise.all([readProjects(), api.listSessions()]);
-  // Raised by the window when its first read failed (AppShell).
-  dismissErrorKey("sessions-unreadable");
-  set({ loaded: true, ...(projects ? { projects: projects.projects, lastProject: projects.lastSelected } : {}),
-    sessions: sessions.map((session) => keepMessageTime(session, initialMessageTimes.get(session.id))),
-  });
-  initialMessageTimes.clear();
+  const heard = startHearing();
+  try {
+    const [projects, sessions] = await Promise.all([readProjects(), api.listSessions()]);
+    // Raised by the window when its first read failed (AppShell).
+    dismissErrorKey("sessions-unreadable");
+    set({ loaded: true, ...(projects ? { projects: projects.projects, lastProject: projects.lastSelected } : {}), sessions: withHeard(sessions, heard) });
+  } finally {
+    listening.delete(heard);
+  }
   void api.listHarnesses().then((harnesses) => set({ harnesses })).catch(() => {});
   void api.chatsDir().then((chatsPath) => set({ chatsPath })).catch(() => {});
   if (indexListened) return;
   indexListened = true;
   try {
     const registrations: Promise<unknown>[] = [
-      listen<SessionEntry>("session_created", (e) => upsertSession(e.payload)),
-      listen<string>("session_deleted", (e) => removeSessions([e.payload])),
       listen<string>("workspaces_changed", (e) => void readWorkspacesNow(e.payload)),
       // Another window added, removed or edited a project.
       listen("projects_changed", () => void refreshProjects()),
@@ -637,8 +644,54 @@ async function resyncSessions(payload?: LocalRuntimeReattachedPayload) {
   await Promise.all(activeWorkspaceProjectPaths().map((path) => refreshWorkspaces(path)));
 }
 
+/**
+ * What the window hears while it reads the whole list again. The runtime may have taken the list before that, and says
+ * each change only once: a warning raised in between would be gone from every row for good.
+ */
+interface Heard { whole: Map<string, SessionEntry>; gone: Set<string>; tabs: Map<string, Partial<TabEntry>> }
+const listening = new Set<Heard>();
+
+function startHearing(): Heard {
+  const heard: Heard = { whole: new Map(), gone: new Set(), tabs: new Map() };
+  listening.add(heard);
+  return heard;
+}
+
+function hearSession(session: SessionEntry) {
+  for (const heard of listening) {
+    // What was heard of its tabs before is older than this.
+    for (const tab of session.tabs) heard.tabs.delete(tab.id);
+    heard.whole.set(session.id, keepMessageTime(session, heard.whole.get(session.id)));
+    heard.gone.delete(session.id);
+  }
+}
+
+/** The list as it was read, with what was heard since. To be stored at once, with nothing awaited in between. */
+function withHeard(incoming: SessionEntry[], heard: Heard): SessionEntry[] {
+  const now = new Map(state.sessions.map((session) => [session.id, session]));
+  const told = (session: SessionEntry) => session.tabs.some((tab) => heard.tabs.has(tab.id))
+    ? { ...session, tabs: session.tabs.map((tab) => ({ ...tab, ...heard.tabs.get(tab.id) })) } : session;
+  const known = new Set(incoming.map((session) => session.id));
+  return [
+    ...incoming.filter((session) => !heard.gone.has(session.id)).map((session) => {
+      const whole = heard.whole.get(session.id);
+      return whole ? keepMessageTime(now.get(session.id) ?? told(whole), session) : told(session);
+    }),
+    ...[...heard.whole.values()].filter((session) => !known.has(session.id)).map((session) => now.get(session.id) ?? told(session)),
+  ];
+}
+
 export async function refreshSessions() {
-  const incoming = await api.listSessions();
+  const heard = startHearing();
+  try {
+    const list = await api.listSessions();
+    takeList(withHeard(list, heard));
+  } finally {
+    listening.delete(heard);
+  }
+}
+
+function takeList(incoming: SessionEntry[]) {
   pruneReviewTabs(incoming);
   const before = state.sessions;
   const beforeById = new Map(before.map((session) => [session.id, session]));
@@ -651,8 +704,7 @@ export async function refreshSessions() {
     const old = beforeById.get(session.id);
     if (
       old != null &&
-      (old.tabs.length !== session.tabs.length ||
-        old.tabs.some((tab, idx) => session.tabs[idx]?.status !== tab.status))
+      tabStatusesDiffer(old.tabs, session.tabs)
     ) {
       syncSessionTabStatus(session.id, session.tabs);
     }
@@ -738,6 +790,7 @@ export function upsertSession(s: SessionEntry) {
       },
     );
   }
+  hearSession(s);
   if (tabStatusChanged) syncSessionTabStatus(s.id, s.tabs);
   // After the list changed, so no view of a closed tab is left to ask for its terminal again.
   if (closed.length) queueMicrotask(() => dropTabTerminals(closed));
@@ -852,6 +905,7 @@ export function upsertSessions(incoming: readonly SessionEntry[]) {
     );
   }
 
+  for (const at of batchIndices.values()) hearSession(sessions[at]);
   for (const session of tabStatusChangedSessions.values()) {
     syncSessionTabStatus(session.id, session.tabs);
   }
@@ -1008,6 +1062,7 @@ registerOptimisticSessionHost({
 export function removeSessions(ids: string[]) {
   for (const id of ids) optimisticOrigins.delete(id);
   const gone = new Set(ids);
+  for (const heard of listening) for (const id of ids) { heard.gone.add(id); heard.whole.delete(id); }
   // Its tabs do not come back, the closed ones neither: what was set aside in them has nowhere to be restored to.
   const tabs = [
     ...state.sessions.filter((s) => gone.has(s.id)).flatMap((s) => s.tabs.map((tab) => tab.id)),
@@ -1090,7 +1145,42 @@ export function patchSession(id: string, patch: Partial<SessionEntry>) {
   );
 }
 
+const tabStatusesDiffer = (before: readonly TabEntry[], after: readonly TabEntry[]) =>
+  before.length !== after.length || before.some((tab, idx) => tabReadsOtherwise(tab, after[idx]));
+
+let goesOnTimer: ReturnType<typeof setTimeout> | undefined;
+let goesOnDue: number | null = null;
+
+/**
+ * A chat that goes on by itself says until when it needs nobody. If that time passes without a word (the runtime may
+ * have ended), nothing else would change here and its rows would say "Working" for ever: the mark is taken off then, so
+ * that every row, count and notice sees a chat that waits for the person. One timer, for the first that runs out.
+ */
+function watchGoesOn(sessions: readonly SessionEntry[]) {
+  let due: number | null = null;
+  for (const session of sessions) for (const tab of session.tabs) {
+    if (tab.status !== "waiting" || typeof tab.goesOnAt !== "number") continue;
+    due = Math.min(due ?? Infinity, tab.goesOnAt + GOES_ON_GRACE_MS);
+  }
+  if (due === goesOnDue) return;
+  goesOnDue = due;
+  clearTimeout(goesOnTimer);
+  if (due !== null) goesOnTimer = setTimeout(dropRunOut, Math.min(Math.max(0, due - Date.now()), 2 ** 31 - 1));
+}
+
+function dropRunOut() {
+  goesOnDue = null;
+  // As `watchGoesOn` chooses them: one it waits for and this leaves alone would arm the timer again at once, for ever.
+  const ranOut = (tab: TabEntry) => tab.status === "waiting" && typeof tab.goesOnAt === "number" && !goesOnByItself(tab);
+  const changed = state.sessions.filter((session) => session.tabs.some(ranOut));
+  if (!changed.length) return watchGoesOn(state.sessions);
+  const without = new Map(changed.map((session) => [session, { ...session, tabs: session.tabs.map((tab) => (ranOut(tab) ? { ...tab, goesOnAt: undefined } : tab)) }]));
+  set({ sessions: state.sessions.map((session) => without.get(session) ?? session) }, { membershipUnchanged: true });
+  for (const session of without.values()) syncSessionTabStatus(session.id, session.tabs);
+}
+
 export function patchTab(sessionId: string, tabId: string, patch: Partial<TabEntry>) {
+  for (const heard of listening) heard.tabs.set(tabId, { ...heard.tabs.get(tabId), ...patch });
   const sessionIndex = findSessionIndex(state.sessions, sessionId);
   if (sessionIndex < 0) return;
   const session = state.sessions[sessionIndex];
@@ -1819,7 +1909,7 @@ export async function setSessionUnread(ids: string[], unread: boolean) {
     if (!selected.has(session.id)) continue;
     const tabs = unread ? [session.tabs.find((tab) => tab.id === session.activeTab) ?? session.tabs[0]].filter((tab): tab is TabEntry => !!tab) : session.tabs;
     for (const tab of tabs) {
-      if (!!tab.markedUnread !== unread || (!unread && tab.status === "completed")) {
+      if (!!tab.markedUnread !== unread || (!unread && tabEndUnread(tab))) {
         targets.push({ sessionId: session.id, tabId: tab.id });
       }
     }

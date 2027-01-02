@@ -25,8 +25,8 @@
 //! first words, the generated clause): one the reader typed stays. It is
 //! stamped on the entry ([`GENERATED_KEY`]) so a later turn's
 //! `session_ops::adopt_agent_title` keeps it. When the run fails (the agent is
-//! missing or signed out, a routed workspace, a timeout) nothing changes and
-//! the session goes on being named as before.
+//! missing or signed out, a routed workspace, a timeout) a session that still
+//! goes by a placeholder takes its first words, and any other keeps its name.
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::mpsc;
@@ -295,8 +295,8 @@ pub(crate) fn spawn(
     let session_id = session_id.to_string();
     let spawned = std::thread::Builder::new()
         .name("session-title".into())
-        .spawn(move || match name(&session_id, generate) {
-            Ok(Some(session)) => {
+        .spawn(move || {
+            if let Some(session) = name_or_first_words(&session_id, generate) {
                 sink.emit("session_updated", &session);
                 if let Some(first_prompt) =
                     crate::store::conversation_titles::first_title_request(&session)
@@ -312,8 +312,6 @@ pub(crate) fn spawn(
                     }
                 }
             }
-            Ok(None) => {}
-            Err(error) => log::info!("session title for {session_id}: {error}"),
         });
     if let Err(error) = spawned {
         log::warn!("session title thread: {error}");
@@ -365,6 +363,28 @@ fn name(
         Ok(Some(s.clone()))
     })
     .map_err(|error| error.to_string())
+}
+
+/// [`name`], and when it gave no title (the agent is signed out or too slow, or the message is too short to ask for
+/// one) and the session still goes by a placeholder, its first words instead. A window does that after the turn too
+/// (`adopt_agent_title`), but a session may run where none is open: on a headless runtime, or started from a phone.
+fn name_or_first_words(
+    session_id: &str,
+    generate: impl FnOnce(&SessionEntry, &str) -> Result<String, String>,
+) -> Option<SessionEntry> {
+    match name(session_id, generate) {
+        Ok(Some(session)) => return Some(session),
+        Ok(None) => {}
+        Err(error) => log::info!("a session got no title from its agent: {error}"),
+    }
+    let session = index::get(session_id).ok()?;
+    if !crate::session_ops::is_placeholder_title(&session) {
+        return None;
+    }
+    crate::session_ops::adopt_agent_title(session_id).unwrap_or_else(|error| {
+        log::warn!("a session did not get its first words as its title: {error}");
+        None
+    })
 }
 
 /// The title the session's own agent writes for `message`, on the model and
@@ -659,6 +679,59 @@ mod tests {
         assert_eq!(named.tabs[0].title.as_deref(), Some(generated));
         assert_eq!(named.unknown[GENERATED_KEY], generated);
         assert!(!wants_title(&index::get("s").unwrap()));
+    }
+
+    /// Every way a chat with a bot begins (PRO-585): one nobody has named yet gets a title from its first message,
+    /// also where no window is open to name it after the turn and the agent could not write one. One that was made
+    /// with a name of its own keeps it, whatever is said in it first.
+    #[test]
+    #[cfg_attr(windows, ignore = "Bots are off on Windows")]
+    fn every_kind_of_bot_chat_is_titled_or_keeps_its_own_name() {
+        use crate::bots::chat;
+        use crate::store::{self, conversation_titles};
+        let _home = store::temp_home();
+        let mut settings = store::settings::load();
+        settings.experimental.bots = true;
+        store::settings::save(&settings).unwrap();
+        let sink = crate::sink::BroadcastSink::new(64);
+        let bot = chat::hire(&sink, "cto", "Atlas").unwrap();
+        let marked = |title: &str, key: &'static str| chat::channel_chat(&sink, &bot, title.into(), None, |entry| { entry.unknown.insert(key.into(), serde_json::json!({"kind": "github"})); }).unwrap();
+        let first = |entry: &SessionEntry, text: &str| {
+            let event = serde_json::json!({"payload": {"type": "user_message", "text": text}});
+            store::append_line(&store::log_path(&entry.id, &entry.tabs[0].id).unwrap(), &event.to_string()).unwrap();
+            conversation_titles::name_tab(&entry.id, &entry.tabs[0].id).unwrap();
+        };
+        let ask = "please check why the nightly build is slow";
+        let from_phone = format!("[TerminalX Effective User v1] {{\"authority\":\"host\",\"userId\":\"u1\"}}\n{ask}");
+
+        // New chat, first written to from the window or the phone; its agent writes a title.
+        for text in [ask, from_phone.as_str()] {
+            let made = chat::new_chat(&sink, &bot.id, None).unwrap();
+            assert_eq!(made.title, "Chat with Atlas");
+            first(&made, text);
+            let named = name_or_first_words(&made.id, |_, _| Ok("Slow nightly build".into())).unwrap();
+            assert_eq!((named.title.as_str(), named.tabs[0].title.as_deref()), ("Slow nightly build", Some("Slow nightly build")));
+        }
+        // It could not (signed out, too slow), or the message is too short to ask for one: its first words, not "Chat with …".
+        for (text, expected) in [(ask, "Check why the nightly build is slow"), ("status?", "Status")] {
+            let made = chat::new_chat(&sink, &bot.id, None).unwrap();
+            first(&made, text);
+            let named = name_or_first_words(&made.id, |_, _| Err("signed out".into()));
+            assert_eq!(named.map(|session| session.title).as_deref(), Some(expected));
+            assert_eq!(index::get(&made.id).unwrap().title, expected);
+        }
+        // Made with a name: the home chat, a hand-off, a mention, a message from a chat app, a duty's run.
+        let made = [
+            chat::home_chat(&sink, &bot.id).unwrap(),
+            chat::work_chat(&sink, &bot, "Hand-off from Iris: Check the runner".into(), "personal").unwrap(),
+            marked("acme/app#7: Move the build", crate::bots::channels::SESSION_KEY),
+            marked("Morning check · Run 3", crate::bots::duties::SESSION_KEY),
+        ];
+        for entry in made {
+            first(&entry, ask);
+            assert!(name_or_first_words(&entry.id, |_, _| Ok("Another title".into())).is_none(), "{}", entry.title);
+            assert_eq!(index::get(&entry.id).unwrap().title, entry.title);
+        }
     }
 
     #[test]

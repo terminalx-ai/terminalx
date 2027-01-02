@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { WorkspaceStatus } from "@/lib/cloudPendingMessages";
 import { useRuntimeModels } from "@/lib/cloudModels";
-import type { RuntimeSession, WorkspaceConnectionState, WorkspaceYou } from "@terminalx/portable/workspace";
+import { goesOnSoon } from "@terminalx/portable/goesOn";
+import type { RuntimeSession, RuntimeSessionTab, WorkspaceConnectionState, WorkspaceYou } from "@terminalx/portable/workspace";
 import { collabGranted } from "@terminalx/portable/workspaceCollab";
 import { RemoteGit, listRepositories, type RemoteRepository } from "@terminalx/portable/workspaceGit";
 import { createTerminal } from "@/components/terminal/TerminalView";
@@ -428,9 +429,14 @@ export function terminalProcess(info: CloudAgentTab["info"]): CloudAgentTab["inf
   return info.transport === "structuredStdio" && info.process === "running" ? "exited" : info.process;
 }
 
-/** A runtime's agent tab as SessionView reads a tab (a cloud workspace's, or a machine's). */
-export function tabEntry(tab: CloudAgentTab, asleep: boolean): TabEntry {
+/** A runtime's agent tab as SessionView reads a tab (a cloud workspace's, or a machine's). `listed`: the same tab in the runtime's session list. */
+export function tabEntry(tab: CloudAgentTab, asleep: boolean, listed?: RuntimeSessionTab): TabEntry {
   const { info } = tab;
+  // The list may be older than the tab: at work or asking, the chat has gone on already.
+  const quiet = !asleep && info.status !== "in_progress" && !info.pendingPermissions.length;
+  const goesOnAt = (quiet && listed?.goesOnAt) || undefined;
+  // It ended and nobody has looked: opening it here reads it, as a finished one.
+  const failed = quiet && !goesOnSoon(goesOnAt) && listed?.turnFailed === true;
   return {
     id: tab.tabId,
     harness: info.harness,
@@ -442,8 +448,10 @@ export function tabEntry(tab: CloudAgentTab, asleep: boolean): TabEntry {
     requestedEffort: info.requestedEffort,
     permissionMode: info.permissionMode,
     requestedPermissionMode: info.requestedPermissionMode,
-    status: statusShown(tab, asleep),
+    status: failed ? "completed" : statusShown(tab, asleep),
     markedUnread: tab.unread,
+    ...(failed ? { turnFailed: true } : {}),
+    ...(goesOnAt ? { goesOnAt } : {}),
     created: info.created,
     modified: info.modified,
     // A stopped workspace is read only from what was saved; nothing more is on its way.
@@ -1007,7 +1015,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
       tabs: locked
         ? NO_TABS
         : ownTabs.map((tab, index) => ({
-            ...tabEntry(tab, asleep),
+            ...tabEntry(tab, asleep, runtimeSession?.tabs.find((listed) => listed.id === tab.tabId)),
             title: cloudTabTitle(tab.info.title, runtimeSession?.title, runtimeSession?.tabs.length ? runtimeSession.tabs[0].id === tab.tabId : index === 0),
           })),
       activeTab: locked ? null : (runtimeSession?.activeTab ?? null),

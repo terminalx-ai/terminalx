@@ -831,6 +831,12 @@ pub enum StructuredEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// What a sub-agent did that the call `parent` of the turn started: a tool it
+    /// called, or that tool's result. The main agent's chat takes neither for its own.
+    OfSubagent {
+        parent: String,
+        event: Box<StructuredEvent>,
+    },
     /// Dynamically advertised models, thinking levels, and session modes from the provider.
     ConfigOptionsUpdated {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2279,6 +2285,8 @@ impl StdioChild {
             guard.on_child_spawned();
         }
         let pid = child.id();
+        #[cfg(unix)]
+        crate::agents_left::started(pid);
         let (raw_stdin, raw_stdout, raw_stderr) =
             match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
                 (Some(i), Some(o), Some(e)) => (i, o, e),

@@ -75,6 +75,9 @@ import {
 import { EmptySession } from "./EmptySession";
 import { TabView } from "./TabView";
 
+/** Left out of a pane too narrow for all its buttons, so its name and Close pane stay in it: its ⋮ and + menus have the same. */
+const PANE_BUTTON_YIELDS = "@max-[260px]/pane-header:hidden";
+
 const BrowserView = lazy(() => import("@/components/browser/BrowserView").then((m) => ({ default: m.BrowserView })));
 const ChangesPanel = lazy(() => import("@/components/changes/ChangesPanel").then((m) => ({ default: m.ChangesPanel })));
 const LiveSwarmBoard = lazy(() =>
@@ -828,7 +831,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
               ctx.onToggleZoom();
             }}
             className={cn(
-              "flex h-9 shrink-0 select-none items-center gap-2 px-3 text-body",
+              "@container/pane-header flex h-9 shrink-0 select-none items-center gap-2 px-3 text-body",
               !reducedMotion && "transition-colors duration-150",
               ctx.isFocused
                 ? "text-foreground"
@@ -877,7 +880,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                   e.stopPropagation();
                   ctx.onSplit("horizontal", createSplitPaneLeaf(nextQuickKind));
                 }}
-                className="grid size-6 place-items-center rounded-md text-faint outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+                className={cn(PANE_BUTTON_YIELDS, "grid size-6 place-items-center rounded-md text-faint outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40")}
               >
                 <Columns2 className="size-3.5" aria-hidden />
               </button>
@@ -890,7 +893,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                   e.stopPropagation();
                   ctx.onSplit("vertical", createSplitPaneLeaf(nextQuickKind));
                 }}
-                className="grid size-6 place-items-center rounded-md text-faint outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+                className={cn(PANE_BUTTON_YIELDS, "grid size-6 place-items-center rounded-md text-faint outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40")}
               >
                 <Rows2 className="size-3.5" aria-hidden />
               </button>
@@ -941,7 +944,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                     e.stopPropagation();
                     ctx.onSwapNext();
                   }}
-                  className="grid size-6 place-items-center rounded-md text-faint outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+                  className={cn(PANE_BUTTON_YIELDS, "grid size-6 place-items-center rounded-md text-faint outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40")}
                 >
                   <ArrowLeftRight className="size-3.5" aria-hidden />
                 </button>
@@ -959,6 +962,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                   }}
                   className={cn(
                     "grid size-6 place-items-center rounded-md text-faint outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40",
+                    !ctx.isZoomed && PANE_BUTTON_YIELDS,
                     ctx.isZoomed && "bg-accent/15 text-accent hover:bg-accent/25 hover:text-accent",
                   )}
                 >

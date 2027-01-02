@@ -1409,7 +1409,7 @@ export function CommandPalette({
   const tabStatusSummary = (tab: PaletteSessionTabItem): string => {
     if (tab.status === "waiting") return "waiting on approval";
     if (tab.status === "in_progress") return "working";
-    if (tab.status === "completed") return "unread reply";
+    if (tab.status === "completed") return tab.turnFailed ? "failed" : "unread reply";
     return tab.modified ? `idle · ${relativeTime(tab.modified)}` : "idle";
   };
 

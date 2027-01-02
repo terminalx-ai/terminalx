@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, SessionEntry, TabStatus } from "@/types/session";
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn(), automations: [] as unknown[], runs: {} as Record<string, unknown[]>, loadRuns: vi.fn(async (_id: string) => [] as unknown[]), bots: [] as unknown[], unreadable: 0 }));
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), automations: [] as unknown[], runs: {} as Record<string, unknown[]>, loadRuns: vi.fn(async (_id: string) => [] as unknown[]), bots: [] as unknown[], folders: [] as unknown[], arranged: [] as unknown[], unreadable: 0 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, convertFileSrc: (path: string) => path }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
@@ -39,6 +39,8 @@ beforeEach(() => {
   mocks.runs = {};
   mocks.loadRuns.mockClear();
   mocks.bots = [atlas];
+  mocks.folders = [];
+  mocks.arranged = [];
   mocks.unreadable = 0;
   scrolled.mockReset();
   Element.prototype.scrollIntoView = function (this: Element) { scrolled(this.querySelector("[data-row-title]")?.textContent ?? null); };
@@ -50,13 +52,15 @@ beforeEach(() => {
 afterEach(() => { cleanup(); botStore.resetBotsForTests(); botsPage.resetBotsPageForTests(); experimental.resetExperimentalSettingsForTests(); });
 
 async function show(list: SessionEntry[], visibility?: Partial<import("./ProjectRail").SidebarVisibilityConfig>) {
-  mocks.invoke.mockReset().mockImplementation(async (command: string) => {
+  mocks.invoke.mockReset().mockImplementation(async (command: string, args?: { change?: unknown }) => {
     if (command === "data_privacy_status") return { enabled: false, managed: false };
     if (command === "list_projects") return { projects, lastSelected: null };
     if (command === "list_sessions") return list;
     if (command === "list_harnesses" || command === "list_workspaces") return [];
     if (command === "chats_dir") return "/store/Chats";
-    if (command === "bot_list") return { revision: 1, bots: mocks.bots, unreadable: mocks.unreadable };
+    if (command === "bot_list") return { revision: 1, bots: mocks.bots, folders: mocks.folders, unreadable: mocks.unreadable };
+    // The rules are the runtime's (`bots::arrange`): here, what was asked is kept and the list set for it is answered.
+    if (command === "bots_arrange") { mocks.arranged.push(args?.change); return { revision: 1 + mocks.arranged.length, bots: mocks.bots, folders: mocks.folders, unreadable: 0 }; }
     return undefined;
   });
   await act(async () => { await store.bootSessions(); await store.refreshEverything(); store.selectSession(null); await botStore.bootBots(); });
@@ -145,6 +149,232 @@ describe("a bot's own chats", () => {
     expect(more.textContent).toBe("Show 3 more");
     fireEvent.click(more);
     expect(titles(bots())).toHaveLength(10);
+  });
+});
+
+describe("a chat whose turn failed", () => {
+  const failed = (id: string, hours: number, more = {}) => { const entry = chat(id, hours, more, "completed"); return { ...entry, tabs: entry.tabs.map((tab) => ({ ...tab, turnFailed: true })), rowStatus: { tabs: [{ status: "completed", activity: "turn_failed" }] } } as SessionEntry; };
+
+  it("has the mark of a failure on its row, in place of the unread dot, and says it in its tooltip and to a screen reader, for a bot's chat and for any session", async () => {
+    const own = session("own", 4, { branch: "own" }, "completed");
+    await show([home(), failed("broke", 3), { ...own, rowStatus: { tabs: [{ status: "completed", activity: "turn_failed" }] } } as SessionEntry, session("fine", 5, { branch: "fine" }, "completed")]);
+    for (const title of ["Title broke", "Title own"]) {
+      const mark = within(rowOf(title)).getByTestId("row-status-dot");
+      expect([mark.dataset.statusTone, mark.textContent, mark.title]).toEqual(["error", "", "Failed"]);
+      expect(within(rowOf(title)).queryByTestId("row-unread-dot")).toBeNull();
+      expect(within(rowOf(title)).getByRole("button", { description: /Unread\.\s*Failed/ })).toBeTruthy();
+    }
+    expect(within(rowOf("Title fine")).queryByTestId("row-status-dot")).toBeNull();
+    expect(within(rowOf("Title fine")).getByTestId("row-unread-dot")).toBeTruthy();
+  });
+
+  it("is counted on its bot's row while that is folded", async () => {
+    prefs.setPrefs({ sidebarSections: { "bot:b1": "collapsed" } });
+    await show([home(), failed("broke", 3)]);
+    expect(screen.queryAllByTestId("bot-row-folded-mark").map((mark) => [mark.dataset.state, mark.title])).toEqual([["failed", "1 chat failed"]]);
+    expect(screen.getByRole("button", { name: /^Atlas, CTO.*1 chat failed/ })).toBeTruthy();
+  });
+
+  it("has a row however old it is", async () => {
+    await show([home(), ...Array.from({ length: 8 }, (_, i) => chat(`c${i}`, 50 - i)), failed("broke", 1)]);
+    expect(titles(bots())).toContain("Title broke");
+  });
+});
+
+describe("a bot whose agent stopped at a usage limit", () => {
+  const limited = (id: string, resetsAtMs: number | undefined, more = {}) => { const entry = chat(id, 3, more); return { ...entry, tabs: entry.tabs.map((tab) => ({ ...tab, usageLimit: { resetsAtMs } })) } as SessionEntry; };
+  const line = () => screen.getByTestId("bot-row-status");
+
+  it("says so on its row, with the time it resets, open or folded, and beside a pause", async () => {
+    const resets = Date.now() + 5 * 60_000;
+    await show([home(), limited("stopped", resets)]);
+    expect(line().textContent).toMatch(/^Limit until \S+/);
+    expect(line().className).not.toContain("sr-only");
+    expect(screen.getByRole("button", { name: /^Atlas, CTO, Limit until/ })).toBeTruthy();
+    cleanup(); botStore.resetBotsForTests();
+    mocks.bots = [{ ...atlas, paused: { at: at(1), by: "owner" } }];
+    prefs.setPrefs({ sidebarSections: { "bot:b1": "collapsed" } });
+    await show([home(), limited("stopped", undefined)]);
+    expect(line().textContent).toMatch(/^Paused.* · Usage limit reached$/);
+  });
+
+  it("says nothing of a limit that has reset, or while the bot is at work", async () => {
+    await show([home(), limited("stopped", Date.now() - 1000)]);
+    expect(line().textContent).toBe("Quiet");
+    cleanup(); botStore.resetBotsForTests();
+    await show([home(), limited("stopped", Date.now() + 60_000), chat("works", 4, {}, "in_progress")]);
+    expect(line().textContent).not.toContain("limit");
+  });
+});
+
+describe("folders and pins of the bots", () => {
+  const release = { id: "f1", name: "Release" };
+  const bot = (id: string, name: string, extra = {}) => ({ ...atlas, id, slug: name.toLowerCase(), name, ...extra });
+  const order = () => screen.getAllByTestId("bot-row").filter((row) => !row.closest("[inert]")).map((row) => row.dataset.bot);
+  const menuOf = async (id: string) => { fireEvent.contextMenu(screen.getAllByTestId("bot-row").find((row) => row.dataset.bot === id)!); return screen.findByTestId("bot-row-menu"); };
+  const press = async (element: HTMLElement) => { await act(async () => { fireEvent.click(element); }); };
+  const submenu = async (menu: HTMLElement) => { const trigger = within(menu).getByTestId("bot-row-move"); trigger.focus(); fireEvent.keyDown(trigger, { key: "ArrowRight" }); return screen.findByTestId("bot-row-new-folder"); };
+
+  it("lists the pinned bots, then the folders with theirs, then the rest", async () => {
+    mocks.bots = [bot("b1", "Atlas"), bot("b2", "Wren", { folder: "f1" }), bot("b3", "Heron", { pinned: true })];
+    mocks.folders = [release, { id: "f2", name: "Later" }];
+    await show([home()]);
+    expect(order()).toEqual(["b3", "b2", "b1"]);
+    expect(within(screen.getByRole("list", { name: "Bots in Release" })).getAllByTestId("bot-row")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: /^Heron, CTO, pinned/ })).toBeTruthy();
+    // An empty folder is there to be filled.
+    expect(within(screen.getByRole("group", { name: "Later" })).getByText("Drag a bot here")).toBeTruthy();
+  });
+
+  it("folds a folder, which then says how many things need the person, that one failed and that one works", async () => {
+    mocks.bots = [bot("b1", "Atlas", { folder: "f1" })];
+    mocks.folders = [release];
+    prefs.setPrefs({ sidebarSections: {} });
+    await show([home(), chat("asks", 3, {}, "waiting"), chat("asks2", 4, {}, "waiting"), chat("works", 5, {}, "in_progress")]);
+    const fold = screen.getByTestId("bot-folder-fold");
+    expect([fold.getAttribute("aria-expanded"), fold.getAttribute("aria-label")]).toEqual(["true", "Release, folder, 1 bot"]);
+    expect(screen.queryByTestId("bot-folder-needs-you")).toBeNull();
+    await press(fold);
+    expect(prefs.getPrefs().sidebarSections["bot-folder:f1"]).toBe("collapsed");
+    expect(fold.getAttribute("aria-label")).toBe("Release, folder, 1 bot, 2 need you, 1 at work");
+    expect(screen.getByTestId("bot-folder-needs-you").textContent).toBe("2");
+    expect(order()).toEqual([]);
+  });
+
+  it("unfolds the folder of a chat that is opened from elsewhere", async () => {
+    mocks.bots = [bot("b1", "Atlas", { folder: "f1" })];
+    mocks.folders = [release];
+    prefs.setPrefs({ sidebarSections: { "bot-folder:f1": "collapsed", "bot:b1": "collapsed" } });
+    await show([home(), chat("ask", 3)]);
+    await act(async () => { store.selectSession("ask"); });
+    expect(prefs.getPrefs().sidebarSections["bot-folder:f1"]).toBe("expanded");
+    expect(titles(bots())).toContain("Title ask");
+  });
+
+  it("pins, moves in and out, and makes a folder, all by the row's menu", async () => {
+    mocks.bots = [bot("b1", "Atlas"), bot("b2", "Wren", { folder: "f1" })];
+    mocks.folders = [release];
+    await show([home()]);
+    await press(within(await menuOf("b1")).getByTestId("bot-row-pin"));
+    await submenu(await menuOf("b1"));
+    await press(screen.getByRole("menuitemradio", { name: "Release" }));
+    await submenu(await menuOf("b2"));
+    expect(screen.getByRole("menuitemradio", { name: "Release" }).getAttribute("aria-checked")).toBe("true");
+    await press(screen.getByTestId("bot-row-move-out"));
+    await press(await submenu(await menuOf("b1")));
+    fireEvent.change(await screen.findByRole("textbox", { name: "Folder name" }), { target: { value: "Later" } });
+    await press(screen.getByRole("button", { name: "Make folder" }));
+    expect(mocks.arranged).toEqual([
+      { do: "pin", bot: "b1", pinned: true }, { do: "move", bot: "b1", folder: "f1" }, { do: "move", bot: "b2", folder: null }, { do: "makeFolder", name: "Later", bot: "b1" },
+    ]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("puts a dragged bot where it is let go, also when the page was not redrawn since the pointer's last move", async () => {
+    mocks.bots = [bot("b1", "Atlas"), bot("b2", "Wren", { folder: "f1" })];
+    mocks.folders = [release, { id: "f2", name: "Later" }];
+    await show([]);
+    const row = (id: string) => document.querySelector<HTMLElement>(`[data-testid=bot-row][data-bot=${id}]`)!;
+    const folder = (id: string) => document.querySelector<HTMLElement>(`[data-folder=${id}]`)!;
+    let under: Element = document.body;
+    document.elementsFromPoint = () => { const all: Element[] = []; for (let node: Element | null = under; node; node = node.parentElement) all.push(node); return all; };
+    const pointer = (type: string, y: number) => new PointerEvent(type, { bubbles: true, cancelable: true, isPrimary: true, pointerId: 1, button: type === "pointermove" ? -1 : 0, buttons: type === "pointerup" ? 0 : 1, clientX: 20, clientY: y });
+    const drag = async (id: string, to: Element) => {
+      await act(async () => { row(id).dispatchEvent(pointer("pointerdown", 100)); });
+      await act(async () => { document.dispatchEvent(pointer("pointermove", 120)); });
+      under = to;
+      // Both in one go: nothing is drawn between them.
+      await act(async () => { document.dispatchEvent(pointer("pointermove", 300)); document.dispatchEvent(pointer("pointerup", 300)); });
+    };
+    try {
+      await drag("b1", folder("f2"));
+      expect(mocks.arranged).toEqual([{ do: "move", bot: "b1", folder: "f2" }]);
+      await drag("b2", row("b1"));
+      expect(mocks.arranged.at(-1)).toEqual({ do: "move", bot: "b2", folder: null });
+      // Beside the list, and back on its own folder: nothing is asked for.
+      await drag("b2", document.body);
+      await drag("b2", folder("f1"));
+      expect(mocks.arranged).toHaveLength(2);
+      // For a moment after a drop the next click is swallowed, so that the drop is none. The next test clicks.
+      const heard = vi.fn();
+      document.body.addEventListener("click", heard);
+      await vi.waitFor(() => { document.body.click(); expect(heard).toHaveBeenCalled(); });
+      document.body.removeEventListener("click", heard);
+    } finally {
+      delete (document as Partial<Document>).elementsFromPoint;
+    }
+  });
+
+  it("renames a folder, and asks before it deletes one that holds bots", async () => {
+    mocks.bots = [bot("b1", "Atlas", { folder: "f1" })];
+    mocks.folders = [release];
+    await show([home()]);
+    const { answerConfirm, pendingConfirm } = await import("@/lib/confirm");
+    const menu = () => fireEvent.contextMenu(screen.getByTestId("bot-folder-fold"));
+    menu();
+    await press(await screen.findByTestId("bot-folder-rename"));
+    fireEvent.change(await screen.findByRole("textbox", { name: "Folder name" }), { target: { value: "Shipping" } });
+    await press(screen.getByRole("button", { name: "Rename" }));
+    menu();
+    await press(await screen.findByTestId("bot-folder-delete"));
+    expect(pendingConfirm()!.request).toMatchObject({ title: "Delete the folder “Release”?", body: "The bot in it stays in the sidebar, in no folder." });
+    expect(mocks.arranged).toEqual([{ do: "renameFolder", folder: "f1", name: "Shipping" }]);
+    await act(async () => { answerConfirm(pendingConfirm()!.id, "action"); });
+    expect(mocks.arranged.at(-1)).toEqual({ do: "deleteFolder", folder: "f1" });
+  });
+});
+
+describe("a chat that goes on by itself", () => {
+  const cutOff = (goesOnAt: number) => { const entry = chat("cut", 3, {}, "waiting"); return { ...entry, tabs: entry.tabs.map((tab) => ({ ...tab, goesOnAt })) } as SessionEntry; };
+  const marks = () => screen.queryAllByTestId("bot-row-folded-mark").map((mark) => mark.dataset.state);
+
+  it("is at work on its bot's row, and calls for the person by itself once its time has run out", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      prefs.setPrefs({ sidebarSections: { "bot:b1": "collapsed" } });
+      await show([home(), cutOff(Date.now() + 5_000)]);
+      expect(marks()).toEqual(["working"]);
+      expect(screen.getByTestId("bot-row-status").textContent).toMatch(/^Working/);
+      // Nobody says anything more: the runtime may have ended.
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000 + 30_000 + 200); });
+      expect(marks()).toEqual(["waiting"]);
+      expect(store.getSessionStore().sessions.find((entry) => entry.id === "cut")!.tabs[0]).not.toHaveProperty("goesOnAt", expect.any(Number));
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("takes the mark off once, and leaves no timer, where a later runtime tells it with a failed turn", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await show([home()]);
+      const quiet = vi.getTimerCount();
+      const entry = cutOff(Date.now() - 60_000);
+      await act(async () => { store.upsertSession({ ...entry, tabs: entry.tabs.map((tab) => ({ ...tab, turnFailed: true })) }); });
+      const armed = vi.spyOn(globalThis, "setTimeout");
+      await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+      expect(armed.mock.calls.filter(([run]) => run.name === "dropRunOut")).toEqual([]);
+      armed.mockRestore();
+      expect(store.getSessionStore().sessions.find((session) => session.id === "cut")!.tabs[0]).toMatchObject({ goesOnAt: undefined, turnFailed: true });
+      expect(vi.getTimerCount()).toBeLessThanOrEqual(quiet + 1); // the rows' own next look
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("says Working on its own row as soon as the time is known, without waiting for the next look", async () => {
+    await show([home(), chat("cut", 3, {}, "waiting")]);
+    expect(within(rowOf("Title cut")).getByTestId("row-status-dot").dataset.statusTone).toBe("waiting");
+    await act(async () => { store.upsertSession(cutOff(Date.now() + 10_000)); });
+    expect(within(rowOf("Title cut")).getByTestId("row-status-dot").dataset.statusTone).toBe("working");
+    expect(within(rowOf("Title cut")).getByRole("button", { description: /Working/ })).toBeTruthy();
+  });
+});
+
+describe("a chat whose turn failed and left its warning", () => {
+  it("is told as failed on its row and on its folded bot, not as one that asks", async () => {
+    const entry = chat("broke", 3, {}, "waiting");
+    const broke = { ...entry, tabs: entry.tabs.map((tab) => ({ ...tab, turnFailed: true })) } as SessionEntry;
+    await show([home(), broke]);
+    expect(within(rowOf("Title broke")).getByTestId("row-status-dot").title).toBe("Failed");
+    fireEvent.click(screen.getByTestId("bot-fold"));
+    expect(screen.queryAllByTestId("bot-row-folded-mark").map((mark) => mark.dataset.state)).toEqual(["failed"]);
   });
 });
 

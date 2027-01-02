@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { GOES_ON_GRACE_MS, goesOnSoon } from "@terminalx/portable/goesOn";
 import { limitTime } from "@terminalx/portable/heldQueue";
 import { formatResetCountdown } from "@/lib/statusTime";
+import type { RecoveryKind } from "@/types/events";
 
 /** Exact prompt dispatched once a rate-limit reset window passes. */
 export const AUTO_RESUME_PROMPT = "Continue where you left off.";
@@ -76,6 +78,38 @@ export interface AutoResumeControls {
 
 export function isAutoResumePending(entry: AutoResumeEntry | null | undefined): boolean {
   return entry?.status === "armed" || entry?.status === "snoozed";
+}
+
+/**
+ * Which card shows a tab's timer, if any: the one rule for both, so that a message nobody wrote is always announced,
+ * and once. `warning` is `RecoveryBanner`, `notice` is `CutOffTurnNotice`. It goes by what the runtime can leave:
+ * - a usage limit's timer belongs to the limit's warning;
+ * - a restart ends a turn with no warning (an orderly end) or with a lost connection's (a kill): the notice says it;
+ * - a lost connection's belongs to its warning, or to the notice when that is gone and the timer still stands.
+ * Under any other warning a timer is one left from before, and says nothing of this.
+ */
+export function timerCard(entry: AutoResumeEntry | null | undefined, recovery: RecoveryKind | null): "warning" | "notice" | null {
+  if (!entry) return null;
+  if (!entry.cutOff) return recovery === "usage_limit" ? "warning" : null;
+  if (recovery && recovery !== "disconnected") return null;
+  const stands = isAutoResumePending(entry) || entry.status === "dispatching";
+  if (entry.cutOff.cause === "disconnected") return recovery ? "warning" : stands ? "notice" : null;
+  // Restarted once more before it went on, or stopped with all others: only the person says whether it still should.
+  // So it is after their no, as long as the restart's warning stands.
+  const asks = entry.cancelReason === "restart_requires_confirmation" || entry.cancelReason === "all_stopped" || (entry.cancelReason === "user_cancelled" && recovery === "disconnected");
+  return stands || entry.status === "exhausted" || asks ? "notice" : null;
+}
+
+/** Whether a time to go on by itself still holds; drawn again once it has run out. */
+export function useGoesOnSoon(goesOnAt: number | null | undefined): boolean {
+  const [, ranOut] = useState(0);
+  const soon = goesOnSoon(goesOnAt);
+  useEffect(() => {
+    if (!soon || goesOnAt == null) return;
+    const timer = setTimeout(() => ranOut((count) => count + 1), Math.min(Math.max(0, goesOnAt + GOES_ON_GRACE_MS - Date.now()), 2 ** 31 - 1));
+    return () => clearTimeout(timer);
+  }, [soon, goesOnAt]);
+  return soon;
 }
 
 export function remainingAutoResumeBudget(entry: AutoResumeEntry): number {
@@ -237,17 +271,20 @@ export async function subscribeSessionAutoResume(
 }
 
 /**
- * Live auto-resume timer state and controls for a `(sessionId, tabId)` pair.
+ * Live auto-resume timer state and controls for a `(sessionId, tabId)` pair. An event sent while the runtime was away
+ * never arrives, so the timer is read again when it is back, and whenever the tab's `goesOnAt` changes.
  */
 export function useSessionAutoResume(
   sessionId: string | null | undefined,
   tabId: string | null | undefined,
   enabled = true,
+  goesOnAt: number | null = null,
 ) {
   const [entry, setEntry] = useState<AutoResumeEntry | null>(null);
   const [busy, setBusy] = useState(false);
   const genRef = useRef(0);
   const latestUpdatedAtRef = useRef(0);
+  const readRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const gen = genRef.current + 1;
@@ -259,15 +296,30 @@ export function useSessionAutoResume(
       return;
     }
     let active = true;
-    let unlisten: UnlistenFn | null = null;
-    let sawLiveEvent = false;
+    const unlisten: UnlistenFn[] = [];
+    let liveEvents = 0;
+    const keep = (fn: UnlistenFn) => { if (active) unlisten.push(fn); else fn(); };
+    const read = () => {
+      const before = liveEvents;
+      void getSessionAutoResume(sessionId, tabId)
+        .then((current) => {
+          // What came live during the read is newer than what it found.
+          if (!active || liveEvents !== before) return;
+          if (current && current.updatedAtMs < latestUpdatedAtRef.current) return;
+          if (current) latestUpdatedAtRef.current = current.updatedAtMs;
+          setEntry(current ?? null);
+        })
+        .catch(() => {
+          // Outside the app, or while the runtime is away, what is known stays.
+        });
+    };
 
     // Subscribe BEFORE fetching initial state so a delayed initial fetch can never
     // overwrite a newer live backend event.
     void subscribeSessionAutoResume((ev) => {
       if (!active || genRef.current !== gen) return;
       if (ev.entry.sessionId !== sessionId || ev.entry.tabId !== tabId) return;
-      sawLiveEvent = true;
+      liveEvents += 1;
       latestUpdatedAtRef.current = Math.max(latestUpdatedAtRef.current, ev.entry.updatedAtMs);
       if (ev.action === "cleared") {
         setEntry(null);
@@ -276,29 +328,22 @@ export function useSessionAutoResume(
       }
     })
       .then((fn) => {
-        if (!active) {
-          fn();
-          return;
-        }
-        unlisten = fn;
-        return getSessionAutoResume(sessionId, tabId)
-          .then((current) => {
-            if (!active || genRef.current !== gen || sawLiveEvent) return;
-            if (current && current.updatedAtMs < latestUpdatedAtRef.current) return;
-            if (current) latestUpdatedAtRef.current = current.updatedAtMs;
-            setEntry(current ?? null);
-          })
-          .catch(() => {
-            // Non-Tauri test environments or detached runtimes safely stay null.
-          });
+        keep(fn);
+        if (!active) return;
+        readRef.current = read;
+        read();
       })
       .catch(() => {});
+    void listen("local_runtime_reattached", read).then(keep).catch(() => {});
 
     return () => {
       active = false;
-      unlisten?.();
+      readRef.current = null;
+      for (const stop of unlisten) stop();
     };
   }, [enabled, sessionId, tabId]);
+
+  useEffect(() => { readRef.current?.(); }, [goesOnAt]);
 
   const cancel = useCallback(async () => {
     if (!sessionId || !tabId) return;

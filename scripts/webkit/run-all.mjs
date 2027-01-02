@@ -69,7 +69,7 @@ export const checks = [
   "attachment-preview", "chat-mentions", "session-start", "composer-controls", "session-menu", "chat-scrollbar", "prompt-dot-rail", "settings-stats",
   "automation-sources",
   "bots-screens", "bot-role-memory",
-  "bot-chat", "bot-settings",
+  "bot-chat", "bot-chat-top", "bot-rows", "bot-settings",
   // bot-items, bot-handoffs, bot-runs and bot-suggestions, in one process (2026-11).
   "bot-pages",
   "bot-duties",
@@ -94,6 +94,8 @@ export const checks = [
   "ask-question-card",
   "home-skills-parity",
   "chat-composer-parity",
+  "progress-line",
+  "bot-views",
   "composer-command-chip",
 ];
 

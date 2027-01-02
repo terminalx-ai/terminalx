@@ -195,7 +195,7 @@ export function WorktreeCleanupDialog() {
         {stage === "review" && (
           <>
             {scans && (safeRows.length > 0 || blockedRows.length > 0 || (merged.ready && !autoCleanupAnywhere)) && (
-              <div data-testid="cleanup-summary" className="tx-quiet mb-3 flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl px-4 py-3">
+              <div data-testid="cleanup-summary" className="tx-quiet mb-2 flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl px-4 py-3">
                 <div className="min-w-0 flex-1 text-support leading-relaxed text-muted-foreground">
                   {safeRows.length > 0 && (
                     <span className="text-body font-medium tabular-nums text-foreground">
@@ -226,7 +226,7 @@ export function WorktreeCleanupDialog() {
                 </div>
               </div>
             )}
-            <div className="mb-3 flex shrink-0 flex-wrap items-center gap-x-5 gap-y-2 text-body">
+            <div className="mb-2 flex shrink-0 flex-wrap items-center gap-x-5 gap-y-2 text-body">
               <label className="flex items-center gap-2">
                 <Switch checked={includeIgnored} onCheckedChange={setIncludeIgnored} aria-label="Allow worktrees with ignored local files" />
                 <span>Allow worktrees with ignored local files (like .env)</span>

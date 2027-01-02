@@ -23,6 +23,7 @@ import {
   type LiveStatusFilter,
   type SessionListFilter,
 } from "@mobile/data/session-list";
+import { useGoesOnRunOut } from "@mobile/data/use-goes-on";
 import { useWaitingAsks } from "@mobile/data/use-waiting-asks";
 import { useSessionLifecycle } from "@mobile/data/use-session-lifecycle";
 import { useSessionLifecycleSelection } from "@mobile/data/use-session-lifecycle-selection";
@@ -362,6 +363,7 @@ function SessionsScreen() {
   const [menuOpen, setMenuOpen] = useState(false);
   // Words typed in the search: results stay by project, pinned ones among them with their pin.
   const querying = query.trim().length > 0;
+  const ranOut = useGoesOnRunOut(allSessions);
   // Wake only at the soonest upcoming set-aside deadline instead of polling every 30s forever.
   const [asideClock, setAsideClock] = useState(() => Date.now());
   const nextAsideAt = useMemo(() => {
@@ -388,8 +390,8 @@ function SessionsScreen() {
   }, [nextAsideAt]);
   const now = asideClock;
   const asideNow = useMemo(() => [...sessionsAside(allSessions, now)].sort().join(" "), [allSessions, now]);
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- `asideNow` says that the rows would be read differently by now
-  const rows = useMemo(() => chatRows(allSessions, query), [allSessions, asideNow, query]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `asideNow` and `ranOut` say that the rows would be read differently by now
+  const rows = useMemo(() => chatRows(allSessions, query), [allSessions, asideNow, query, ranOut]);
   const cloudRows = useMemo(() => pinnedCloudRows(snapshot, pins.cloud), [pins.cloud, snapshot]);
   const counts = useMemo(() => sessionFilterCounts(rows), [rows]);
   const liveCounts = useMemo(
@@ -541,6 +543,7 @@ function SessionsScreen() {
     return [...byId.values()];
   }, [app.activeHost, app.connectionStage, app.sessions, menu.machines.paired, menu.nameOf, poolSnapshot]);
 
+  const unifiedRanOut = useGoesOnRunOut(useMemo(() => unifiedHostSources.flatMap((source) => source.sessions), [unifiedHostSources]));
   const unifiedAside = useMemo(() => isUnified ? unifiedHostSources.map((source) =>
     [...sessionsAside([...source.sessions], now)].sort().join(" ")).join("|") : "", [isUnified, unifiedHostSources, now]);
   const fullModel = useMemo(
@@ -552,7 +555,7 @@ function SessionsScreen() {
           })
         : null,
     // A mark can expire while all paired computers are quiet.
-    [isUnified, query, snapshot, unifiedGroupBy, unifiedHostSources, unifiedAside],
+    [isUnified, query, snapshot, unifiedGroupBy, unifiedHostSources, unifiedAside, unifiedRanOut],
   );
   const unifiedModel = useMemo(() => (fullModel && deskOn ? dashboardUnderDesk(fullModel, onDesk) : fullModel), [deskOn, fullModel, onDesk]);
 
@@ -873,7 +876,7 @@ function SessionsScreen() {
   const empty = connected && app.loadingSessions && !allSessions.length
     ? <EmptyState title="Loading sessions" detail={`Reading summaries from ${words.your}.`} />
     : query.trim() && !rows.length
-      ? <EmptyState title="No matches" detail="No session's title, branch, project or tabs have those words." />
+      ? <EmptyState title="No matches" detail="No session's title, branch, project, bot or tabs have those words." />
       : activeFilter === "archived"
         ? <EmptyState title="No archived sessions" detail="Sessions you archive appear here and can be restored anytime." />
         : activeLiveStatus === "needs_attention" && rows.length

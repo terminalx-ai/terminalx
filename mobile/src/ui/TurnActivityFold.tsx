@@ -403,7 +403,7 @@ export function TurnActivityFold({
   items: readonly WorkItem[];
   steps: readonly RunningStepItem[] | null;
   focus: string | null;
-  /** Pin `RunningStepsBox` inline above the live fold (off by default when `ComposerStepsPanel` already renders live tasks above the composer). */
+  /** Pin `RunningStepsBox` inline above the live fold (off by default the standing `ProgressLine` shows them above the composer). */
   showLiveSteps?: boolean;
 }) {
   const { palette } = useTheme();

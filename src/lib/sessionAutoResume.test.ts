@@ -23,6 +23,7 @@ import {
   remainingAutoResumeBudget,
   snoozeSessionAutoResume,
   subscribeSessionAutoResume,
+  timerCard,
   type AutoResumeEntry,
 } from "./sessionAutoResume";
 
@@ -202,6 +203,38 @@ describe("sessionAutoResume helpers and Tauri command bridge", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("which card shows a timer", () => {
+  const cutOff = (cause: "restarted" | "disconnected", over: Partial<AutoResumeEntry> = {}) => sampleEntry({ cutOff: { cause }, ...over });
+
+  it("is one of the two for every timer that stands, in each state the runtime can leave", () => {
+    for (const status of ["armed", "snoozed", "dispatching"] as const) {
+      expect(timerCard(cutOff("restarted", { status }), null)).toBe("notice");
+      expect(timerCard(cutOff("restarted", { status }), "disconnected")).toBe("notice");
+      expect(timerCard(cutOff("disconnected", { status }), "disconnected")).toBe("warning");
+      expect(timerCard(cutOff("disconnected", { status }), null)).toBe("notice");
+      expect(timerCard(sampleEntry({ status }), "usage_limit")).toBe("warning");
+    }
+  });
+
+  it("is none under a warning the timer does not belong to, and none for a timer a person ended", () => {
+    expect(timerCard(null, "disconnected")).toBeNull();
+    expect(timerCard(sampleEntry(), null)).toBeNull();
+    expect(timerCard(sampleEntry(), "disconnected")).toBeNull();
+    for (const cause of ["restarted", "disconnected"] as const) {
+      expect(timerCard(cutOff(cause), "usage_limit")).toBeNull();
+      expect(timerCard(cutOff(cause), "signed_out")).toBeNull();
+      expect(timerCard(cutOff(cause, { status: "cancelled", cancelReason: "user_cancelled" }), null)).toBeNull();
+      expect(timerCard(cutOff(cause, { status: "dispatched" }), null)).toBeNull();
+    }
+  });
+
+  it("is still the restart's notice after a person's no, and never a lost connection's", () => {
+    const no = { status: "cancelled", cancelReason: "user_cancelled" } as const;
+    expect(timerCard(cutOff("restarted", no), "disconnected")).toBe("notice");
+    expect(timerCard(cutOff("disconnected", no), "disconnected")).toBe("warning");
   });
 });
 

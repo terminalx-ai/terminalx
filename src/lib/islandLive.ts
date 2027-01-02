@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { lookupAgent } from "@terminalx/portable/agentMarks";
+import { GOES_ON_KNOWN_MS, tabNeedsPerson } from "@terminalx/portable/goesOn";
 import { ticketTitle } from "@/components/dashboard/overviewTickets";
 import { openAskKey, openWaits, sendAnswer } from "@/components/dashboard/askInPlace";
 import { getTabLog, loadTab, subscribeTabLog } from "@/lib/agentEvents";
@@ -25,12 +26,12 @@ import type { SessionEntry, TabStatus } from "@/types/session";
 
 /** Bursts of events become one picture: at most one is sent in this time. */
 const EVERY_MS = 100;
-/** A tab can say that it waits before its log says for what. Then a card opens that only leads to the session. */
-const UNREAD_MS = 900;
+/** A tab can say that it waits before its log says for what, or before it says that it goes on by itself. After this a card opens that only leads to the session. */
+const UNREAD_MS = GOES_ON_KNOWN_MS;
 /** News that had to wait behind a request this long is no news any more. */
 const OLD_NEWS_MS = 10_000;
 /** A request that no card has told of by then is told of by a banner. Longer than `UNREAD_MS`, after which a card always comes. */
-const BANNER_MS = 2_000;
+const BANNER_MS = UNREAD_MS + 1_000;
 /** What the system said about a Focus is asked again after this, when there is something to show. */
 const FOCUS_MS = 30_000;
 
@@ -104,7 +105,7 @@ function refresh() {
 }
 
 function otherState(thing: DeskThing): string | undefined {
-  if (thing.source === "chat" && thing.session.pipeline?.group === "needs" && !thing.session.tabs.some((tab) => tab.status === "waiting")) {
+  if (thing.source === "chat" && thing.session.pipeline?.group === "needs" && !thing.session.tabs.some((tab) => tabNeedsPerson(tab))) {
     return thing.session.pipeline.headline.label;
   }
   if (thing.kind === "allow") return "Needs approval";
@@ -120,7 +121,7 @@ function remotePlaceLabel(session: Extract<DeskThing, { source: "chat" }>["sessi
     : isCloudDashboardSession(session)
       ? (session.stopped ? "Cloud (asleep)" : "Cloud")
       : "";
-  const waitingTab = session.tabs.length > 1 ? session.tabs.find((tab) => tab.status === "waiting") : undefined;
+  const waitingTab = session.tabs.length > 1 ? session.tabs.find((tab) => tabNeedsPerson(tab)) : undefined;
   const tabTitle = waitingTab?.title?.trim();
   const tab = tabTitle && tabTitle !== session.title.trim() ? tabTitle : "";
   return [project, where, tab].filter(Boolean).join(" · ");
@@ -137,11 +138,11 @@ export function islandOthers(things: readonly DeskThing[], sessions: readonly Se
     if (thing.source === "chat") {
       const { session } = thing;
       const here = local.get(session.id);
-      const agent = (session.tabs.find((tab) => tab.status === "waiting") ?? session.tabs[0])?.harness ?? "";
+      const agent = (session.tabs.find((tab) => tabNeedsPerson(tab)) ?? session.tabs[0])?.harness ?? "";
       if (!here) return [{ ...about, agent, title: session.title, project: remotePlaceLabel(session) }];
-      const waiting = here.tabs.filter((tab) => tab.status === "waiting");
+      const waiting = here.tabs.filter((tab) => tabNeedsPerson(tab));
       // Followed already, muted, or gone on since the queue was put together.
-      if (followed.has(here.id) || (waiting.length ? waiting.every((tab) => muted(here, tab.id)) : session.tabs.some((tab) => tab.status === "waiting"))) return [];
+      if (followed.has(here.id) || (waiting.length ? waiting.every((tab) => muted(here, tab.id)) : session.tabs.some((tab) => tabNeedsPerson(tab)))) return [];
       const autopilot = !waiting.length && session.pipeline?.group === "needs" ? "Autopilot" : "";
       const project = [projectName(here), autopilot].filter(Boolean).join(" · ");
       return [{ ...about, agent, title: conversationTitle(here), project }];
@@ -193,8 +194,8 @@ function follow(sessions: readonly SessionEntry[]) {
       seen.add(key);
       const before = statuses.get(key);
       statuses.set(key, tab.status);
-      // Only a turn seen to end is news, as for the sounds (`notify.ts`). A duty reports for itself.
-      if (before !== "in_progress" || tab.status !== "completed" || session.botDuty || muted(session, tab.id) || !away()) continue;
+      // Only a turn seen to end well is news, as for the sounds (`notify.ts`), which tell of a failed one. A duty reports for itself.
+      if (before !== "in_progress" || tab.status !== "completed" || tab.turnFailed || session.botDuty || muted(session, tab.id) || !away()) continue;
       const since = workingSince.get(session.id);
       news = { sessionId: session.id, tabId: tab.id, at: now, tookMs: since === undefined ? null : now - since };
     }

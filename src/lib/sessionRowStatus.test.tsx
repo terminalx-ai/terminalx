@@ -17,7 +17,7 @@ vi.mock("@/lib/sessions", () => ({
   patchTab: vi.fn((sessionId: string, tabId: string, patch: { status?: "idle" | "in_progress" | "completed" | "waiting" }) => {
     const s = sessionsStore.sessions.find((item) => item.id === sessionId);
     const t = s?.tabs.find((item) => item.id === tabId);
-    if (t && patch.status) t.status = patch.status;
+    if (t) Object.assign(t, patch);
   }),
   refreshWorkspaces: vi.fn(),
 }));
@@ -152,4 +152,61 @@ it("moves immediately from Needs attention to Running when resolved, then to Idl
     unmount();
     rows.read.mockClear();
   }
+});
+
+it("tells a failed turn as soon as it ends, and drops it when it is read or the next one starts", async () => {
+  vi.useFakeTimers();
+  // The poll never answers here: what is shown is what the live status said.
+  rows.read.mockResolvedValueOnce({ fails: { tabs: [{ status: "in_progress", activity: null }] } });
+  sessionsStore.sessions = [{ id: "fails", tabs: [{ id: "t", status: "in_progress" }] }];
+  const { result } = renderHook(() => useSessionRowStatus([{ id: "fails", tabs: [{ status: "in_progress" }] } as never]));
+  await flush();
+  rows.read.mockImplementation(() => new Promise(() => {}));
+  act(() => setTabStatus("fails", "t", "completed", true));
+  expect(result.current).toMatchObject({ id: "turn_failed", label: "Failed", color: "del" });
+  act(() => setTabStatus("fails", "t", "idle"));
+  expect(result.current.id).toBe("no_changes");
+  act(() => setTabStatus("fails", "t", "in_progress"));
+  act(() => setTabStatus("fails", "t", "completed", true));
+  act(() => setTabStatus("fails", "t", "in_progress"));
+  expect(result.current.id).toBe("working");
+});
+
+it("says Working while a chat goes on by itself, and that it needs the person once it asks", async () => {
+  vi.useFakeTimers();
+  sessionsStore.sessions = [{ id: "cut-row", tabs: [{ id: "t1", status: "in_progress" }] }];
+  rows.read.mockResolvedValueOnce({ "cut-row": { tabs: [{ status: "in_progress", activity: null }] } });
+  const { result } = renderHook(() => useSessionRowStatus([{ id: "cut-row", tabs: [{ status: "in_progress" }] } as never]));
+  await flush();
+  // The runtime's next answer does not come: what is shown is what the window made of the event.
+  rows.read.mockReturnValue(new Promise(() => {}));
+  act(() => setTabStatus("cut-row", "t1", "waiting", false, Date.now() + 10_000));
+  expect(result.current.id).toBe("going_on");
+  // The same status again, without the time: the runtime gave up.
+  act(() => setTabStatus("cut-row", "t1", "waiting", false, null));
+  expect(result.current.id).toBe("needs_attention");
+});
+
+it("reads a row nobody has told the facts of from its own tabs, a chat that goes on by itself too", () => {
+  const row = (goesOnAt?: number) => renderHook(() => useSessionRowStatus([{ id: "cloud:new", tabs: [{ status: "waiting", goesOnAt }] } as never])).result.current.id;
+  expect(row(Date.now() + 10_000)).toBe("going_on");
+  expect(row()).not.toBe("going_on");
+});
+
+it("says Failed as soon as a turn that left its warning is known as failed", async () => {
+  vi.useFakeTimers();
+  sessionsStore.sessions = [{ id: "failed-row", tabs: [{ id: "t1", status: "in_progress" }] }];
+  rows.read.mockResolvedValueOnce({ "failed-row": { tabs: [{ status: "in_progress", activity: null }] } });
+  const { result } = renderHook(() => useSessionRowStatus([{ id: "failed-row", tabs: [{ status: "in_progress" }] } as never]));
+  await flush();
+  rows.read.mockReturnValue(new Promise(() => {}));
+  // The warning comes first, the end of the turn just after it, both as `waiting`.
+  act(() => setTabStatus("failed-row", "t1", "waiting"));
+  act(() => setTabStatus("failed-row", "t1", "waiting", true));
+  expect(result.current.id).toBe("turn_failed");
+  // The warning told once more says nothing about the turn.
+  act(() => setTabStatus("failed-row", "t1", "waiting"));
+  expect(result.current.id).toBe("turn_failed");
+  act(() => setTabStatus("failed-row", "t1", "waiting", false));
+  expect(result.current.id).toBe("needs_attention");
 });

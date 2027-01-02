@@ -20,6 +20,7 @@ function questionFor(tool: string, title: string | undefined): string {
   if (/^webfetch$/i.test(tool)) return "Open this page?";
   if (/^websearch$/i.test(tool)) return "Search the web for this?";
   if (/^(exitplanmode|exit_plan_mode)$/i.test(tool)) return "Start work on this plan?";
+  if (tool === "request_permissions") return "Give the agent more access?";
   const server = /^mcp__(.+?)__(.+)$/.exec(tool);
   if (server) return `Use ${server[2].replace(/_/g, " ")} from ${server[1].replace(/_/g, " ")}?`;
   const said = title?.trim();

@@ -74,3 +74,9 @@ describe("mobile conversation rows", () => {
     ]);
   });
 });
+
+it("puts a chat that goes on by itself with those at work, until its time has run out", () => {
+  const at = (goesOnAt: number) => conversationRows([{ id: "s", title: "S", project: "p", worktree: "", modified: "", tabs: [{ id: "t", harness: "claude", status: "waiting", goesOnAt }] }])[0].column;
+  expect(at(Date.now() + 10_000)).toBe("working");
+  expect(at(Date.now() - 60_000)).toBe("needs");
+});

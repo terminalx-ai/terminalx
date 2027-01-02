@@ -954,3 +954,24 @@ describe("local.ts & notification settings store runtime integration", () => {
     expect(live.liveActivitiesController.getActiveCount()).toBe(0);
   });
 });
+
+describe("a chat that goes on by itself", () => {
+  const cutOff = (goesOnAt: number) => ({
+    id: "s", title: "S", project: "p", worktree: "", modified: "",
+    rowStatus: { tabs: [{ status: "in_progress", activity: "going_on" }] },
+    tabs: [{ id: "t", harness: "claude", status: "waiting", goesOnAt }],
+  }) as Parameters<typeof mapSessionSummaryToLiveState>[0];
+
+  it("is at work on the lock screen, with and without row facts, and asks once its time has run out", () => {
+    const soon = cutOff(Date.now() + 10_000);
+    expect(mapSessionSummaryToLiveState(soon)).toBe("working");
+    expect(mapSessionSummaryToLiveState({ ...soon, rowStatus: undefined })).toBe("working");
+    expect(mapSessionSummaryToLiveState(cutOff(Date.now() - 60_000))).toBe("needs_answer");
+  });
+});
+
+it("says on the lock screen that a turn failed, not that it asks, with and without row facts", () => {
+  const failed = { id: "s", title: "S", project: "p", worktree: "", modified: "", rowStatus: { tabs: [{ status: "completed", activity: "turn_failed" }] }, tabs: [{ id: "t", harness: "codex", status: "waiting", turnFailed: true }] } as Parameters<typeof mapSessionSummaryToLiveState>[0];
+  expect(mapSessionSummaryToLiveState(failed)).toBe("error");
+  expect(mapSessionSummaryToLiveState({ ...failed, rowStatus: undefined })).toBe("error");
+});

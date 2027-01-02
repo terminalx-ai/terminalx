@@ -769,7 +769,11 @@ describe("the title row while a bot has no chat to show", () => {
     view();
     const bar = screen.getByTestId("bot-needs-you-bar");
     expect(bar.className).toContain("@container/needs-you");
-    expect(bar.className).toContain("max-h-[min(45%,calc(100%-16rem))]");
+    // All that stands above the chat shares one limit and scrolls as one, so the band has none of its own.
+    const notices = bar.closest("[data-testid=bot-notices]")!;
+    expect(notices.className).toContain("max-h-[max(6rem,min(55%,calc(100%-15rem)))]");
+    expect(notices.className).toContain("overflow-y-auto");
+    expect(bar.className).not.toMatch(/max-h-|overflow-/);
     const collapse = within(bar).getByTestId("bot-needs-you-collapse");
     const quick = within(bar).getByTestId("bot-needs-you-quick-answer");
     // Disclosure trigger precedes entry actions in DOM order (WCAG 2.4.3), with no CSS order flip.

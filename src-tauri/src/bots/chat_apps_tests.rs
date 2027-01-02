@@ -37,6 +37,18 @@ fn message(id: &str, chat: &str, direct: bool, sender: Sender, text: &str) -> In
     }
 }
 
+fn manager() -> SessionManager {
+    crate::session::SessionManager::new(
+        std::sync::Arc::new(BroadcastSink::new(64)),
+        std::sync::Arc::new(crate::sink::NoObserver),
+        std::sync::Arc::new(crate::harness::host::Host::new()),
+        std::sync::Arc::new(crate::pty::Terminals::new()),
+        std::sync::Arc::new(Default::default()),
+        std::sync::Arc::new(Default::default()),
+        crate::hooks::prepare_control().unwrap(),
+    )
+}
+
 fn notices(store: &Store) -> Vec<String> {
     store.outbox().filter(|out| out.kind == "notice").map(|out| out.text.clone()).collect()
 }
@@ -190,15 +202,7 @@ fn a_second_telegram_bot_with_lower_update_ids_is_read_from_its_first_update() {
     use crate::bots::chat_app_test_server as server;
     let _home = bots_on();
     let bot = bot_with(json!([]));
-    let manager = crate::session::SessionManager::new(
-        std::sync::Arc::new(BroadcastSink::new(64)),
-        std::sync::Arc::new(crate::sink::NoObserver),
-        std::sync::Arc::new(crate::harness::host::Host::new()),
-        std::sync::Arc::new(crate::pty::Terminals::new()),
-        std::sync::Arc::new(Default::default()),
-        std::sync::Arc::new(Default::default()),
-        crate::hooks::prepare_control().unwrap(),
-    );
+    let manager = manager();
     // The first Telegram bot (account 41) was read up to update 1000, as the store kept it before and since.
     change(|store| {
         store.offsets.insert(bot.id.clone(), 1001);
@@ -441,7 +445,8 @@ fn tokens_stay_in_the_logins_file_owner_only_and_out_of_every_answer() {
     }
     let shown = view(&bot).unwrap().to_string();
     assert!(!shown.contains(token) && shown.contains("@atlas_bot") && shown.contains("\"connected\":true"), "{shown}");
-    assert!(launch_note(&bot).unwrap().contains("Telegram"));
+    let note = launch_note(&bot).unwrap();
+    assert!(note.contains("Telegram") && note.contains(&format!("at most {OUT_CHARS} characters, the rest is cut off")), "{note}");
 
     // A token of the wrong shape is refused without being repeated.
     let refused = connect(&bot.id, TELEGRAM, &json!({"token": "not-a-token-secret"})).unwrap_err().to_string();
@@ -601,6 +606,69 @@ fn slack_people_cache_bounds_size_and_evicts_stale_or_oldest_entries() {
     assert!(!people.contains_key("U0000"));
     assert!(!people.contains_key("U0019"));
     assert!(people.contains_key(&format!("U{:04}", MAX_SLACK_PEOPLE + 19)));
+}
+
+/// Whoever wrote to a bot that cannot be reached hears so after the last try, once, under their message (Telegram)
+/// or in its thread (Slack), and without the cause: it names what is on the owner's computer.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_message_given_up_after_the_last_try_is_told_once_where_it_was_written() {
+    use crate::bots::chat_app_test_server as server;
+    let _home = bots_on();
+    let bot = bot_with(json!([]));
+    let manager = manager();
+    let folder = crate::bots::home(&bot).unwrap();
+    std::fs::rename(&folder, folder.with_extension("away")).unwrap();
+    change(|store| {
+        for (service, chat, thread) in [(TELEGRAM, "-100", ""), (SLACK, "C1", "1763715600.000100")] {
+            linked(store, &bot.id, service, chat, false);
+            let mut asked = message(&format!("{service}-1"), chat, false, person("7", "P", None), "is CI green?");
+            if let Incoming::Message { thread: at, message, .. } = &mut asked {
+                *at = thread.into();
+                *message = "6".into();
+            }
+            assert_eq!(take_in(store, &bot, service, "acct", &asked), Taken::Waiting);
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    for attempt in 1..=MAX_DELIVERY_TRIES + 2 {
+        deliver(&manager, &Logins::default());
+        let store = read().unwrap();
+        let expected = if attempt < MAX_DELIVERY_TRIES { 0 } else { 2 };
+        assert_eq!(notices(&store).len(), expected, "after try {attempt}");
+        // An hour goes by before the next look.
+        change(|store| {
+            for kept in store.messages.iter_mut().filter_map(Kept::known_mut) {
+                kept.tried = Some(stamp(Utc::now() - chrono::TimeDelta::hours(1)));
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+    let store = read().unwrap();
+    assert!(store.messages().all(|kept| kept.state == FAILED && kept.text.is_empty() && kept.why.contains("home folder is missing")), "the owner reads the cause in the bot's settings");
+    assert!(notices(&store).iter().all(|text| text.starts_with("TerminalX could not give this to the bot") && !text.contains("folder")), "{:?}", notices(&store));
+
+    // And as each service is sent it.
+    let server = server::serve(|request| {
+        let answer = if request.path.ends_with("/sendMessage") { json!({"ok": true, "result": {"message_id": 100, "chat": {"id": -100, "type": "supergroup"}, "date": 1_763_715_604}}) } else { json!({"ok": true, "channel": "C1", "ts": "1763715600.000200", "message": {"text": "x"}}) };
+        (200, Vec::new(), answer.to_string())
+    });
+    for out in store.outbox().filter(|out| out.kind == "notice") {
+        if out.service == TELEGRAM {
+            send_telegram(&crate::bots::telegram::Client::new(&server.base, "123456789:AAE_test-0123456789abcdefghijklmno"), out).unwrap();
+        } else {
+            send_slack(&crate::bots::slack::Client::new(&server.base, "xoxb-test", "xapp-test"), out).unwrap();
+        }
+    }
+    let sent = server.requests();
+    let telegram = sent.iter().find(|request| request.path.ends_with("/sendMessage")).unwrap().json();
+    assert_eq!((telegram["chat_id"].as_i64(), telegram["reply_parameters"]["message_id"].as_i64()), (Some(-100), Some(6)), "{telegram}");
+    let slack = sent.iter().find(|request| request.path.ends_with("chat.postMessage")).unwrap().json();
+    assert_eq!((slack["channel"].as_str(), slack["thread_ts"].as_str()), (Some("C1"), Some("1763715600.000100")), "{slack}");
+    manager.closing();
 }
 
 #[test]

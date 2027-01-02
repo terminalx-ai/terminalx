@@ -6,6 +6,7 @@
  * Gracefully degrades to a safe no-op when `TxLiveActivities` is not linked
  * (Expo Go, Vitest, web) or OS Live Activities are disabled.
  */
+import { tabTurnFailed } from "@terminalx/portable/goesOn";
 import { sessionStatus } from "@terminalx/portable/sessionStatus";
 import {
   accentColorForStatus,
@@ -22,6 +23,7 @@ import {
   type LiveActivityDismissalPolicy,
   type TxLiveActivitiesNativeModule,
 } from "../../modules/tx-live-activities";
+import { rowFacts } from "../data/goes-on";
 import { needWords, sessionNeed, sessionWorks } from "../data/desk";
 import type { SessionSummary } from "../data/host-api";
 import { chatRows } from "../data/session-list";
@@ -174,20 +176,23 @@ export function mapSessionSummaryToLiveState(summary: SessionSummary): LiveActiv
   if (need) return NEED_STATES[need];
   if (sessionWorks(summary)) return "working";
   if (summary.rowStatus) {
-    const resolved = sessionStatus(summary.rowStatus);
+    const resolved = sessionStatus(rowFacts(summary));
     switch (resolved.id) {
       case "working":
+      case "going_on":
       case "setting_up":
       case "stopping":
       case "background":
         return "working";
       case "setup_failed":
+      case "turn_failed":
         return "error";
       default:
         break;
     }
   }
   const tabs = summary.tabs ?? [];
+  if (tabs.some((tab) => tabTurnFailed(tab))) return "error";
   if (tabs.some((tab) => tab.status === "completed")) return "done";
   return null;
 }
@@ -414,7 +419,7 @@ function extractSummaryDetail(summary: SessionSummary, state: LiveActivityTurnSt
     return row ? needWords(summary, row.status.words) : null;
   }
   if (summary.rowStatus) {
-    const resolved = sessionStatus(summary.rowStatus);
+    const resolved = sessionStatus(rowFacts(summary));
     if (resolved.detail && resolved.detail !== resolved.label) {
       return resolved.detail;
     }

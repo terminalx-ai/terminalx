@@ -69,6 +69,7 @@ use sha2::{Digest, Sha256};
 use crate::events::*;
 use crate::recovery::{self, RecoveryKind};
 use crate::session_recovery::cut_off;
+use crate::session_recovery::owner::TurnOwner;
 use crate::harness::host::{Awaited, Host, LiveChild, Sink, SpawnSpec};
 use crate::harness::settings::{self, Apply, Setting, Settings, Signal};
 use crate::harness::{acp, claude, codex, opencode, tui, Action, CliKind, HarnessId};
@@ -524,7 +525,9 @@ fn scan_reconciliation_events(path: &Path) -> Result<(u64, Vec<AgentEvent>)> {
     let mut buf = Vec::with_capacity(16 * 1024);
     let mut max_seq = 0u64;
     let mut events = Vec::new();
+    // Also after a lost connection was taken down: work after it reopens the turn (`recovery::from_history`).
     let mut timeout_recovery_open = false;
+    let mut lost = false;
     loop {
         buf.clear();
         let n = reader.read_until(b'\n', &mut buf)?;
@@ -548,7 +551,8 @@ fn scan_reconciliation_events(path: &Path) -> Result<(u64, Vec<AgentEvent>)> {
                         if ev.subagent.is_none() {
                             match &ev.payload {
                                 Payload::Recovery { kind } => {
-                                    timeout_recovery_open = *kind == Some(RecoveryKind::Timeout);
+                                    timeout_recovery_open = *kind == Some(RecoveryKind::Timeout) || (kind.is_none() && lost);
+                                    lost = *kind == Some(RecoveryKind::Disconnected);
                                 }
                                 Payload::UserMessage { queued: false, .. }
                                 | Payload::TurnStarted { .. }
@@ -3167,6 +3171,13 @@ pub struct TabRuntime {
     stdio_compaction: Option<compaction::Token>,
     stdio_starting: bool,
     setup_failed: bool,
+    /// The last turn of the conversation ended in an error. Told only while that end is unread
+    /// ([`told_failed`]): the next turn and a look at the chat both take it off the row.
+    turn_failed: bool,
+    /// Whether the windows and the index were last told that it failed.
+    failure_told: bool,
+    /// The usage limit the agent stopped at, as the tab's entry has it (`TabEntry::usage_limit`).
+    usage_limit: Option<index::UsageLimit>,
     /// Each frame with the phone or share a prompt came from, if any.
     stdio_writer: Option<std::sync::mpsc::SyncSender<codex_stdio::Delivery>>,
     /// The phone or share the prompt just sent came from, until its frame is
@@ -3214,10 +3225,12 @@ pub struct TabRuntime {
     /// Set once the 401/auth retry-loop breaker aborts a stuck retry loop
     /// during the current turn, so one turn is interrupted at most once (PRO-610).
     auth_retry_loop_aborted: bool,
-    /// Set to `Some(turn_generation)` ONLY after a pure local-owner prompt is accepted
-    /// (not rejected or merely queued) without remote collaboration, mobile, shared-session,
-    /// or bot authority. Auto-resume is strictly gated on matching this exact generation.
+    /// Set to `Some(turn_generation)` ONLY after a prompt of one known person is accepted
+    /// (not rejected or merely queued) without bot authority or a collaboration policy.
+    /// Auto-resume is strictly gated on matching this exact generation. Whose turn it is
+    /// stands in `turn_owner`, which means nothing without this.
     turn_local_owner_generation: Option<u64>,
+    turn_owner: TurnOwner,
     /// Monotonic counter incremented under the runtime lock whenever ANY non-local
     /// input (mobile prompt/approval/question/raw terminal write, remote collaborator,
     /// shared guest, or bot) touches this tab, preventing an in-flight desktop prompt
@@ -3594,10 +3607,46 @@ pub fn idle_orphaned_tabs() {
 /// this one replaced handed over is the exception (#765): `tabs` keep their
 /// turns and `panes` their terminals, which go on running.
 ///
+/// Nor does a chat that needed a person go quiet: it is returned, and still says that it waits until
+/// [`SessionManager::settle_left_waiting`] has looked at what it waited for.
+///
 /// What a tab was doing is forgotten here, so a session set aside until it
-/// needs the person comes back now: its question went with its agent.
-pub fn idle_orphaned_tabs_except(tabs: &std::collections::HashSet<(String, String)>, panes: &std::collections::HashSet<String>) {
-    let _ = index::idle_orphaned_tabs_except(tabs, panes);
+/// needs the person comes back now: its question went with its agent. One whose
+/// turn may go on by itself comes back only if it does not
+/// ([`SessionManager::continue_cut_off_turns`]).
+pub fn idle_orphaned_tabs_except(tabs: &std::collections::HashSet<(String, String)>, panes: &std::collections::HashSet<String>) -> Vec<(String, String)> {
+    // Before the index is held: this asks other stores.
+    let waiting: std::collections::HashSet<(String, String)> = index::stored().iter().flat_map(|sessions| sessions.iter())
+        .filter(|entry| entry.tabs.iter().any(|tab| tab.status == TabStatus::Waiting) && !entry.archived && !others_say_how_it_went(entry))
+        .flat_map(|entry| entry.tabs.iter().filter(|tab| tab.status == TabStatus::Waiting && !tab.turn_failed() && !tab.is_terminal())
+            .map(|tab| (entry.id.clone(), tab.id.clone())))
+        .filter(|tab| !tabs.contains(tab))
+        .collect();
+    let saved = index::idle_orphaned_tabs_except(tabs, panes, &waiting, &cut_off::marked());
+    if let Err(error) = saved { log::warn!("put the chats the last runtime left right: {error:#}"); }
+    waiting.into_iter().collect()
+}
+
+/// Whether the log ends with a question or a request for approval that nobody answered.
+fn asks_left_open(events: &[AgentEvent]) -> bool {
+    let mut open = std::collections::HashSet::new();
+    for event in events {
+        match &event.payload {
+            Payload::PermissionRequested { request_id, .. } | Payload::QuestionsAsked { request_id, .. } => { open.insert(request_id.as_str()); }
+            Payload::PermissionDecided { request_id, .. } => { open.remove(request_id.as_str()); }
+            Payload::TurnCompleted { .. } | Payload::UserMessage { queued: false, .. } | Payload::TurnStarted { .. } | Payload::Conversation { .. }
+                if event.subagent.is_none() => open.clear(),
+            _ => {}
+        }
+    }
+    !open.is_empty()
+}
+
+/// Whether an automation, a run, a bot's duty or a pipeline says what becomes of the session's work.
+/// They take a chat that waits for one that is at work, and would wait for it.
+fn others_say_how_it_went(entry: &index::SessionEntry) -> bool {
+    entry.automation.is_some() || crate::orchestration::guard::limited(entry) || crate::bots::builtins::of_session(entry).is_some()
+        || crate::issue_pipeline::store::for_session(&entry.id).is_ok_and(|run| run.is_some())
 }
 
 #[derive(Clone)]
@@ -3705,6 +3754,10 @@ pub struct SessionManager {
     /// True only on local desktop runtimes (`desktop` feature or `RuntimeKind::Local`
     /// local runtime owned by the desktop app), keeping remote/headless servers disabled.
     auto_resume_enabled: Arc<std::sync::atomic::AtomicBool>,
+    /// Set in a cloud workspace, whose turns are its members': who may still
+    /// drive there. Empty until the workspace has listed them, and nobody may.
+    members: Arc<std::sync::OnceLock<Arc<dyn crate::session_recovery::owner::MemberRights>>>,
+    in_cloud_workspace: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Native tab-lifetime sidecar; weak runtime ownership avoids retaining tabs.
@@ -3768,6 +3821,33 @@ pub struct TabStatusEvent {
     pub status: TabStatus,
 }
 
+/// Whether the tab is told as failed: its last turn ended in an error nobody has looked at. Where the failure left a
+/// warning, only a general one counts: a sign-in, a limit, a full context or a lost connection asks something of the
+/// reader, as a request does, and a start that failed is told as that.
+fn told_failed(rt: &TabRuntime) -> bool {
+    rt.turn_failed && match rt.status {
+        TabStatus::Completed => true,
+        TabStatus::Waiting => rt.recovery == Some(RecoveryKind::Failed) && rt.pending.is_empty() && !rt.turn_open && !rt.setup_failed,
+        _ => false,
+    }
+}
+
+/// A tab's status with how its turn ended, which is said only when it failed.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TabStatusTold {
+    #[serde(flatten)]
+    event: TabStatusEvent,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    turn_failed: bool,
+    /// Beside `waiting`: when it goes on by itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    goes_on_at: Option<i64>,
+    /// Beside `waiting`: whether a restart ended its turn ([`TabEntry::cut_off_by_restart`]). Also said when it no longer is so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cut_off_by_restart: Option<bool>,
+}
+
 /// Told to the frontend when a tab's CLI gets its terminal pane, so the pane
 /// can be adopted by the tab's terminal view.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3811,6 +3891,11 @@ pub struct WaitView {
     /// the turn in the CLI's input.
     pub queued: bool,
     pub running: bool,
+    /// Its turn was cut off and it goes on by itself soon, by the rule of the
+    /// rows, or was cut off a moment ago and may: until then it needs nobody.
+    pub goes_on: bool,
+    /// Told as failed ([`told_failed`]), also where the failure left no warning.
+    pub failed: bool,
 }
 
 /// The warning a tab shows, for whoever decides whether its agent has ended.
@@ -3841,7 +3926,41 @@ struct PromptText {
     files: Vec<FileRef>,
 }
 
+/// Whether an approval or an answer comes from somebody else than the person
+/// whose turn it is. Without a sign of who it is, it is given at this computer,
+/// by its owner, whose phone's turns are theirs too.
+fn from_another(owner: &TurnOwner, mobile: Option<&crate::local_runtime::mobile::WritePermit>, guest: Option<&crate::local_sharing::WritePermit>, policy: Option<&CollaborationPermit>) -> bool {
+    match (mobile, guest, policy) {
+        (Some(permit), ..) => !permit.turn_owner().is(owner),
+        (None, Some(permit), _) => !TurnOwner::Guest(Box::new(permit.clone())).is(owner),
+        (None, None, Some(permit)) => !permit.turn_owner().is_some_and(|by| by.is(owner)),
+        (None, None, None) => !matches!(owner, TurnOwner::Here | TurnOwner::Phone { .. }),
+    }
+}
+
+/// A cloud workspace member, of whom the runtime knows the id and no name.
+fn member_person(user_id: &str) -> crate::local_sharing::Person {
+    crate::local_sharing::Person { user_id: user_id.to_string(), display_name: String::new(), email: String::new(), email_verified: false, organization_ids: Vec::new() }
+}
+
 impl PromptText {
+    /// The one person this message is from, where that is known for certain
+    /// and can be looked up again later. Not what a bot sends, what an agent
+    /// sends in a member's name, what a collaboration policy admits for this
+    /// one time, or what another computer relays without saying for whom.
+    fn owner(&self, from: CameFrom<'_>) -> Option<TurnOwner> {
+        if self.bot.is_some() || self.collaboration.as_ref().is_some_and(|permit| permit.collaboration.runtime_policy.is_v2()) { return None; }
+        if let Some(permit) = &self.mobile { return Some(permit.turn_owner()); }
+        if let Some(permit) = &self.shared_connection { return Some(TurnOwner::Guest(Box::new(permit.clone()))); }
+        match &self.author {
+            None if self.collaboration.is_some() => None,
+            None => Some(TurnOwner::Here),
+            Some(_) if matches!(from.origin, crate::recovery_log::Origin::ShareHost) => Some(TurnOwner::Here),
+            Some(author) if from.by_person => Some(TurnOwner::Member { user: author.user_id.clone() }),
+            Some(_) => None,
+        }
+    }
+
     fn append_agent_context(&mut self, context: &str) {
         if !context.is_empty() {
             self.agent.push_str("\n\n");
@@ -5358,6 +5477,7 @@ impl SessionManager {
         // before Codex is asked which servers it has with that word.
         if provider == ProviderKind::Codex {
             let home = codex::project::home_in(&env);
+            extra_args.extend(codex::plan::arguments(Path::new(tab_cwd), home.as_deref(), &extra_args));
             extra_args.extend(self.codex_project_word(rt_arc, entry, tab_cwd, home.as_deref(), outside));
         }
         if outside {
@@ -5505,6 +5625,22 @@ impl SessionManager {
             }
         }
 
+        // A sub-agent's work, under the call that started it as in a terminal: it opens no turn of the main agent's,
+        // answers no message, and its commands and step list are its own.
+        if let StructuredEvent::OfSubagent { parent, .. } = event {
+            let mut rt = rt_arc.lock().unwrap();
+            if cb_token.is_some_and(|token| rt.stopping || rt.structured_callback_token != Some(token)) {
+                return;
+            }
+            rt.last_activity = Instant::now();
+            self.stall_disproved(&mut rt);
+            let whose = SubagentRef { id: parent.clone(), label: None };
+            for payload in structured_event_to_payloads(event) {
+                self.agent_progress(&mut rt, &payload, false);
+                self.publish(&mut rt, payload, Some(whose.clone()));
+            }
+            return;
+        }
         if let StructuredEvent::BackgroundTask { task_id, tool_use_id, running, label, output_file } = event {
             let mut rt = rt_arc.lock().unwrap();
             if let Some(id) = tool_use_id {
@@ -5645,6 +5781,8 @@ impl SessionManager {
         let mut automation_turn_done: Option<(TurnStatus, Option<String>, Option<String>, u64)> = None;
         let mut next_queued: Option<(PendingMessage, u64, u64, Option<String>, bool)> = None;
         let mut signed_out = false;
+        // What the turn that ends here failed on, where that asks something of the reader.
+        let mut ended_on: Option<(RecoveryKind, crate::recovery_log::Source)> = None;
         let mut claim_queued = false;
         let mut reopened_turn = false;
         let mut settled_status = TabStatus::Completed;
@@ -5891,6 +6029,8 @@ impl SessionManager {
                 self.stall_disproved(&mut rt);
             }
             for mut payload in payloads {
+                // The end that follows raises the warning itself.
+                if matches!(payload, Payload::Recovery { .. }) && rt.turn_open && rt.queued.is_empty() { continue; }
                 // Providers on this path report no duration. Without one the chat
                 // falls back to wall-clock time from prompt to end, which counts
                 // hours the machine slept. The turn's own clock (`ActiveInstant`)
@@ -5900,6 +6040,11 @@ impl SessionManager {
                 }
                 self.agent_progress(&mut rt, &payload, true);
                 let closes_turn = matches!(payload, Payload::TurnCompleted { .. });
+                if closes_turn && rt.turn_open {
+                    ended_on = recovery::failure(&payload)
+                        .filter(|kind| *kind != RecoveryKind::Failed)
+                        .map(|kind| (kind, crate::recovery_log::source_of(&payload)));
+                }
                 if closes_turn
                     && rt.stalled_at.take().is_some()
                     && rt.recovery.take().is_some()
@@ -5946,8 +6091,13 @@ impl SessionManager {
                 let refused = matches!(&payload, Payload::TurnCompleted { auth_failed: true, .. });
                 let worked = matches!(&payload, Payload::TurnCompleted { status: TurnStatus::Ok, auth_failed: false, .. });
                 self.agent_failover_observe(&rt, &payload);
-                self.auto_resume_observe(&rt, &payload);
+                // An agent that exits after its turn failed no turn, whatever its last words were: nothing was cut
+                // off that could go on, and a chat at rest stays as it was.
+                let late_exit = !rt.turn_open && matches!(event, StructuredEvent::ProviderExited { .. });
+                let failed_before = rt.turn_failed;
+                if !late_exit { self.auto_resume_observe(&rt, &payload); }
                 self.publish(&mut rt, payload, None);
+                if late_exit { rt.turn_failed = failed_before; }
                 // As on the terminal path: a refused sign-in is reported so a fresh
                 // credential is fetched and the tab is told to sign in; a turn that
                 // worked takes back an earlier refusal of the credential it ran on.
@@ -5975,7 +6125,7 @@ impl SessionManager {
                     // with no open turn must not flip back to Completed (unread).
                     settled_status = match turn_done_parts.as_ref().map(|(status, ..)| *status) {
                         Some(TurnStatus::Ok) if !refused => TabStatus::Completed,
-                        _ if rt.recovery.is_some() => TabStatus::Waiting,
+                        _ if rt.recovery.is_some_and(|kind| !kind.is_guess() && kind != RecoveryKind::Failed) => TabStatus::Waiting,
                         Some(TurnStatus::Aborted) => TabStatus::Idle,
                         _ if matches!(event, StructuredEvent::ProviderExited { .. })
                             && !turn_was_open
@@ -5988,7 +6138,9 @@ impl SessionManager {
                     if matches!(rt.engine, Engine::StructuredStdio(_)) && !rt.queued.is_empty() {
                         claim_queued = true;
                     } else {
-                        self.set_status(&mut rt, settled_status);
+                        if !late_exit || !matches!(rt.status, TabStatus::Idle | TabStatus::Completed) {
+                            self.settle_structured_end(&mut rt, ended_on, turn_was_open, settled_status);
+                        }
                         if turn_was_open {
                             if let Some((status, final_text, detail)) = turn_done_parts {
                                 // The provider queue above has priority. Once it is empty,
@@ -6021,7 +6173,7 @@ impl SessionManager {
                 // Withdrawn meanwhile: the turn's end still settles the tab.
                 if next_queued.is_none() {
                     rt.asker.turn = false;
-                    self.set_status(&mut rt, settled_status);
+                    self.settle_structured_end(&mut rt, ended_on, true, settled_status);
                 }
             } else if matches!(event, StructuredEvent::TurnCompleted { .. } | StructuredEvent::TurnFailed { .. } | StructuredEvent::ProviderExited { .. }) && !rt.turn_open {
                 rt.asker.turn = false;
@@ -6090,6 +6242,21 @@ impl SessionManager {
         }
         if let Some(outcome) = closed_turn_outcome {
             crate::swarm_host::on_turn_completed(self, session_id, tab_id, outcome);
+        }
+    }
+
+    /// The state a structured turn's end leaves, by the rule of the other
+    /// engines: a limit, a full context, a refused sign-in or a lost connection
+    /// leaves its warning and waits for the reader, or for its timer. A general
+    /// failure is an end, told as failed. An agent that exits after its turn
+    /// (`turn_was_open` is false) ends nothing: the warning of that turn stands,
+    /// and so does its timer, which the lists go by. `status` is that of an end
+    /// without a warning.
+    fn settle_structured_end(&self, rt: &mut TabRuntime, ended_on: Option<(RecoveryKind, crate::recovery_log::Source)>, turn_was_open: bool, status: TabStatus) {
+        match ended_on {
+            Some((kind, source)) => self.needs_recovery(rt, kind, source),
+            None if !turn_was_open && rt.recovery.is_some_and(|kind| !kind.is_guess()) => {}
+            None => self.set_status(rt, status),
         }
     }
 
@@ -6811,6 +6978,8 @@ impl SessionManager {
                 crate::session_recovery::AutoResumeWorker::open_default()
             },
             auto_resume_enabled: Arc::new(std::sync::atomic::AtomicBool::new(cfg!(feature = "desktop"))),
+            members: Default::default(),
+            in_cloud_workspace: Default::default(),
         };
         {
             struct ManagerAutoResumeDispatcher(SessionManager);
@@ -6830,7 +6999,11 @@ impl SessionManager {
                 }
 
                 fn timer_changed(&self, entry: &crate::session_recovery::AutoResumeEntry) {
-                    if entry.cut_off.is_some() { return; }
+                    self.0.note_goes_on(&entry.session_id, &entry.tab_id);
+                    if entry.cut_off.is_some() {
+                        if entry.gave_up() { self.0.bring_back_if_it_waits(&entry.session_id, &entry.tab_id); }
+                        return;
+                    }
                     self.0.limit_timer_changed(&entry.session_id, &entry.tab_id);
                     if self.0.accepting_work().is_err() { return; }
                     if let Some(host) = self.0.swarm_host_if_loaded() { host.limit_timer(entry); }
@@ -8120,7 +8293,7 @@ impl SessionManager {
             source_timestamp: None,
             message_times: HashMap::new(),
             live_text: Default::default(),
-            compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(),
+            compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, turn_failed: tab.turn_failed(), failure_told: tab.status == TabStatus::Completed && tab.turn_failed(), usage_limit: tab.usage_limit(), stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(),
             stdio_retiring: None,
             codex_project_left_out: false,
             turn_started_at: None,
@@ -8129,6 +8302,7 @@ impl SessionManager {
             signed_out_in_turn: false,
             auth_retry_loop_aborted: false,
             turn_local_owner_generation: None,
+            turn_owner: TurnOwner::default(),
             non_local_input_rev: 0,
             stop_rev: 0,
             stops_asked: 0,
@@ -8350,6 +8524,12 @@ impl SessionManager {
             self.secret_handles
                 .scrub_payload_with(&mut payload, &given, crate::enterprise_secrets::current_unix_ms());
         }
+        // Read before the text is cleaned below: the reset time may stand only there.
+        let limit = (subagent.is_none() && recovery::failure(&payload) == Some(RecoveryKind::UsageLimit)).then(|| {
+            let said = crate::session_recovery::extract_rate_limit_reset(&payload, chrono::Utc::now().timestamp_millis()).map(|reset| reset.resets_at_ms);
+            // The turn's end repeats the limit without the time its first report gave.
+            index::UsageLimit { resets_at_ms: said.or(rt.usage_limit.and_then(|limit| limit.resets_at_ms)) }
+        });
         if rt.route_switch_after_turn && matches!(&payload, Payload::TurnCompleted { status, .. } if *status != TurnStatus::Ok) {
             rt.route_turn_unfinished = true;
         }
@@ -8492,6 +8672,17 @@ impl SessionManager {
                 Payload::TurnCompleted { status, .. } => rt.incident(|incidents, ctx| incidents.turn_ended(ctx, ev.seq, *status)),
                 _ => {}
             }
+            // Every engine's turns pass here, so the row's "Failed" is decided once for all of them.
+            match &ev.payload {
+                Payload::UserMessage { queued: false, .. } | Payload::TurnStarted { .. } => rt.turn_failed = false,
+                Payload::TurnCompleted { status, auth_failed, .. } => rt.turn_failed = *status == TurnStatus::Error || *auth_failed,
+                _ => {}
+            }
+            match &ev.payload {
+                _ if limit.is_some() => self.note_usage_limit(rt, limit),
+                Payload::UserMessage { queued: false, .. } | Payload::TurnStarted { .. } | Payload::TurnCompleted { status: TurnStatus::Ok, .. } => self.note_usage_limit(rt, None),
+                _ => {}
+            }
         }
         if matches!(ev.payload, Payload::TurnCompleted { .. }) && ev.subagent.is_none() { settle_asker(rt); }
         // When a bot at Full access is at work (PRO-502): a mention from the owner's account
@@ -8593,14 +8784,27 @@ impl SessionManager {
             rt.recovery_since = Some(Instant::now());
         }
         rt.recovery = Some(kind);
+        // Raised anew from its log it stays what it was; anything else is another warning.
+        if kind != RecoveryKind::Disconnected || source != crate::recovery_log::Source::History { self.note_cut_off_by_restart(rt, false); }
         // Whatever is reported here replaces the watcher's guess, if there
         // was one; the watcher marks its own after this returns.
         rt.stalled_at = None;
         let event = self.publish(rt, Payload::Recovery { kind: Some(kind) }, None);
         rt.incident_agent();
         rt.incident(|incidents, ctx| incidents.raised(ctx, kind, source, event.seq));
-        self.set_status(rt, TabStatus::Waiting);
+        self.settle_status(rt, TabStatus::Waiting);
         self.schedule_held(rt);
+    }
+
+    /// Keep with the tab whether its warning is about a restart ([`TabEntry::cut_off_by_restart`]), which the warning
+    /// itself does not say.
+    fn note_cut_off_by_restart(&self, rt: &TabRuntime, cut_off: bool) {
+        let noted = |tab: &TabEntry| tab.unknown.contains_key("cutOffByRestart");
+        if !index::get(&rt.session_id).is_ok_and(|entry| entry.tab(&rt.tab_id).is_some_and(|tab| noted(tab) != cut_off)) { return; }
+        let saved = index::update_tab(&rt.session_id, &rt.tab_id, |tab| { tab.set_cut_off_by_restart(cut_off); Ok(()) });
+        if let Err(error) = saved { log::warn!("note what cut a chat off: {error:#}"); }
+        // It waits already, so nothing else would tell the window.
+        if rt.status == TabStatus::Waiting { self.tell_display_status(rt, false); }
     }
 
     /// Take the tab's warning down, published and noted with `cause` (#815).
@@ -8738,6 +8942,27 @@ impl SessionManager {
     }
 
     fn set_status(&self, rt: &mut TabRuntime, status: TabStatus) {
+        // A general failure somebody has looked at: its warning stays in the chat, and nothing that settles the tab
+        // afterwards, such as its agent being let go, calls them back.
+        if status == TabStatus::Waiting && rt.status == TabStatus::Idle && rt.recovery == Some(RecoveryKind::Failed)
+            && !rt.turn_failed && !rt.turn_open && rt.pending.is_empty() { return; }
+        self.settle_status(rt, status);
+    }
+
+    /// The runtime ends, which is nothing a person did or saw: an answer nobody has read, and a warning that calls for
+    /// somebody, stay for the next one. Not a guess about a turn that ends with the runtime.
+    fn stands_over_the_end(&self, rt: &TabRuntime) -> bool {
+        self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) && match rt.status {
+            TabStatus::Completed => true,
+            TabStatus::Waiting => !rt.failure_told && rt.recovery.is_some_and(|kind| kind != RecoveryKind::Timeout),
+            _ => false,
+        }
+    }
+
+    fn settle_status(&self, rt: &mut TabRuntime, status: TabStatus) {
+        if status == TabStatus::Idle && self.stands_over_the_end(rt) { return; }
+        // The end of the runtime is no look at the chat: a failure nobody has read is still there after it.
+        let status = if status == TabStatus::Idle && rt.failure_told && self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) { TabStatus::Completed } else { status };
         // A failed launch also completes a turn and settles to idle. Keep its
         // reason until work actually starts again or completes cleanly.
         if matches!(status, TabStatus::InProgress | TabStatus::Completed) { rt.setup_failed = false; }
@@ -8781,22 +9006,76 @@ impl SessionManager {
         }
     }
 
-    fn announce_display_status(&self, rt: &mut TabRuntime, status: TabStatus) -> bool {
-        if rt.status == status { return false; }
-        rt.status = status;
-        self.observer.tab_status(rt.key(), status);
-        self.sink.emit("tab_status", &TabStatusEvent { session_id: rt.session_id.clone(), tab_id: rt.tab_id.clone(), status });
+    /// Keep the usage limit the tab's agent stopped at with the tab, or take it off, and tell the windows.
+    fn note_usage_limit(&self, rt: &mut TabRuntime, limit: Option<index::UsageLimit>) {
+        if rt.usage_limit == limit { return; }
+        rt.usage_limit = limit;
+        let saved = index::update_tab(&rt.session_id, &rt.tab_id, |tab| {
+            tab.set_usage_limit(limit);
+            Ok(())
+        });
+        if let Ok(session) = saved.and_then(|()| index::get(&rt.session_id)) {
+            self.sink.emit("session_updated", &session);
+        }
+    }
+
+    /// Take `status` on in the runtime. What there is to tell of it, if anything: whether the status itself changed.
+    fn take_display_status(rt: &mut TabRuntime, status: TabStatus) -> Option<bool> {
+        // A failed turn is `Waiting` from its warning on, and known as failed only once it has ended: that is told too.
+        let changed = std::mem::replace(&mut rt.status, status) != status;
+        let failed = told_failed(rt);
+        if !changed && rt.failure_told == failed { return None; }
+        rt.failure_told = failed;
+        Some(changed)
+    }
+
+    /// Tell what [`Self::take_display_status`] took on. Only once it is stored: whoever hears it may read the index at
+    /// once and pass on what it finds, as a window does that asks for the chat's name when a turn ends.
+    fn tell_display_status(&self, rt: &TabRuntime, changed: bool) {
+        let status = rt.status;
+        if changed { self.observer.tab_status(rt.key(), status); }
+        let event = TabStatusEvent { session_id: rt.session_id.clone(), tab_id: rt.tab_id.clone(), status };
+        let goes_on_at = (status == TabStatus::Waiting).then(|| self.auto_resume.goes_on_at(&rt.session_id, &rt.tab_id)).flatten();
+        let cut_off_by_restart = (status == TabStatus::Waiting)
+            .then(|| index::get(&rt.session_id).is_ok_and(|entry| entry.tab(&rt.tab_id).is_some_and(TabEntry::cut_off_by_restart)));
+        self.sink.emit("tab_status", &TabStatusTold { event, turn_failed: rt.failure_told, goes_on_at, cut_off_by_restart });
         self.notify_waiters();
-        true
     }
 
     fn set_display_status(&self, rt: &mut TabRuntime, status: TabStatus) {
-        if !self.announce_display_status(rt, status) { return; }
+        let Some(changed) = Self::take_display_status(rt, status) else { return };
         let (sid, tid) = (rt.session_id.clone(), rt.tab_id.clone());
         // Serialize status writes under the runtime lock so an old running
         // write cannot overwrite a newer waiting/idle state.
-        index::keep_tab_change(&sid, &tid, "status", move |t| t.status = status);
-        if status == TabStatus::Waiting { self.bring_back(&sid); }
+        let failed = rt.failure_told;
+        index::keep_tab_change(&sid, &tid, "status", move |t| {
+            t.status = status;
+            t.set_turn_failed(failed);
+            if status != TabStatus::Waiting {
+                t.set_goes_on_at(None);
+                t.set_cut_off_by_restart(false);
+            }
+        });
+        self.tell_display_status(rt, changed);
+        // A turn that failed is over. One that may go on by itself wants nobody yet.
+        if failed || status == TabStatus::Waiting && !self.auto_resume.may_yet_go_on(&sid, &tid) { self.bring_back(&sid); }
+    }
+
+    /// It is known now that a tab does not go on by itself: if it waits, it is for the person.
+    fn bring_back_if_it_waits(&self, session_id: &str, tab_id: &str) {
+        if self.auto_resume.may_yet_go_on(session_id, tab_id) { return; }
+        let waits = index::get(session_id).is_ok_and(|entry| entry.tab(tab_id).is_some_and(|tab| tab.status == TabStatus::Waiting));
+        if waits { self.bring_back(session_id); }
+    }
+
+    /// Keep with the tab when it goes on by itself, or that it does not any more, and tell the windows and phones.
+    /// Takes no tab's lock: the timer may be taken away under it.
+    fn note_goes_on(&self, session_id: &str, tab_id: &str) {
+        match index::keep_goes_on_at(session_id, tab_id, || self.auto_resume.goes_on_at(session_id, tab_id)) {
+            Ok(true) => if let Ok(session) = index::get(session_id) { self.sink.emit("session_updated", &session); },
+            Ok(false) => {}
+            Err(error) => log::warn!("when a session goes on by itself could not be kept: {error:#}"),
+        }
     }
 
     /// A session that wants the person is no longer set aside. Done here and
@@ -8872,12 +9151,15 @@ impl SessionManager {
         // A tab that is a terminal has no agent to recover.
         let tab = index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).cloned());
         let terminal = tab.as_ref().is_some_and(TabEntry::is_terminal);
-        if matches!(rt.status, TabStatus::Idle | TabStatus::Completed) && !rt.turn_open && !rt.stopping && !terminal {
+        // A general failure that stands beside an idle tab was looked at: opening the chat again is no new one.
+        if matches!(rt.status, TabStatus::Idle | TabStatus::Completed) && !rt.turn_open && !rt.stopping && !terminal && rt.recovery != Some(RecoveryKind::Failed) {
             if let Some(kind) = recovery::from_history(&events) {
                 let kind = match &tab {
                     Some(tab) if codex_stdio::selected(tab) => codex_stdio::recovery_on_open(tab, &path, kind),
                     _ => kind,
                 };
+                // Its turn never ended: the runtime did, under it. One that lost its provider ended with an error.
+                if kind == RecoveryKind::Disconnected && recovery::turn_left_open(&events) { self.note_cut_off_by_restart(&rt, true); }
                 self.needs_recovery(&mut rt, kind, crate::recovery_log::Source::History);
             }
         }
@@ -8933,12 +9215,15 @@ impl SessionManager {
         self.reconcile_compactions(&mut rt, &mut events)?;
         let tab = index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).cloned());
         let terminal = tab.as_ref().is_some_and(TabEntry::is_terminal);
-        if matches!(rt.status, TabStatus::Idle | TabStatus::Completed) && !rt.turn_open && !rt.stopping && !terminal {
+        // A general failure that stands beside an idle tab was looked at: opening the chat again is no new one.
+        if matches!(rt.status, TabStatus::Idle | TabStatus::Completed) && !rt.turn_open && !rt.stopping && !terminal && rt.recovery != Some(RecoveryKind::Failed) {
             if let Some(kind) = recovery::from_history(&events) {
                 let kind = match &tab {
                     Some(tab) if codex_stdio::selected(tab) => codex_stdio::recovery_on_open(tab, &path, kind),
                     _ => kind,
                 };
+                // Its turn never ended: the runtime did, under it. One that lost its provider ended with an error.
+                if kind == RecoveryKind::Disconnected && recovery::turn_left_open(&events) { self.note_cut_off_by_restart(&rt, true); }
                 self.needs_recovery(&mut rt, kind, crate::recovery_log::Source::History);
             }
         }
@@ -9394,7 +9679,7 @@ impl SessionManager {
     pub fn wait_view(&self, session_id: &str, tab_id: &str) -> WaitView {
         let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
         let Some(runtime) = runtime else {
-            return WaitView { status: TabStatus::Idle, asks: false, recovery: None, queued: false, running: false };
+            return WaitView { status: TabStatus::Idle, asks: false, recovery: None, queued: false, running: false, goes_on: false, failed: false };
         };
         let rt = runtime.lock().unwrap();
         let (pane_running, held) = match &rt.engine {
@@ -9403,12 +9688,20 @@ impl SessionManager {
         };
         let structured_running = matches!(rt.engine, Engine::StructuredStdio(_))
             && self.structured_chat.is_alive(session_id, tab_id);
+        // The state wakes whoever waits, and the timer is set just after it. A warning read from the log has no moment
+        // of its own: then the tab was loaded a moment ago.
+        let just_cut_off = rt.recovery == Some(RecoveryKind::Disconnected)
+            && self.auto_resume_enabled.load(std::sync::atomic::Ordering::Relaxed)
+            && rt.recovery_since.unwrap_or(rt.last_activity).elapsed() < index::GOES_ON_KNOWN;
         WaitView {
             status: rt.status,
             asks: !rt.pending.is_empty(),
             recovery: rt.recovery,
             queued: held || !rt.queued.is_empty() || !rt.held_queue.items.is_empty(),
             running: rt.child.is_some() || pane_running || structured_running,
+            goes_on: rt.status == TabStatus::Waiting && (just_cut_off || self.auto_resume.goes_on_at(session_id, tab_id)
+                .is_some_and(|at| crate::session_recovery::AutoResumeWorker::now() < at + index::GOES_ON_GRACE_MS)),
+            failed: told_failed(&rt),
         }
     }
 
@@ -10701,10 +10994,21 @@ impl SessionManager {
         dispatch_id: &str,
         text: String,
     ) -> Result<SendOutcome> {
-        // It may have been paused since the timer was set.
-        if index::get(session_id).is_ok_and(|entry| crate::bots::enforce::rests(&entry)) {
-            bail!("This session's bot is paused, so it did not go on by itself.");
+        // Asked again: a limit lasts for hours, and its bot may have been paused since the timer was set.
+        // What waits in its queue follows this.
+        if !self.work_may_go_on(session_id, tab_id)? {
+            bail!("This session does not go on by itself any more: its bot is paused, it was archived, or others report on its work.");
         }
+        // And whether the person it goes on for may still ask for it, right before it is sent.
+        let owner = self.turn_owner(session_id, tab_id).ok_or_else(|| anyhow!("Nobody's own turn was cut off here, so nothing goes on by itself."))?;
+        if !self.may_still_ask(session_id, tab_id, &owner)? {
+            bail!("The person who asked for this turn may not write here now, or somebody else is writing. It waits for a person to continue it.");
+        }
+        // A cloud chat shows whose message it is, as of the one before.
+        let author = match owner {
+            TurnOwner::Member { user } => Some(member_person(&user)),
+            TurnOwner::Here | TurnOwner::Phone { .. } | TurnOwner::Guest(_) => None,
+        };
         let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
         crate::issue_pipeline::engine::retry_interrupted_resolver(&host, session_id, tab_id, || {
             self.send_pressed_inner(
@@ -10715,7 +11019,7 @@ impl SessionManager {
                 None,
                 Vec::new(),
                 None,
-                None,
+                author,
                 CameFrom { resumes: Some(dispatch_id), ..crate::recovery_log::Origin::Programmatic.into() },
             )
         })
@@ -10728,11 +11032,69 @@ impl SessionManager {
     /// `by_person`: not one an agent sent in their name.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn send_from_member(&self, session_id: &str, tab_id: &str, text: String, images: Vec<ImageInput>, files: Vec<FileRef>, user_id: &str, by_person: bool) -> Result<SendOutcome> {
-        let author = crate::local_sharing::Person { user_id: user_id.to_string(), display_name: String::new(), email: String::new(), email_verified: false, organization_ids: Vec::new() };
+        let author = member_person(user_id);
         let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
         crate::issue_pipeline::engine::retry_interrupted_resolver(&host, session_id, tab_id, || {
             self.send_pressed_inner(session_id, tab_id, text, images, None, files, None, Some(author), CameFrom { by_person, ..crate::recovery_log::Origin::Programmatic.into() })
         })
+    }
+
+    /// Whose own turn the tab's last one is, if it is one person's.
+    fn turn_owner(&self, session_id: &str, tab_id: &str) -> Option<TurnOwner> {
+        let rt_arc = self.runtime(session_id, tab_id).ok()?;
+        let rt = rt_arc.lock().unwrap_or_else(|e| e.into_inner());
+        (rt.turn_local_owner_generation == Some(rt.turn_generation)).then(|| rt.turn_owner.clone())
+    }
+
+    /// Whether `owner` may have work go on in this tab now. Looked up each
+    /// time and never kept: a phone may have been removed since, a guest sent
+    /// away, a member made a viewer. In a shared session nobody goes on while
+    /// somebody else is writing in the tab or has a message waiting for it.
+    fn may_still_ask(&self, session_id: &str, tab_id: &str, owner: &TurnOwner) -> Result<bool> {
+        let now = chrono::Utc::now().timestamp_millis();
+        {
+            let sharing = self.sharing.lock().unwrap_or_else(|e| e.into_inner());
+            match (sharing.sessions.get(session_id), owner) {
+                (Some(share), TurnOwner::Guest(permit)) => return Ok(share.permit_current(permit, tab_id, now) && share.free_for(tab_id, share.guests.get(&permit.connection_id).map_or("", |guest| guest.person.user_id.as_str()), now)),
+                (Some(share), TurnOwner::Here | TurnOwner::Phone { .. }) if !share.free_for(tab_id, &share.host.user_id, now) => return Ok(false),
+                (Some(_), TurnOwner::Member { .. }) | (None, TurnOwner::Guest(_)) => return Ok(false),
+                _ => {}
+            }
+        }
+        match owner {
+            // In a cloud workspace every turn has a member. One without is nobody's.
+            TurnOwner::Here => Ok(!self.in_cloud_workspace.load(std::sync::atomic::Ordering::Relaxed)),
+            TurnOwner::Phone { device, mode } => {
+                let entry = index::get(session_id)?;
+                let now = &entry.tab(tab_id).ok_or_else(|| anyhow!("tab not found"))?.permission_mode;
+                crate::session_recovery::owner::phone_may_go_on(device, mode, now)
+            }
+            TurnOwner::Member { user } => Ok(self.members.get().is_some_and(|members| members.may_drive(user, tab_id))),
+            TurnOwner::Guest(_) => Ok(false),
+        }
+    }
+
+    /// A turn that was cut off in a shared session goes on: as the host's
+    /// message, or as the guest's whose turn it was, by the guest's own right
+    /// as it is now. The caller holds the share, so nobody takes over between
+    /// the look and the send. The host takes nothing over by it: that is a
+    /// person's to do.
+    fn go_on_shared(&self, admission: &crate::issue_pipeline::admission::Admitted, share: &mut crate::local_sharing::Share, session_id: &str, tab_id: &str, text: String, from: CameFrom<'_>) -> Result<SendOutcome> {
+        use crate::recovery_log::Origin;
+        let now = chrono::Utc::now().timestamp_millis();
+        let owner = self.turn_owner(session_id, tab_id).ok_or_else(|| anyhow!("Nobody's own turn was cut off here."))?;
+        let (author, permit, origin) = match owner {
+            TurnOwner::Guest(permit) => (share.admit_at_writer(&permit, tab_id, now)?, Some(*permit), Origin::Share),
+            TurnOwner::Here | TurnOwner::Phone { .. } => {
+                anyhow::ensure!(share.free_for(tab_id, &share.host.user_id, now), "Somebody else is writing in this tab.");
+                (share.host.clone(), None, Origin::ShareHost)
+            }
+            TurnOwner::Member { .. } => bail!("This turn was not asked for in this share."),
+        };
+        let attachment = share.owner.as_ref().map(|owner| owner.attachment.clone());
+        let _attachment = attachment.as_ref().map(|attachment| attachment.enter()).transpose()?;
+        let _privacy = permit.as_ref().map(|permit| permit.privacy.scope()).transpose()?;
+        self.send_admitted(admission, session_id, tab_id, PromptText { bot: None, request_id: None, collaboration: collaboration_v2::current(), files: Vec::new(), hold_if_busy: None, mobile: None, agent: text.clone(), display: text, author: Some(author), shared_connection: permit }, Vec::new(), None, CameFrom { origin, ..from })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -10744,7 +11106,7 @@ impl SessionManager {
         let received = Received::now(pressed_at);
         self.prepare_baseline(session_id, tab_id);
         self.ready_for_a_message(session_id, tab_id)?;
-        let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
+        let admission = self.admit(session_id, tab_id);
         let admitted = received.at.elapsed();
         if from.require_live_portfolio_manager {
             if let Err(err) = crate::store::workstreams::verify_live_portfolio_manager_tab(session_id, tab_id) {
@@ -10756,10 +11118,11 @@ impl SessionManager {
         let mut sharing = self.sharing.lock().unwrap();
         let outcome = if let Some(share) = sharing.sessions.get_mut(session_id) {
             if from.resumes.is_some() {
+                let outcome = self.go_on_shared(&admission, share, session_id, tab_id, text, from);
                 drop(sharing);
                 drop(admission);
                 self.forget_baseline(session_id, tab_id);
-                bail!("auto-resume is disabled on shared sessions without explicit owner confirmation");
+                return outcome;
             }
             share.host_takeover(tab_id, chrono::Utc::now().timestamp_millis());
             self.sink.emit("session_share_changed", &serde_json::json!({ "sessionId": session_id, "state": share.snapshot(chrono::Utc::now().timestamp_millis(), true) }));
@@ -10872,7 +11235,7 @@ impl SessionManager {
         self.prepare_baseline(session_id, tab_id);
         self.ready_for_a_message(session_id, tab_id)?;
         let outcome = (|| {
-            let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
+            let admission = self.admit(session_id, tab_id);
             let _sharing = self.sharing.lock().unwrap();
             let _admitted = permit.enter()?;
             let _privacy = permit.grant.privacy.scope()?;
@@ -11027,7 +11390,7 @@ impl SessionManager {
         // (#815), and a command it has no request for is the same (#1498):
         // the turn goes on, nothing is raised in the tab, and the sender is
         // told why in words of its own.
-        if outcome.as_ref().is_err_and(|error| error.is::<codex_stdio::Busy>() || error.is::<codex_stdio::QueueFull>() || error.is::<codex_stdio::UnsupportedCommand>() || error.is::<PortfolioRefusal>()) {
+        if outcome.as_ref().is_err_and(|error| error.is::<codex_stdio::Busy>() || error.is::<codex_stdio::Ended>() || error.is::<codex_stdio::QueueFull>() || error.is::<codex_stdio::UnsupportedCommand>() || error.is::<PortfolioRefusal>()) {
             return outcome;
         }
         if let Err(error) = &outcome {
@@ -11054,7 +11417,7 @@ impl SessionManager {
         self.prepare_baseline(session_id, tab_id);
         self.ready_for_a_message(session_id, tab_id)?;
         let outcome = (|| {
-            let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
+            let admission = self.admit(session_id, tab_id);
             let _sharing = self.sharing.lock().unwrap();
             let _admitted = permit.enter()?;
             let _privacy = permit.grant.privacy.scope()?;
@@ -11080,7 +11443,7 @@ impl SessionManager {
     /// those fields, and nothing of it reaches the agent. A stopped tab starts, as any send starts it.
     pub(crate) fn send_from_bot(&self, session_id: &str, tab_id: &str, text: String, author: crate::local_sharing::Person, card: Option<crate::events::BotMessage>) -> Result<SendOutcome> {
         self.ready_for_a_message(session_id, tab_id)?;
-        let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
+        let admission = self.admit(session_id, tab_id);
         self.send_admitted(&admission, session_id, tab_id, Self::bot_prompt(text, author, card), Vec::new(), None, crate::recovery_log::Origin::Programmatic)
     }
 
@@ -11101,7 +11464,7 @@ impl SessionManager {
     ) -> Result<SendOutcome> {
         self.prepare_baseline(session_id, tab_id);
         self.ready_for_a_message(session_id, tab_id)?;
-        let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
+        let admission = self.admit(session_id, tab_id);
         let origin = if receipt.is_some() { crate::recovery_log::Origin::Continuation } else { crate::recovery_log::Origin::Programmatic };
         let outcome = self.send_admitted(&admission, session_id, tab_id, prompt, images, receipt, origin);
         drop(admission);
@@ -11200,11 +11563,9 @@ impl SessionManager {
             prompt.append_agent_context(ctx);
         }
         prompt.append_agent_context(&crate::checkpoints::context(&notes));
-        let is_local_owner_prompt = prompt.collaboration.is_none()
-            && prompt.mobile.is_none()
-            && prompt.shared_connection.is_none()
-            && prompt.author.is_none()
-            && prompt.bot.is_none();
+        // What goes on by itself carries no sign of a person: it is still the
+        // turn of the one it goes on for, whose right is asked for next time too.
+        let owner = if resumes.is_some() { self.turn_owner(session_id, tab_id) } else { prompt.owner(from) };
         // What the send found, before it changed anything.
         let found_and_rev = self.runtime(session_id, tab_id).ok().map(|rt| {
             let rt = rt.lock().unwrap();
@@ -11243,26 +11604,31 @@ impl SessionManager {
         }
         self.note_send(session_id, tab_id, origin, found, &outcome);
         let outcome = outcome?;
-        // Bind local-owner provenance ONLY when opening a genuinely new turn AND no
-        // non-local input (e.g. concurrent mobile raw terminal input, approval, or
+        // Bind the turn to its person ONLY when opening a genuinely new turn AND no
+        // other input (e.g. concurrent mobile raw terminal input, approval, or
         // steering) touched this tab while delivery was in flight.
         let was_turn_open = found.is_some_and(|(open, _)| open);
-        if let Ok(rt_arc) = self.runtime(session_id, tab_id) {
+        'mark: {
+            let Ok(rt_arc) = self.runtime(session_id, tab_id) else { break 'mark };
             let mut rt = rt_arc.lock().unwrap();
-            if !is_local_owner_prompt {
-                rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1);
+            let disturbed = non_local_rev_before.is_some_and(|rev| rt.non_local_input_rev != rev);
+            // Not for what goes on by itself: its writer may still be typing, and stops at other input.
+            if resumes.is_none() && !matches!(owner, Some(TurnOwner::Here)) { rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1); }
+            let opens = !outcome.queued && !was_turn_open;
+            // Into a turn that runs, only its own person's words leave it theirs.
+            let Some(owner) = owner.filter(|owner| !disturbed && (opens || owner.is(&rt.turn_owner))) else {
                 rt.turn_local_owner_generation = None;
                 self.auto_resume.forget_own_turn(session_id, tab_id, true);
-            } else if non_local_rev_before.is_some_and(|rev| rt.non_local_input_rev != rev) {
-                rt.turn_local_owner_generation = None;
-                self.auto_resume.forget_own_turn(session_id, tab_id, true);
-            } else if !outcome.queued && !was_turn_open {
+                break 'mark;
+            };
+            if opens {
                 rt.turn_local_owner_generation = Some(rt.turn_generation);
+                rt.turn_owner = owner;
                 // A turn that is over by now, stopped as soon as it was sent, must not be noted as one that runs.
                 let runs = rt.turn_open || rt.status == TabStatus::InProgress;
                 let goes_on = self.auto_resume_enabled.load(std::sync::atomic::Ordering::Relaxed);
                 if let Some(event) = outcome.events.iter().find(|event| runs && goes_on && matches!(event.payload, Payload::UserMessage { .. })) {
-                    self.auto_resume.note_own_turn(session_id, tab_id, event.seq);
+                    self.auto_resume.note_turn(session_id, tab_id, event.seq, &rt.turn_owner);
                 }
             }
         }
@@ -11300,7 +11666,7 @@ impl SessionManager {
         let (admission, refusal, prompt_seq) = match outcome {
             Ok(sent) => (if sent.queued { Admission::Queued } else { Admission::Admitted }, None,
                 sent.events.iter().find(|event| matches!(event.payload, Payload::UserMessage { .. })).map(|event| event.seq)),
-            Err(error) if error.is::<codex_stdio::Busy>() || error.is::<crate::local_runtime::mobile::Busy>() => (Admission::Busy, Some(Refusal::Busy), None),
+            Err(error) if error.is::<codex_stdio::Busy>() || error.is::<codex_stdio::Ended>() || error.is::<crate::local_runtime::mobile::Busy>() => (Admission::Busy, Some(Refusal::Busy), None),
             Err(error) => {
                 let said = error.to_string();
                 let refusal = if error.is::<follow::Refusal>() { Refusal::LeftTerminal }
@@ -11323,6 +11689,7 @@ impl SessionManager {
         let rt_arc = self.runtime(session_id, tab_id)?;
         let mut entry = index::get(session_id)?;
         let mut tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab not found"))?.clone();
+        if codex_stdio::selected(&tab) { self.settle_ended_codex(&rt_arc, false); }
         let mut rt = rt_arc.lock().unwrap();
         if require_live_portfolio_manager {
             crate::store::workstreams::verify_live_portfolio_manager_tab(session_id, tab_id)
@@ -11388,7 +11755,7 @@ impl SessionManager {
                 bail!("auto-resume dispatch was cancelled or superseded before final delivery");
             }
             if rt.turn_local_owner_generation != Some(rt.turn_generation) {
-                bail!("auto-resume requires an active local-owner turn without remote/mobile/shared authority");
+                bail!("auto-resume requires the last turn to be one person's own");
             }
             if self.is_failover_active_or_handed_off(session_id, tab_id) {
                 bail!("auto-resume suppressed because agent failover is active or completed for this tab");
@@ -13182,7 +13549,9 @@ impl SessionManager {
 
     fn set_stopped_status(&self, rt: &mut TabRuntime) {
         rt.live_text.clear();
-        let was_idle = rt.status == TabStatus::Idle;
+        if self.stands_over_the_end(rt) { return; }
+        // Not where the runtime ends: what a chat waited for is looked at by the next one.
+        let was_idle = rt.status == TabStatus::Idle && !self.shutting_down.load(std::sync::atomic::Ordering::SeqCst);
         if rt.recovery == Some(RecoveryKind::SignedOut) {
             // Stopping the process does not authenticate it. Keep the same
             // incident (and banner) until a new authenticated turn starts.
@@ -13201,11 +13570,10 @@ impl SessionManager {
             if persisted_differs {
                 let _ = index::update_tab(&sid, &tid, |t| {
                     t.status = TabStatus::Idle;
+                    t.set_goes_on_at(None);
                     Ok(())
                 });
-                self.observer.tab_status(rt.key(), TabStatus::Idle);
-                self.sink.emit("tab_status", &TabStatusEvent { session_id: sid, tab_id: tid, status: TabStatus::Idle });
-                self.notify_waiters();
+                self.tell_display_status(rt, true);
             }
         }
     }
@@ -13222,9 +13590,10 @@ impl SessionManager {
         self.auto_resume_enabled.load(std::sync::atomic::Ordering::Relaxed) && self.auto_resume.goes_on(session_id, tab_id)
     }
 
-    /// Enable automatic usage-limit recovery for local desktop runtimes (`RuntimeKind::Local`)
-    /// where the user has direct countdown, snooze, and cancel controls. Remote/headless
-    /// servers never call this and keep automatic arming/dispatch disabled.
+    /// Let turns that were cut off go on by themselves on a local runtime
+    /// (`RuntimeKind::Local`), whose window shows the countdown and stops it.
+    /// See [`Self::enable_cloud_auto_resume`] for a cloud workspace. Any other
+    /// headless server calls neither.
     pub fn enable_local_auto_resume(&self) {
         self.auto_resume_enabled
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -13232,6 +13601,19 @@ impl SessionManager {
             self.auto_resume.start_background_loop();
         }
     }
+
+    /// In a cloud workspace, its members' turns that were cut off go on by
+    /// themselves. Not a usage limit: its wait is hours long, and the VM
+    /// sleeps before that. Nothing goes on until [`Self::set_members`].
+    pub fn enable_cloud_auto_resume(&self) {
+        self.in_cloud_workspace.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.enable_local_auto_resume();
+    }
+
+    pub fn set_members(&self, members: Arc<dyn crate::session_recovery::owner::MemberRights>) { let _ = self.members.set(members); }
+
+    /// Whether the workspace has said who its members are.
+    pub fn members_known(&self) -> bool { self.members.get().is_some_and(|members| members.known()) }
 
     fn auto_resume_observe(&self, rt: &TabRuntime, payload: &Payload) {
         match payload {
@@ -13247,8 +13629,7 @@ impl SessionManager {
             Payload::TurnStarted { .. } => self.auto_resume.on_turn_started(&rt.session_id, &rt.tab_id),
             _ => {}
         }
-        // Only arm automatic usage-limit recovery on local desktop tabs owned by the
-        // local user (never on remote/headless runtimes or non-local-owner turns).
+        // Only where the runtime was told to, and only a turn that is one person's own.
         if !self.auto_resume_enabled.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
@@ -13260,13 +13641,16 @@ impl SessionManager {
             return;
         }
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let reset = crate::session_recovery::extract_rate_limit_reset(payload, now_ms);
-        // A message that waits goes on with the work itself, once it is sent.
-        let lost = reset.is_none() && !rt.stopping && rt.held_queue.items.is_empty() && rt.queued.is_empty() && cut_off::connection_lost(payload);
+        let reset = crate::session_recovery::extract_rate_limit_reset(payload, now_ms).filter(|_| !self.in_cloud_workspace.load(std::sync::atomic::Ordering::Relaxed));
+        // A message that waits goes on with the work itself, once it is sent. And what fails after the turn cut nothing off.
+        let lost = reset.is_none() && rt.turn_open && !rt.stopping && rt.held_queue.items.is_empty() && rt.queued.is_empty() && cut_off::connection_lost(payload);
         if reset.is_some() || lost {
             let session_id = rt.session_id.clone();
             let tab_id = rt.tab_id.clone();
             let observed_gen = rt.turn_generation;
+            let owner = rt.turn_owner.clone();
+            // Claude Code's own terminal said that it has the message, maybe before it wrote that down.
+            let heard = matches!(&rt.engine, Engine::Cli(cli) if cli.harness == CliKind::Claude && cli.awaiting_delivery.is_none());
             // Capture the tab's invalidation revision synchronously BEFORE leaving the
             // runtime lock so any concurrent Stop, account switch, or manual send fences
             // this async observer even when no timer exists yet.
@@ -13276,14 +13660,12 @@ impl SessionManager {
             let deciding = self.auto_resume.deciding(&session_id, &tab_id);
             // Evaluate global `sharing` state and swarm membership OFF the tab runtime lock
             // to preserve strict lock ordering (`sharing -> rt`) and avoid any deadlock.
-            std::thread::spawn(move || {
+            let decide = move || {
                 let _deciding = deciding;
-                if reset.is_none() {
-                    match mgr.goes_on_by_itself(&session_id, &tab_id) {
-                        Ok(true) => {}
-                        Ok(false) => return,
-                        Err(error) => { log::warn!("a turn that lost its connection does not go on by itself: {error:#}"); return; }
-                    }
+                match mgr.work_may_go_on(&session_id, &tab_id).and_then(|goes_on| Ok(goes_on && mgr.may_still_ask(&session_id, &tab_id, &owner)? && (reset.is_some() || !mgr.has_held_queue(&session_id, &tab_id)?))) {
+                    Ok(true) => {}
+                    Ok(false) => return,
+                    Err(error) => { log::warn!("a turn that was cut off does not go on by itself: {error:#}"); return; }
                 }
                 let Some(req) = mgr.auto_resume_request(&session_id, &tab_id) else { return };
                 if let Ok(rt_arc) = mgr.runtime(&session_id, &tab_id) {
@@ -13292,6 +13674,16 @@ impl SessionManager {
                         return;
                     }
                 }
+                // An agent that ended before it had the message has nothing to go on with, whatever its end was called.
+                let events = match mgr.load_events_tail(&session_id, &tab_id, None, Some(1), true) {
+                    Ok(page) => page.events,
+                    Err(error) => { log::warn!("a turn that was cut off does not go on by itself: {error:#}"); return; }
+                };
+                match if heard { Ok(true) } else { mgr.agent_can_go_on(&session_id, &tab_id, &events, None, reset.is_some()) } {
+                    Ok(true) => {}
+                    Ok(false) => return,
+                    Err(error) => { log::warn!("a turn that was cut off does not go on by itself: {error:#}"); return; }
+                }
                 let armed = match reset {
                     Some(reset) => mgr.auto_resume.arm_if_revision(
                         crate::session_recovery::ArmAutoResumeRequest { resets_at_ms: reset.resets_at_ms, window: reset.window, ..req },
@@ -13299,19 +13691,24 @@ impl SessionManager {
                         now_ms,
                     ),
                     None => {
-                        let unfinished = mgr.load_events_tail(&session_id, &tab_id, None, Some(1), true).map(|page| cut_off::unfinished(&page.events)).unwrap_or_default();
+                        let unfinished = cut_off::unfinished(&events, &Default::default());
                         mgr.auto_resume.continue_cut_off(req, cut_off::CutOff { cause: cut_off::Cause::Disconnected, unfinished }, 0, expected_rev, now_ms)
                     }
                 };
                 if let Err(error) = armed { log::warn!("a session was not set to go on by itself: {error}"); }
+            };
+            let (mgr, session_id, tab_id) = (self.clone(), rt.session_id.clone(), rt.tab_id.clone());
+            std::thread::spawn(move || {
+                decide();
+                mgr.bring_back_if_it_waits(&session_id, &tab_id);
             });
         }
     }
 
-    /// What a tab's timer is set with, its time aside. `None` for a session
-    /// that is shared with other people, and for a tab another agent took over.
+    /// What a tab's timer is set with, its time aside. `None` for a tab
+    /// another agent took over.
     fn auto_resume_request(&self, session_id: &str, tab_id: &str) -> Option<crate::session_recovery::ArmAutoResumeRequest> {
-        if self.sharing.lock().unwrap_or_else(|e| e.into_inner()).sessions.contains_key(session_id) || self.is_failover_handed_off(session_id, tab_id) { return None; }
+        if self.is_failover_handed_off(session_id, tab_id) { return None; }
         let swarm_member = self.swarm_host.get().and_then(|host| host.manager().lookup_member_by_tab(session_id, tab_id));
         let (is_swarm_worker, swarm_id, worker_name) = match swarm_member {
             Some((sid, name)) => (true, Some(sid), Some(name)),
@@ -13320,10 +13717,11 @@ impl SessionManager {
         Some(crate::session_recovery::ArmAutoResumeRequest { session_id: session_id.into(), tab_id: tab_id.into(), resets_at_ms: 0, window: None, is_swarm_worker, swarm_id, worker_name })
     }
 
-    /// Whether a turn that was cut off in this tab may go on by itself. Not
-    /// where an automation, a run or a bot's own duty says what becomes of the
-    /// work: it counts as failed by then, and another agent may have it. Nor
-    /// for a bot that is paused.
+    /// Whether a turn that was cut off in this tab, by a usage limit, a lost
+    /// connection or a restart, may go on by itself. Not where an automation, a
+    /// run or a bot's own duty says what becomes of the work: it counts as
+    /// failed by then, and another agent may have it. Nor for a bot that is
+    /// paused.
     fn goes_on_by_itself(&self, session_id: &str, tab_id: &str) -> Result<bool> {
         Ok(self.work_may_go_on(session_id, tab_id)? && !self.has_held_queue(session_id, tab_id)?)
     }
@@ -13338,6 +13736,39 @@ impl SessionManager {
         Ok(role.is_none_or(|role| role == crate::issue_pipeline::Role::Author))
     }
 
+    /// After the runtime started, and once it is known which turns go on: the chats [`idle_orphaned_tabs_except`] left
+    /// waiting. What such a chat needs a person for stands in its log, and is raised from there as when the chat is
+    /// opened. One that needs nobody is idle, and so is one that asked something: whoever asked is gone.
+    pub fn settle_left_waiting(&self, left: &[(String, String)]) {
+        for (session_id, tab_id) in left {
+            if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) { return; }
+            if let Err(error) = self.settle_left_waiting_tab(session_id, tab_id) { log::warn!("settle a chat that waited: {error:#}"); }
+        }
+    }
+
+    fn settle_left_waiting_tab(&self, session_id: &str, tab_id: &str) -> Result<()> {
+        let before = index::get(session_id)?;
+        let looked = store::log_path(session_id, tab_id).and_then(|path| scan_reconciliation_events(&path))
+            .and_then(|(_, events)| if asks_left_open(&events) { Ok(()) } else { self.reconcile_history(session_id, tab_id).map(drop) });
+        if let Err(error) = looked { log::warn!("look at what a chat waited for: {error:#}"); }
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        // Held while it is written: a message sent meanwhile says what the chat does.
+        let rt = rt_arc.lock().unwrap();
+        if rt.turn_open || !matches!(rt.status, TabStatus::Idle | TabStatus::Waiting) { return Ok(()); }
+        index::update(|sessions| {
+            let Some(session) = sessions.iter_mut().find(|session| session.id == session_id) else { return Ok(()) };
+            if let (Some(tab), Some(was)) = (session.tab_mut(tab_id), before.tab(tab_id)) {
+                if rt.status == TabStatus::Idle && tab.status == TabStatus::Waiting { tab.status = TabStatus::Idle; }
+                // Nobody did anything in it: it keeps its place among the chats.
+                tab.modified = was.modified.clone();
+            }
+            session.modified = session.tabs.iter().filter(|tab| tab.id != tab_id).map(|tab| &tab.modified).chain([&before.modified]).max().cloned().unwrap_or_default();
+            Ok(())
+        })?;
+        self.sink.emit("session_updated", &index::get(session_id)?);
+        Ok(())
+    }
+
     /// After the runtime started: the turns that ran when the one before it
     /// ended go on by themselves, where that is safe ([`cut_off`]). `kept` are
     /// the tabs it handed over, whose turns never stopped, and `taken_up` the
@@ -13345,16 +13776,22 @@ impl SessionManager {
     pub fn continue_cut_off_turns(&self, kept: &HashSet<(String, String)>, taken_up: &HashSet<String>) {
         let turns = self.auto_resume.take_cut_off_turns(|session, tab| kept.contains(&(session.to_string(), tab.to_string())));
         let mut place = 0;
-        for (session_id, tab_id, seq) in turns {
+        for (session_id, tab_id, seq, owner) in turns {
             if !taken_up.contains(&session_id) {
-                match self.continue_cut_off_turn(&session_id, &tab_id, seq, place) {
+                match self.continue_cut_off_turn(&session_id, &tab_id, seq, owner, place) {
                     Ok(true) => place += 1,
-                    Ok(false) => {}
-                    Err(error) => log::warn!("a turn that was cut off is not taken up: {error:#}"),
+                    // Nobody goes on with it, so a session set aside comes back with it.
+                    Ok(false) => self.bring_back(&session_id),
+                    Err(error) => {
+                        log::warn!("a turn that was cut off is not taken up: {error:#}");
+                        self.bring_back(&session_id);
+                    }
                 }
             }
             // Its timer is set by now, or it gets none.
             self.auto_resume.settled(&session_id, &tab_id);
+            // Also where its automation takes it up: somebody may have opened the chat before, and it waited.
+            self.bring_back_if_it_waits(&session_id, &tab_id);
         }
     }
 
@@ -13394,23 +13831,54 @@ impl SessionManager {
         Ok(closed.waiting)
     }
 
-    fn continue_cut_off_turn(&self, session_id: &str, tab_id: &str, seq: u64, place: usize) -> Result<bool> {
+    fn continue_cut_off_turn(&self, session_id: &str, tab_id: &str, seq: u64, owner: TurnOwner, place: usize) -> Result<bool> {
+        // An agent of the last runtime that could not be ended may be this chat's, and still at work in it.
+        #[cfg(unix)]
+        if crate::agents_left::one_stays() { return Ok(false); }
         // Before anything is read: whoever writes or stops meanwhile goes first.
         let expected_rev = self.auto_resume.tab_revision(session_id, tab_id);
-        if !self.goes_on_by_itself(session_id, tab_id)? { return Ok(false); }
+        if !self.goes_on_by_itself(session_id, tab_id)? || !self.may_still_ask(session_id, tab_id, &owner)? { return Ok(false); }
         let Some(req) = self.auto_resume_request(session_id, tab_id) else { return Ok(false) };
         let now_ms = crate::session_recovery::AutoResumeWorker::now();
+        // Of the last turn alone, as `unfinished` counts; somebody may have opened the chat already.
+        let log = store::log_path(session_id, tab_id)?;
+        let asking = cut_off::asking(&read_tail_page_from_disk(&log, None, 1, DEFAULT_TAIL_MAX_BYTES, None, false, false)?.events);
         let page = self.load_events_tail(session_id, tab_id, None, Some(1), true)?;
-        let Some(unfinished) = cut_off::left_open(&page.events, seq, now_ms) else { return Ok(false) };
+        let Some(unfinished) = cut_off::left_open(&page.events, seq, now_ms, &asking) else { return Ok(false) };
+        if !self.agent_can_go_on(session_id, tab_id, &page.events, Some(seq), false)? { return Ok(false); }
         {
             let rt_arc = self.runtime(session_id, tab_id)?;
             let mut rt = rt_arc.lock().unwrap();
             if rt.stopping || rt.turn_open { return Ok(false); }
-            // The mark was the owner's turn, and this runtime has seen nobody else in the tab.
+            // The mark says whose turn it was, and this runtime has seen nobody else in the tab.
             rt.turn_local_owner_generation = Some(rt.turn_generation);
+            rt.turn_owner = owner;
         }
         let armed = self.auto_resume.continue_cut_off(req, cut_off::CutOff { cause: cut_off::Cause::Restarted, unfinished }, place, expected_rev, now_ms).map_err(|error| anyhow!(error))?;
+        if armed.is_some() { self.show_cut_off(session_id, tab_id)?; }
         Ok(armed.is_some())
+    }
+
+    /// A turn that waits to go on says so, however it was cut off. Where the runtime ended in order, its log says only
+    /// that the turn was stopped: the chat would look quiet until it starts by itself, and call nobody if it does not.
+    fn show_cut_off(&self, session_id: &str, tab_id: &str) -> Result<()> {
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let mut rt = rt_arc.lock().unwrap();
+        // Somebody may have written, or stopped the timer, since it was set.
+        // A card that was open when the runtime was killed was noted as expired when the chat was read: nobody has to
+        // do anything about it where the chat goes on by itself. Nor about a message that nobody had acknowledged: it goes
+        // on only where the agent is known to have it.
+        let quiet = match rt.recovery {
+            None => rt.status == TabStatus::Idle,
+            Some(RecoveryKind::PermissionExpired | RecoveryKind::DeliveryUnconfirmed) => matches!(rt.status, TabStatus::Idle | TabStatus::Waiting) && rt.pending.is_empty(),
+            Some(_) => false,
+        };
+        let waits = !rt.turn_open && !rt.stopping && self.auto_resume.goes_on_at(session_id, tab_id).is_some();
+        if waits && quiet {
+            self.note_cut_off_by_restart(&rt, true);
+            self.needs_recovery(&mut rt, RecoveryKind::Disconnected, crate::recovery_log::Source::History);
+        }
+        Ok(())
     }
 
     /// Kill the agent but keep resume state, so the next prompt resumes.
@@ -13897,9 +14365,9 @@ impl SessionManager {
             self.pause_held_for_stop(&mut rt);
         }
         self.auto_resume.on_session_stopped(session_id, tab_id);
-        if matches!(&rt_arc.lock().unwrap().engine, Engine::CodexStdio(_)) {
-            return self.stop_codex_stdio(&rt_arc, keep_unread);
-        }
+        // Let go by the app meanwhile, the tab is stopped below as one with no agent.
+        let codex = matches!(&rt_arc.lock().unwrap().engine, Engine::CodexStdio(_));
+        if codex && self.stop_codex_stdio(&rt_arc, keep_unread)? { return Ok(()); }
         {
             let mut rt = rt_arc.lock().unwrap();
             if matches!(rt.engine, Engine::StructuredStdio(_)) {
@@ -14047,7 +14515,8 @@ impl SessionManager {
         let transcript = rt.left_at.as_ref().map(|(transcript, _)| transcript);
         let asked = || !unsent::only_started(&rt.log_path, rt.seq, transcript.is_none_or(|path| !path.as_os_str().is_empty()))
             || transcript.is_some_and(|path| std::fs::metadata(path).is_ok_and(|file| file.len() > 0));
-        if (closes || process.is_some()) && asked() {
+        // It says that nothing is owed any more, which a warning that stays would contradict.
+        if (closes || process.is_some()) && !(rt.recovery.is_some() && self.stands_over_the_end(&rt)) && asked() {
             self.publish(&mut rt, Payload::Status { text: recovery::SESSION_CLOSED_MESSAGE.into(), handoff: None }, None);
         }
         Ok(())
@@ -14267,19 +14736,25 @@ impl SessionManager {
         message: Option<&str>,
         secret_handle_id: Option<&str>,
     ) -> Result<()> {
-        self.respond_permission_with(session_id, tab_id, request_id, option_id, message, secret_handle_id, None)
+        self.respond_permission_with(session_id, tab_id, request_id, option_id, message, secret_handle_id, None, None)
     }
 
     pub(crate) fn respond_permission_from_phone(&self, session_id: &str, tab_id: &str, request_id: &str,
         option_id: &str, permit: &crate::local_runtime::mobile::WritePermit) -> Result<()> {
-        self.respond_permission_with(session_id, tab_id, request_id, option_id, None, None, Some(permit))
+        self.respond_permission_with(session_id, tab_id, request_id, option_id, None, None, Some(permit), None)
+    }
+
+    pub(crate) fn respond_permission_from_guest(&self, session_id: &str, tab_id: &str, request_id: &str,
+        option_id: &str, permit: &crate::local_sharing::WritePermit) -> Result<()> {
+        self.respond_permission_with(session_id, tab_id, request_id, option_id, None, None, None, Some(permit))
     }
 
     #[allow(clippy::too_many_arguments)]
     fn respond_permission_with(&self, session_id: &str, tab_id: &str, request_id: &str, option_id: &str,
         message: Option<&str>,
         secret_handle_id: Option<&str>,
-        mobile: Option<&crate::local_runtime::mobile::WritePermit>) -> Result<()> {
+        mobile: Option<&crate::local_runtime::mobile::WritePermit>,
+        guest: Option<&crate::local_sharing::WritePermit>) -> Result<()> {
         let secret_handle_id = secret_handle_id.map(str::trim).filter(|id| !id.is_empty());
         let option_is_deny = matches!(option_id.to_ascii_lowercase().as_str(), "deny" | "reject" | "cancel");
         if option_is_deny {
@@ -14293,9 +14768,9 @@ impl SessionManager {
         if let Some(permit) = &policy { permit.check_approval()?; }
         let rt_arc = self.runtime(session_id, tab_id)?;
         let mut rt = rt_arc.lock().unwrap();
-        // A mobile or remote-collaborator approval directs the active turn; invalidate
-        // unattended local-only recovery ownership immediately under the runtime lock.
-        if mobile.is_some() || policy.is_some() {
+        // Another person's approval directs the active turn, which is then no one person's
+        // own any more. The phone that asked for the turn only answers in it.
+        if from_another(&rt.turn_owner, mobile, guest, policy.as_ref()) {
             rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1);
             rt.turn_local_owner_generation = None;
             let _ = self.auto_resume.cancel(session_id, tab_id, "superseded");
@@ -14396,9 +14871,10 @@ impl SessionManager {
         if self.carried_acp(&rt) {
             use provider_authority::{SenderAuthority, RequiredAction, OperationContext, Correlation};
             let binding = self.provider_binding(&rt).context("ACP approval association missing")?;
-            // Adapter ask IDs are acp:<numeric provider request> in its native
-            // ask registry; the original ID is preserved, never guessed by tag.
-            let provider_request = request_id.strip_prefix("acp:").context("ACP ask identity invalid")?.to_string();
+            // The adapter keeps the provider's own request ID beside the app's:
+            // it is read there, never guessed from the app's.
+            let Engine::Acp(a) = &rt.engine else { unreachable!() };
+            let provider_request = a.provider_request(request_id).context("ACP ask is no longer pending")?;
             let context = OperationContext::new(SenderAuthority::capture(policy.clone(), RequiredAction::Approve,
                 crate::data_privacy::remote_ticket(), mobile.cloned(), None), RequiredAction::Approve, binding,
                 Correlation::Approval { ask_id: request_id.into(), provider_request, attempt: uuid::Uuid::new_v4().to_string() });
@@ -14527,9 +15003,8 @@ impl SessionManager {
         if let Some(permit) = &policy { permit.check_approval()?; }
         let rt_arc = self.runtime(session_id, tab_id)?;
         let mut rt = rt_arc.lock().unwrap();
-        // A mobile or remote-collaborator question answer provides substantive guidance
-        // to the active turn; invalidate unattended local-only recovery immediately.
-        if mobile.is_some() || policy.is_some() {
+        // Another person's answer guides the active turn, which is then no one person's own.
+        if from_another(&rt.turn_owner, mobile, None, policy.as_ref()) {
             rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1);
             rt.turn_local_owner_generation = None;
             let _ = self.auto_resume.cancel(session_id, tab_id, "superseded");
@@ -15687,9 +16162,12 @@ impl SessionManager {
         // Save before publishing; a failed write must not acknowledge a read.
         if !unread {
             for rt in &mut guards {
-                if rt.status == TabStatus::Completed {
-                    // A read is not agent activity and must not reorder the dashboard.
-                    self.announce_display_status(rt, TabStatus::Idle);
+                let ended = rt.status == TabStatus::Completed || told_failed(rt);
+                rt.turn_failed = false;
+                if ended {
+                    // A read is not agent activity and must not reorder the dashboard. The warning of a failed turn
+                    // stays with the chat (`rt.recovery`): only a new turn or the reader's own step takes it down.
+                    if let Some(changed) = Self::take_display_status(rt, TabStatus::Idle) { self.tell_display_status(rt, changed); }
                 }
             }
         }
@@ -15810,6 +16288,8 @@ impl SessionManager {
         let policy = collaboration_v2::current();
         let _policy = policy.as_ref().map(|permit| permit.collaboration.enter_admission());
         if let Some(permit) = &policy { permit.check_configuration()?; }
+        // Opened as a terminal, a tab starts no agent.
+        if index::get(session_id).is_ok_and(|entry| entry.tab(tab_id).is_some_and(|tab| !tab.is_terminal() && !tab.by_hand())) { self.ask_codex_ahead(session_id, tab_id); }
         let _admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
         self.accepting_work()?;
         // Nothing starts in a session that is being deleted or moved, or in a
@@ -16383,6 +16863,7 @@ impl SessionManager {
             (Some(_), _) => unsent::restart(unsent::said_in(&rt.log_path, tab.follow.conversation.as_deref()), tab.continuation, fork_from.is_none()),
         };
         let mut settings = claude::pty::settings_json(exe);
+        claude::pty::for_version(&mut settings, claude::pty::known_version().as_deref());
         // A user-managed route's credential helper, for this session only:
         // `--settings` sits above the user's and the checkout's files.
         if let Some(helper) = route.and_then(|route| route.api_key_helper.clone()) {
@@ -16646,6 +17127,10 @@ impl SessionManager {
         // told nothing of, before it takes the first message, and nobody may be
         // at that terminal: every start says the word, as the app server's do.
         use codex::project;
+        // Its plan tool, for the line that says what is done, open and next.
+        for arg in codex::plan::arguments(Path::new(tab_cwd), Some(&home), &codex_stdio::shell_words(route_args)) {
+            command.push_str(&format!(" {}", crate::container_vm::shell_quote(&arg)));
+        }
         let word = || codex_terminal_word(Path::new(tab_cwd), codex::home::user_root().as_deref(), &home);
         let now = word();
         let outside = crate::outside_work::own_tools_only(entry, tab);
@@ -17287,10 +17772,13 @@ impl SessionManager {
             _ => Vec::new(),
         };
         self.queued_prompts_unsent(&mut rt, &unsent);
+        // Codex's record of an end that also says why it gave up. No `Stop` hook follows such an end.
+        let (mut at_end, mut gave_up) = (false, false);
         let mut transcript_completions: Vec<(TurnStatus, PtyCompletion)> = Vec::new();
         for (payload, ts, preceding_mark, record_mark, lineage) in payloads {
             rt.source_timestamp = Some(ts);
             if let Some(mark) = record_mark {
+                (at_end, gave_up) = (mark == tui::TurnMark::Ended, false);
                 if matches!(&rt.engine, Engine::Cli(p) if p.harness == CliKind::Codex) {
                     match mark {
                         tui::TurnMark::Aborted => {
@@ -17335,6 +17823,9 @@ impl SessionManager {
                 continue;
             }
             let Some(payload) = payload else { continue };
+            // The record's own payload comes right behind its mark.
+            gave_up |= std::mem::take(&mut at_end) && matches!(&payload, Payload::Error { .. })
+                && matches!(&rt.engine, Engine::Cli(p) if p.harness == CliKind::Codex);
             let diagnostic = match &payload {
                 Payload::Error { message, .. } | Payload::ApiRetry { reason: Some(message), .. }
                 | Payload::RateLimited { message: Some(message), .. } => Some(message),
@@ -17609,28 +18100,25 @@ impl SessionManager {
         rt.source_timestamp = None;
         // No hook closes the turn of a CLI the reader started by hand (#437),
         // so the transcript's own word that it ended is taken at once. It is
-        // read after the payloads, so the turn's reply is in it.
-        if mark.is_some_and(tui::TurnMark::ends) && rt.turn_open && matches!(&rt.engine, Engine::Cli(p) if p.by_hand.is_some()) {
+        // read after the payloads, so the turn's reply is in it. The same for a
+        // turn Codex gave up on: while it waited for a hook that never comes,
+        // the chat asked for a person although it goes on by itself.
+        if mark.is_some_and(tui::TurnMark::ends) && rt.turn_open && (gave_up || matches!(&rt.engine, Engine::Cli(p) if p.by_hand.is_some())) {
             let said = match &rt.engine {
                 Engine::Cli(p) => p.turn_tail.last_assistant_message().map(str::to_owned),
                 _ => None,
             };
             if mark == Some(tui::TurnMark::Aborted) {
                 // Interrupted in its own screen: not a turn that finished.
+                let completed = rt.pty_completion(said);
                 self.end_open_turn(&mut rt, TurnStatus::Aborted, None);
-                let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
-                drop(rt);
-                drop(application);
-                self.observer.automation_failed(&session, &tab, "The automation turn was interrupted.");
+                transcript_completions.push((TurnStatus::Aborted, completed));
             } else {
                 let completed = rt.pty_completion(said);
                 let (status, text) = completed.boundary(false);
                 self.end_open_turn(&mut rt, status, text);
-                drop(application);
-                self.after_turn_completed(rt_arc, rt, completed);
+                transcript_completions.push((status, completed));
             }
-            self.judge_reported_mode(rt_arc, tail);
-            return;
         }
         // Recorded after the payloads, so an end never gets ahead of the
         // reply before it, and only against an open turn: the end of a turn
@@ -17730,6 +18218,22 @@ impl SessionManager {
         let Engine::Cli(p) = &mut rt.engine else { return };
         p.turn_tail.anticipate(want);
         self.apply(&mut rt, Payload::AssistantText { block: None, text: want.to_string() }, None);
+    }
+
+    /// Wait, briefly, for the transcript to deliver the error a `StopFailure`
+    /// hook reports, so that its record lands inside the turn it ended. The
+    /// hook's words are no answer and are never drawn as one.
+    fn settle_failure(&self, rt_arc: &Arc<Mutex<TabRuntime>>, tail: &Arc<tui::Tail>) {
+        let deadline = Instant::now() + tui::STOP_SETTLE;
+        loop {
+            {
+                let rt = rt_arc.lock().unwrap();
+                if !Self::has_tail(&rt, tail) || !rt.turn_open || rt.pending_api_error.is_some() { return; }
+            }
+            if Instant::now() >= deadline { return; }
+            std::thread::sleep(tui::POLL_INTERVAL);
+            self.pump(rt_arc, tail);
+        }
     }
 
     /// A `!` command's output came (#1294). The turn a `!command` from the
@@ -19041,9 +19545,13 @@ impl SessionManager {
                 return HookReply::default();
             }
         }
+        // A subagent that gave up has not ended the turn it works for.
+        if frame.event == claude::pty::STOP_FAILURE && !frame.payload["agent_id"].is_null() {
+            return HookReply::default();
+        }
         // Stop at hook receipt, before transcript settling/git snapshots, so
         // time spent waiting for display bookkeeping is not agent work.
-        if matches!(frame.event.as_str(), "Stop" | "SessionEnd") {
+        if matches!(frame.event.as_str(), "Stop" | claude::pty::STOP_FAILURE | "SessionEnd") {
             let rt = rt_arc.lock().unwrap();
             if !mine(&rt) { return HookReply::default(); }
             self.record_activity(&rt, TabStatus::Completed, store::activity::Source::Live);
@@ -19087,7 +19595,7 @@ impl SessionManager {
 
         // Codex creates its session on the first prompt; Claude announces
         // startup before accepting input, so its SessionStart proves less.
-        if (matches!(frame.event.as_str(), "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "PermissionRequest" | "Stop") && source == claude::transcript::PromptSource::Reader)
+        if (matches!(frame.event.as_str(), "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "PermissionRequest" | "Stop" | claude::pty::STOP_FAILURE) && source == claude::transcript::PromptSource::Reader)
             || (kind == CliKind::Codex && frame.event == "SessionStart") {
             let mut rt = rt_arc.lock().unwrap();
             if !mine(&rt) { return HookReply::default(); }
@@ -19178,7 +19686,8 @@ impl SessionManager {
             // Codex asks twice about one escalating command: once here for
             // every tool, and again as a `PermissionRequest` when the sandbox
             // stops it. The reader answers once.
-            "PreToolUse" if asks_every_tool => return self.ask_permission(&rt_arc, &frame, kind),
+            // Keeping its list of steps changes nothing on this computer, so nobody is asked about it.
+            "PreToolUse" if asks_every_tool && frame.payload["tool_name"] != codex::plan::TOOL => return self.ask_permission(&rt_arc, &frame, kind),
             // An event the CLI is only being offered: no turn has started.
             "UserPromptSubmit" if source == claude::transcript::PromptSource::Enqueued => {}
             // A turn the CLI starts itself must not run on a route that went.
@@ -19256,6 +19765,11 @@ impl SessionManager {
                 if !rt.awaiting_answer() && !(finished_tool && provider_refusal) {
                     self.record_activity(&rt, TabStatus::InProgress, store::activity::Source::Live);
                     self.set_status(&mut rt, TabStatus::InProgress);
+                }
+                if finished_tool && kind == CliKind::Codex {
+                    for payload in codex::plan::from_hook(&frame.payload).iter().flatten().flat_map(crate::structured_chat::structured_event_to_payloads) {
+                        self.publish(&mut rt, payload, None);
+                    }
                 }
                 if frame.event == "UserPromptSubmit" {
                     // Prompts typed directly into a CLI bypass send_admitted. Its blocking
@@ -19353,6 +19867,26 @@ impl SessionManager {
                 rt.last_activity = Instant::now();
                 if rt.turn_open {
                     let completed = rt.pty_completion(final_text);
+                    let (status, text) = completed.boundary(true);
+                    let rt = self.close_open_turn_unlocked(&rt_arc, rt, status, text);
+                    self.after_turn_completed(&rt_arc, rt, completed);
+                    return HookReply::default();
+                }
+            }
+            // Claude Code gave up on an API error: it calls this instead of
+            // `Stop`, and its transcript never says that the turn is over.
+            claude::pty::STOP_FAILURE => {
+                let said = frame.payload["last_assistant_message"].as_str().map(str::trim).filter(|said| !said.is_empty());
+                self.settle_failure(&rt_arc, &tail);
+                let mut rt = rt_arc.lock().unwrap();
+                if !mine(&rt) { return HookReply::default(); }
+                rt.last_activity = Instant::now();
+                if rt.turn_open {
+                    let mut completed = rt.pty_completion(said.map(String::from));
+                    // Its error is not in the transcript yet: the hook's own words say what kind it is.
+                    if completed.result.is_ok() {
+                        completed.result = Err(said.map_or(RecoveryKind::Failed, RecoveryKind::classify));
+                    }
                     let (status, text) = completed.boundary(true);
                     let rt = self.close_open_turn_unlocked(&rt_arc, rt, status, text);
                     self.after_turn_completed(&rt_arc, rt, completed);
@@ -22007,11 +22541,25 @@ impl SessionManager {
     }
 }
 
+/// Whether `bytes` are nothing but what a terminal says by itself, and nobody typed: focus in or out, or the answer to
+/// a cursor, device, mode or window query. Stricter than `isTerminalReport` in src/lib/cloudTerminals.ts: a program takes
+/// these whole or drops them whole. The answer to a colour query and the like carries free text, which one that does not
+/// expect it reads as keys, and a key may answer what the agent asks. The cursor's place without `?` is Shift+F3 too.
+/// Those count as typed: the turn does not go on by itself, and the person is asked.
+fn is_terminal_report(bytes: &[u8]) -> bool {
+    static REPORTS: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
+        regex::bytes::Regex::new(r"\A(?:\x1b\[[IO]|\x1b\[\?[0-9;]*R|\x1b\[[?>]?[0-9;]*c|\x1b\[\??[0-9;]*\$y|\x1b\[[0-9;]*t)+\z").unwrap()
+    });
+    REPORTS.is_match(bytes)
+}
+
 impl SessionManager {
     /// Raw terminal input can change stance without a reliable report. Latch
     /// this launch unknown for Everyone until a managed replacement; a delayed
     /// provider report from before the raw write cannot make it safe again.
-    pub(crate) fn with_raw_terminal_input<T>(&self, pane: &str, write: impl FnOnce() -> Result<T>) -> Result<T> {
+    /// So does what the terminal says by itself ([`is_terminal_report`]). But
+    /// showing or leaving it is no typing: the turn is still its owner's.
+    pub(crate) fn with_raw_terminal_input<T>(&self, pane: &str, bytes: &[u8], write: impl FnOnce() -> Result<T>) -> Result<T> {
         let entries: Vec<(String, Arc<Mutex<TabRuntime>>)> = self
             .tabs
             .lock()
@@ -22024,6 +22572,10 @@ impl SessionManager {
             if let Engine::Cli(cli) = &rt.engine {
                 if cli.pane_id == pane {
                     rt.collaboration_raw = Some(cli.tail.clone());
+                    if is_terminal_report(bytes) {
+                        drop(rt);
+                        return write();
+                    }
                     rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1);
                     rt.turn_local_owner_generation = None;
                     drop(rt);
@@ -22852,15 +23404,16 @@ while True:
         rig.manager.on_acp_line_from(&rig.rt, &ask, &rig.child, &epoch);
         let approval = rig.permit(Right::Approve);
         let binding = rig.manager.provider_binding(&rig.rt.lock().unwrap()).unwrap();
+        let asked = rig.rt.lock().unwrap().pending.keys().next().unwrap().clone();
         let allow = {
             let mut rt = rig.rt.lock().unwrap();
             let Engine::Acp(a) = &mut rt.engine else { panic!("ACP") };
-            a.answer_carried("acp:77", "allow", OperationContext::new(SenderAuthority::capture(Some(approval.clone()), RequiredAction::Approve, None, None, None),
-                RequiredAction::Approve, binding, Correlation::Approval { ask_id:"acp:77".into(),provider_request:"77".into(),attempt:"old-allow".into() })).unwrap()
+            a.answer_carried(&asked, "allow", OperationContext::new(SenderAuthority::capture(Some(approval.clone()), RequiredAction::Approve, None, None, None),
+                RequiredAction::Approve, binding, Correlation::Approval { ask_id:asked.clone(),provider_request:"77".into(),attempt:"old-allow".into() })).unwrap()
         };
-        approval.with(|| rig.manager.respond_permission(SESSION, TAB, "acp:77", "deny")).unwrap();
+        approval.with(|| rig.manager.respond_permission(SESSION, TAB, &asked, "deny")).unwrap();
         rig.manager.write_acp_carried(&rig.rt, &rig.child, allow);
-        until(|| !rig.rt.lock().unwrap().pending.contains_key("acp:77"));
+        until(|| !rig.rt.lock().unwrap().pending.contains_key(&asked));
         assert_eq!(rig.reply(&rig.line()), Attempt::Applied);
         let answers: Vec<_> = rig.requests().into_iter().filter(|v| v["id"] == 77).collect();
         assert_eq!(answers.len(), 1);
@@ -22888,9 +23441,10 @@ while True:
                 }
             }));
             let approval = rig.permit(Right::Approve);
-            approval.with(|| rig.manager.respond_permission(SESSION, TAB, "acp:77", choice)).unwrap();
+            let asked = rig.rt.lock().unwrap().pending.keys().next().unwrap().clone();
+            approval.with(|| rig.manager.respond_permission(SESSION, TAB, &asked, choice)).unwrap();
             until(|| !decisions.lock().unwrap().is_empty());
-            assert_eq!(*decisions.lock().unwrap(), vec![("acp:77".into(), allowed,
+            assert_eq!(*decisions.lock().unwrap(), vec![(asked.clone(), allowed,
                 if allowed { "Allowed".into() } else { "Denied".into() })]);
             until(|| rig.requests().iter().any(|v| v["id"] == 77));
             let answers: Vec<_> = rig.requests().into_iter().filter(|v| v["id"] == 77).collect();
@@ -22920,10 +23474,11 @@ while True:
                 if let Payload::PermissionDecided { .. } = event.payload { observed.lock().unwrap().push(()); }
             }));
             let approval = rig.permit(Right::Approve);
-            assert!(approval.with(|| rig.manager.respond_permission(SESSION, TAB, "acp:77", "opaque-allow")).is_err());
+            let asked = rig.rt.lock().unwrap().pending.keys().next().unwrap().clone();
+            assert!(approval.with(|| rig.manager.respond_permission(SESSION, TAB, &asked, "opaque-allow")).is_err());
             assert!(rig.requests().iter().all(|v| v["id"] != 77), "unknown metadata must not produce a frame");
             assert!(decisions.lock().unwrap().is_empty());
-            assert!(rig.rt.lock().unwrap().pending.contains_key("acp:77"));
+            assert!(rig.rt.lock().unwrap().pending.contains_key(&asked));
             rig.manager.sink.unlisten(listener);
         }
     }

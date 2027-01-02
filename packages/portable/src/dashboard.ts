@@ -1,3 +1,4 @@
+import { goesOnByItself, tabEndUnread, tabNeedsPerson } from "./goesOn";
 import type { PipelineSummary } from "./pipelineSummary";
 
 export type DashboardTabStatus = "idle" | "in_progress" | "completed" | "waiting";
@@ -10,6 +11,10 @@ export interface DashboardTab {
   markedUnread?: boolean;
   lastMessageAt?: string | null;
   hasMessages?: boolean;
+  /** When it goes on by itself, in ms (`goesOn.ts`). */
+  goesOnAt?: number | null;
+  /** Its last turn failed and nobody has looked since (`goesOn.ts`). */
+  turnFailed?: boolean;
 }
 
 export interface DashboardSession {
@@ -80,18 +85,18 @@ export type SessionActivityInput = Pick<DashboardSession, "tabs" | "hasMessages"
 
 /** The session's pipeline moves it between columns; without one, its tabs alone decide. An actively working tab (with none waiting) supersedes a pipeline stop while the turn runs. */
 export function sessionColumn(session: SessionActivityInput): ColumnId {
-  if (session.tabs.some((tab) => tab.status === "waiting")) return "needs";
-  if (session.tabs.some((tab) => tab.status === "in_progress")) return "working";
+  if (session.tabs.some((tab) => tabNeedsPerson(tab))) return "needs";
+  if (session.tabs.some((tab) => tab.status === "in_progress" || goesOnByItself(tab))) return "working";
   if (session.pipeline?.group === "needs") return "needs";
   if (session.pipeline?.group === "working") return "working";
   return tabsColumn(session);
 }
 
 function tabsColumn(session: SessionActivityInput): ColumnId {
-  if (session.tabs.some((tab) => tab.status === "waiting")) return "needs";
-  if (session.tabs.some((tab) => tab.status === "in_progress") || session.rowStatus?.tabs.some((tab) => tab.activity === "background")) return "working";
+  if (session.tabs.some((tab) => tabNeedsPerson(tab))) return "needs";
+  if (session.tabs.some((tab) => tab.status === "in_progress" || goesOnByItself(tab)) || session.rowStatus?.tabs.some((tab) => tab.activity === "background")) return "working";
   // Opening, renaming or configuring a chat changes `modified`, but starts no turn.
-  if (session.hasMessages || session.lastMessageAt || session.tabs.some((tab) => tab.hasMessages || tab.lastMessageAt || tab.status === "completed")) return "done";
+  if (session.hasMessages || session.lastMessageAt || session.tabs.some((tab) => tab.hasMessages || tab.lastMessageAt || tabEndUnread(tab))) return "done";
   return "not-started";
 }
 
@@ -110,7 +115,7 @@ function unreadCandidateTabs(tabs: readonly DashboardTab[]): readonly DashboardT
 /** Whether an answer is waiting to be read: the tabs' own matter, wherever the session's pipeline stands. */
 export function isUnread(session: SessionActivityInput): boolean {
   const tabs = unreadCandidateTabs(session.tabs);
-  return tabs.some((tab) => tab.markedUnread) || (tabsColumn(session) === "done" && tabs.some((tab) => tab.status === "completed"));
+  return tabs.some((tab) => tab.markedUnread) || (tabsColumn(session) === "done" && tabs.some((tab) => tabEndUnread(tab)));
 }
 
 export function workspaceName(session: DashboardSession): string {

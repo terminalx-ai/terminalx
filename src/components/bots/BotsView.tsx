@@ -12,6 +12,7 @@ import { namedOrganizations } from "@/lib/organizationName";
 import { errorMessage } from "@/lib/api";
 import { useAutomationStore } from "@/lib/automations";
 import { botDoing, botLastActive, splitBotSessions, useFleetSpend } from "@/lib/botChats";
+import { sessionsOfBot, stopWord, usageLimitOf, useBotStops } from "@/lib/botStops";
 import { dutiesOf } from "@/lib/botDuties";
 import { needsYouCount, needsYouTrouble, useNeedsYou, useNeedsYouError } from "@/lib/botItems";
 import { botMemoryApi, hasRoleDraft, keepRoleDraft } from "@/lib/botMemory";
@@ -334,6 +335,8 @@ function BotRow({ bot, bots, botSessions, automations, orgs, unreadable, spendTo
 
 /** What the bot is doing, in a word or a short line. Its questions are answered above the list, so here they are only a state. */
 function Doing({ bot, doing, asking, trouble }: { bot: Bot; doing: ReturnType<typeof botDoing>; asking: number; trouble: string | null }) {
+  const { sessions } = useSessionStore();
+  const stops = useBotStops(bot, useMemo(() => usageLimitOf(sessionsOfBot(sessions, bot.id)), [sessions, bot.id]));
   const [state, tone, text] = bot.paused
     ? ["paused", "neutral", bot.resumeRequest ? statusLine(bot, null) : wasLine(bot)] as const
     : doing?.state === "working"
@@ -342,6 +345,8 @@ function Doing({ bot, doing, asking, trouble }: { bot: Bot; doing: ReturnType<ty
         ? ["waiting", "attention", statusLine(bot, doing)] as const
         : asking > 0
           ? ["waiting", "attention", "Waiting for you"] as const
+          : stops.length > 0
+            ? ["stopped", stops.some((stop) => stop.kind === "limit") ? "attention" : "neutral", stops.map((stop) => stopWord(stop)).join(" · ")] as const
           : ["quiet", "neutral", "Quiet"] as const;
   return (
     <span className="flex min-w-0 items-center gap-3">

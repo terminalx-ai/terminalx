@@ -5,7 +5,9 @@ import type { OverviewSession } from "@/components/dashboard/sessionFacts";
 import { Button } from "@/components/ui/button";
 import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { refreshAccount, useAccount } from "@/lib/account";
+import { botNameOf } from "@/lib/botChats";
 import { refreshNeedsYou } from "@/lib/botItems";
+import { useBotStore } from "@/lib/bots";
 import { refreshCloudCatalog } from "@/lib/cloudCatalog";
 import { isCloudDashboardSession } from "@/lib/cloudDashboard";
 import { cn } from "@/lib/cn";
@@ -71,6 +73,7 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
   const store = useSessionStore();
   const { status } = useAccount();
   const { machines } = useMachineConnections();
+  const { bots } = useBotStore();
   const { things, ready, working, words, loading, unread, off, blank } = useDesk();
   const queue = useDeskRows(things);
   /** Which pull request of each was merged here: a later one of the same chat is work to look at again. */
@@ -131,13 +134,14 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
     const byId = new Map(machines.map((machine) => [machine.machineId, machine]));
     return {
       now,
+      botName: (session: OverviewSession) => (isCloudDashboardSession(session) || isMachineDashboardSession(session) ? null : botNameOf(session, bots)),
       projectName: (session: OverviewSession) => (isCloudDashboardSession(session) || isMachineDashboardSession(session) ? session.projectName : sessionProjectName(session as SessionEntry, projects.get(session.projectPath))),
       machineOf: (id) => byId.get(id) ?? null,
       placeName: (place) => (place.kind === "here" ? ThisComputer : place.kind === "machine" ? byId.get(place.id)?.name ?? "A paired machine"
         : status.organizations?.find((org) => org.id === place.id)?.name ?? "Cloud"),
       summaryOf: summaries.get,
     };
-  }, [store.projects, machines, status.organizations, summaries, now]);
+  }, [store.projects, machines, bots, status.organizations, summaries, now]);
 
   /** The row to go to once it is drawn: the first that "Show more" brings, or a line that has just unfolded. */
   const firstNew = useRef<string | null>(null);

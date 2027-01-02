@@ -19,7 +19,7 @@ const session = { id: "s", title: "Coupon codes", projectPath: "/shop", cwd: "/s
   tabs: [{ id: "t", harness: "claude", status: "completed", model: "", permissionMode: "default", created: "", modified: "" }],
   rowStatus: { tabs: [{ status: "completed" }], branch: "coupons", branchStatus: { branch: "coupons", checked: true, headMatches: true, pr: { number: 7, state: "OPEN", draft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", checks: "SUCCESS", inMergeQueue: false } } } };
 const thing = (change: object = {}) => ({ id: "s", at: Date.now(), view: null, session: { ...session, ...change } }) as unknown as ReadyThing;
-const context = { now: Date.now(), projectName: () => "shop", machineOf: () => null, placeName: () => "Cloud", summaryOf: () => ({ sessionId: "s", tabId: "t", lastPrompt: null, lastReply: "It all works.", waitingOn: null, updatedAt: "" }) };
+const context = { now: Date.now(), botName: () => null, projectName: () => "shop", machineOf: () => null, placeName: () => "Cloud", summaryOf: () => ({ sessionId: "s", tabId: "t", lastPrompt: null, lastReply: "It all works.", waitingOn: null, updatedAt: "" }) };
 let pull = pr();
 let stack: unknown = null;
 let runs: unknown[] = [];
@@ -152,6 +152,14 @@ it("says that it is merged when GitHub merged it though the answer was lost, and
   expect(await screen.findByText("Merged #7")).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(merges()).toHaveLength(2);
+});
+
+it("says first that the last turn failed, beside what the work holds", async () => {
+  await show(thing({ tabs: [{ ...session.tabs[0], turnFailed: true }], rowStatus: { ...session.rowStatus, tabs: [{ status: "completed", activity: "turn_failed" }] } }));
+  await screen.findByRole("button", { name: "Merge Coupon codes" });
+  const facts = [...screen.getByTestId("desk-facts").children].map((fact) => fact.textContent);
+  expect(facts[0]).toBe("Last turn failed");
+  expect(facts.length).toBeGreaterThan(1);
 });
 
 it("recovers a lost merge reply and sweeps before holding even if rowStatus flips to MERGED or a refresh fails first", async () => {

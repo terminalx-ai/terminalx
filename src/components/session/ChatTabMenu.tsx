@@ -1,3 +1,4 @@
+import { tabTurnFailed } from "@terminalx/portable/goesOn";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
@@ -30,7 +31,7 @@ import {
   isShellPeer,
   openRowTab,
   peerLabel,
-  peerStatus,
+  peerShownStatus,
   useSessionSwarmTabFilter,
   useTabRow,
   visibleSessionStripTabs,
@@ -67,10 +68,10 @@ const MENU_WIDTH = 328;
 const MENU_MARGIN = 8;
 
 function isTabUnread(tab: AgentPeer): boolean {
-  return Boolean(tab.tab.markedUnread) || peerStatus(tab) === "completed";
+  return Boolean(tab.tab.markedUnread) || peerShownStatus(tab) === "completed";
 }
 
-function statusWord(status: ReturnType<typeof peerStatus>, unread: boolean): string {
+function statusWord(status: ReturnType<typeof peerShownStatus>, unread: boolean): string {
   switch (status) {
     case "in_progress":
       return "Working";
@@ -207,8 +208,8 @@ export function ChatTabMenu({
 
   // Badge dot reflects the most urgent *other* chat so nothing hidden needs you unnoticed.
   const otherTabs = chatTabs.filter((tab) => tab.key !== activePeer.key);
-  const otherNeedsYou = otherTabs.some((tab) => peerStatus(tab) === "waiting");
-  const otherWorking = !otherNeedsYou && otherTabs.some((tab) => peerStatus(tab) === "in_progress");
+  const otherNeedsYou = otherTabs.some((tab) => peerShownStatus(tab) === "waiting");
+  const otherWorking = !otherNeedsYou && otherTabs.some((tab) => peerShownStatus(tab) === "in_progress");
   const otherUnread = !otherNeedsYou && !otherWorking && otherTabs.some(isTabUnread);
 
   // Compute split availability against chat-only panes (matches #2043 WorkspacePanes / TabMenu).
@@ -387,7 +388,8 @@ export function ChatTabMenu({
               const isActive = tab.key === activePeer.key;
               const isEditing = editingKey === tab.key;
               const label = labelOf(tab);
-              const status = peerStatus(tab);
+              const status = peerShownStatus(tab);
+              const failed = tabTurnFailed(tab.tab);
               const unread = isTabUnread(tab);
               const leadingUnread = !isActive && status !== "waiting" && status !== "in_progress" && unread;
               const shortcutId: ShortcutId | null =
@@ -499,10 +501,10 @@ export function ChatTabMenu({
                       <span
                         className={cn(
                           "block truncate text-support",
-                          status === "waiting" ? "text-warning" : status === "in_progress" || unread ? "text-info" : "text-faint",
+                          failed ? "text-destructive" : status === "waiting" ? "text-warning" : status === "in_progress" || unread ? "text-info" : "text-faint",
                         )}
                       >
-                        {harnessLabel(tab.tab.harness)} · {statusWord(status, unread)}
+                        {harnessLabel(tab.tab.harness)} · {failed ? "Failed" : statusWord(status, unread)}
                       </span>
                     </span>
                   </button>

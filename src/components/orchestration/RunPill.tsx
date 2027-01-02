@@ -43,7 +43,8 @@ export function RunPill({ run, onOpen }: { run: Run | null | undefined; onOpen: 
       {pill.kind === "running"
         ? <WorkingIndicator decorative className="text-current" />
         : <Icon aria-hidden className="size-3.5" />}
-      {pill.text}
+      {/* In the tightest header the mark alone says that it goes on; that it needs the person is always said in words. */}
+      <span className={cn((pill.kind === "running" || pill.kind === "waiting") && "@max-[430px]/session-header:sr-only")}>{pill.text}</span>
     </div>
   );
 }

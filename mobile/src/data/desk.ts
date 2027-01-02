@@ -6,6 +6,7 @@ import type { CatalogSnapshot } from "../cloud/catalog";
 import type { CloudTicket, OrgTickets } from "../state/cloud-tickets";
 import type { ConnectionStage } from "../transport/connection";
 import { questionKey, type Bot, type BotsOverview, type NeedsYouEntry } from "./bots";
+import { nextRunOut, rowFacts, tabAsks } from "./goes-on";
 import type { SessionSummary } from "./host-api";
 import type { SanitizedRun } from "./phase3-types";
 import { chatRows, type ChatRow } from "./session-list";
@@ -89,13 +90,14 @@ function activityOf(session: SessionSummary): SessionActivityInput {
   return {
     tabs: session.tabs,
     hasMessages: (session.rowStatus?.started ?? undefined) !== false,
-    rowStatus: session.rowStatus as SessionActivityInput["rowStatus"],
+    rowStatus: session.rowStatus ? rowFacts(session) as SessionActivityInput["rowStatus"] : undefined,
     pipeline: session.pipeline ? { group: pipelineGroup(session.pipeline) } : null,
   };
 }
 
-const statusOf = (session: SessionSummary) => sessionStatus(session.rowStatus ?? session);
-const waits = (session: SessionSummary) => session.tabs.some((tab) => tab.status === "waiting");
+const statusOf = (session: SessionSummary) => sessionStatus(rowFacts(session));
+/** Whether a chat of it waits for somebody: not one that goes on by itself, nor one whose turn failed. */
+const waits = (session: SessionSummary) => session.tabs.some((tab) => tabAsks(tab) === "needs");
 /** Its Autopilot run is through: what is left is the merge, which is a decision on finished work and not a question. */
 const onlyToMerge = (session: SessionSummary) => !waits(session) && session.pipeline?.state === "readyToMerge";
 
@@ -126,8 +128,9 @@ export function needWords(session: SessionSummary, rowWords: string): string {
  */
 function onWaitingTab(row: ChatRow): ChatRow {
   const { session } = row;
-  if (session.tabs.find((tab) => tab.id === row.tabId)?.status === "waiting") return row;
-  const tab = session.tabs.find((candidate) => candidate.status === "waiting");
+  const asks = session.tabs.filter((tab) => tabAsks(tab) === "needs");
+  if (asks.some((tab) => tab.id === row.tabId)) return row;
+  const [tab] = asks;
   return tab ? { ...row, tabId: tab.id } : row;
 }
 
@@ -228,6 +231,7 @@ const readyRank = (thing: ReadyThing) => (thing.source === "ticket" || onlyToMer
  */
 export function readyFacts(session: SessionSummary): Fact[] {
   const facts: Fact[] = [];
+  if (statusOf(session).id === "turn_failed") facts.push({ id: "failed", text: "Last turn failed", tone: "bad" });
   const known = session.rowStatus?.branchStatus;
   const pr = known?.checked && known.branch === session.rowStatus?.branch && known.pr?.state === "OPEN" ? known.pr : null;
   if (session.pipeline && needsPerson(session.pipeline)) facts.push({ id: "pipeline", text: pipelineListHeadline(session.pipeline).label, tone: "good" });
@@ -259,14 +263,15 @@ function ticketAt({ orgId, automationId, card }: CloudTicket, place: string) {
 
 /**
  * The rows of each list of sessions. The desk is put together again for the time, a bot or a run, and the list is the
- * same then. When a session is set aside, the entry remains valid until the soonest `setAside.until` expires.
+ * same then. When a session is set aside, the entry remains valid until the soonest `setAside.until` expires,
+ * or a chat of it has run out of its time to go on by itself.
  */
 const rowsByList = new WeakMap<readonly SessionSummary[], { rows: ChatRow[]; expiresAt: number }>();
 function rowsOf(sessions: readonly SessionSummary[], now: number): ChatRow[] {
   const known = rowsByList.get(sessions);
   if (known && now < known.expiresAt) return known.rows;
   const rows = chatRows([...sessions], "", now).filter((row) => !row.archived);
-  let expiresAt = Infinity;
+  let expiresAt = nextRunOut(sessions, now) ?? Infinity;
   for (const session of sessions) {
     const until = session.setAside?.until ? Date.parse(session.setAside.until) : NaN;
     if (!Number.isNaN(until) && until > now && until < expiresAt) expiresAt = until;

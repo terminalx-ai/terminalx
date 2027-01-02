@@ -1,3 +1,4 @@
+import { tabEndUnread } from "@terminalx/portable/goesOn";
 import { useEffect, useRef } from "react";
 import type { TabEntry } from "@/types/session";
 
@@ -12,23 +13,25 @@ interface RetryState {
 }
 
 /** Reminders clear on entry; a reminder set during this visit waits for the next one. */
-export function useTabRead(active: boolean, key: string, tab: Pick<TabEntry, "id" | "status" | "markedUnread">, markRead: (tabId: string) => Promise<void>) {
-  const lastViewed = useRef<{ identity: string; status: TabEntry["status"]; markedUnread: boolean } | null>(null);
+export function useTabRead(active: boolean, key: string, tab: Pick<TabEntry, "id" | "status" | "markedUnread" | "turnFailed" | "goesOnAt">, markRead: (tabId: string) => Promise<void>) {
+  const lastViewed = useRef<{ identity: string; ended: boolean; markedUnread: boolean } | null>(null);
   const read = useRef(markRead);
   read.current = markRead;
+  // A failed turn ended too, though its warning keeps the tab waiting.
+  const ended = tabEndUnread(tab);
   const retry = useRef<RetryState | null>(null);
   const stateRef = useRef({
     active,
     identity: `${key}/${tab.id}`,
     tabId: tab.id,
-    status: tab.status,
+    ended,
     markedUnread: Boolean(tab.markedUnread),
   });
   stateRef.current = {
     active,
     identity: `${key}/${tab.id}`,
     tabId: tab.id,
-    status: tab.status,
+    ended,
     markedUnread: Boolean(tab.markedUnread),
   };
 
@@ -48,7 +51,7 @@ export function useTabRead(active: boolean, key: string, tab: Pick<TabEntry, "id
   useEffect(() => {
     const identity = `${key}/${tab.id}`;
     const markedUnread = Boolean(tab.markedUnread);
-    const needsRead = markedUnread || tab.status === "completed";
+    const needsRead = markedUnread || ended;
     const manuallyMarkedUnread =
       active && lastViewed.current?.identity === identity && markedUnread && !lastViewed.current.markedUnread;
 
@@ -57,14 +60,14 @@ export function useTabRead(active: boolean, key: string, tab: Pick<TabEntry, "id
     }
 
     const entered = active && lastViewed.current?.identity !== identity;
-    const completed = tab.status === "completed" && lastViewed.current?.status !== "completed";
-    lastViewed.current = active ? { identity, status: tab.status, markedUnread } : null;
+    const completed = ended && !lastViewed.current?.ended;
+    lastViewed.current = active ? { identity, ended, markedUnread } : null;
 
-    if (!active || !(entered ? markedUnread || tab.status === "completed" : completed && !markedUnread)) return;
+    if (!active || !(entered ? markedUnread || ended : completed && !markedUnread)) return;
 
     const run = (attempt: number) => {
       const live = stateRef.current;
-      if (!live.active || live.identity !== identity || (!live.markedUnread && live.status !== "completed")) {
+      if (!live.active || live.identity !== identity || (!live.markedUnread && !live.ended)) {
         clearRetry();
         return;
       }
@@ -87,7 +90,7 @@ export function useTabRead(active: boolean, key: string, tab: Pick<TabEntry, "id
           if (retry.current !== entry) return;
           entry.inFlight = false;
           const latest = stateRef.current;
-          if (!latest.active || latest.identity !== identity || (!latest.markedUnread && latest.status !== "completed")) {
+          if (!latest.active || latest.identity !== identity || (!latest.markedUnread && !latest.ended)) {
             clearRetry();
             return;
           }
@@ -119,5 +122,5 @@ export function useTabRead(active: boolean, key: string, tab: Pick<TabEntry, "id
     };
 
     run(0);
-  }, [active, tab.status, tab.markedUnread, key, tab.id]);
+  }, [active, ended, tab.markedUnread, key, tab.id]);
 }

@@ -30,6 +30,10 @@ it("moves a Needs you ticket back to Working once its session is actively runnin
   expect(idle!.column).toBe("needs");
   const [waiting] = show(card([run(46, { status: "completed" })], [stopped]), [session("s46", "waiting")]).views;
   expect(waiting!.column).toBe("needs");
+  // Cut off, and about to go on by itself: at work.
+  const cutOff = session("s46", "waiting");
+  cutOff.tabs[0]!.goesOnAt = Date.now() + 60_000;
+  expect(show(card([run(46, { status: "completed" })], [stopped]), [cutOff]).views[0]!.headline).toEqual({ label: "Working", tone: "info" });
 });
 
 it("does not hide a chat that goes on after its ticket is over, nor an earlier run's that still wants something", () => {

@@ -18,7 +18,7 @@ import { useSessionSelector } from "@/lib/sessions";
 import { useErrorToasts } from "@/lib/errorToasts";
 import { closeRowTabTelling, RemoteTabMenuItems } from "@/components/session/TabMenu";
 import { cloudAgentLabel } from "@/lib/cloudAgentLabel";
-import { generatedPeerLabel, hasOwnTitle, isShellPeer, openRowTab, peerAgent, peerKind, peerLabel, peerShell, peerStateWords, peerStatus, tabNodeId, tabPanelId, useSessionSwarmTabFilter, useTabRow, visibleSessionStripTabs, type PeerTab, type TabRow } from "@/lib/sessionTabs";
+import { generatedPeerLabel, hasOwnTitle, isShellPeer, openRowTab, peerAgent, peerKind, peerLabel, peerShell, peerStateWords, peerShownStatus, tabNodeId, tabPanelId, useSessionSwarmTabFilter, useTabRow, visibleSessionStripTabs, type PeerTab, type TabRow } from "@/lib/sessionTabs";
 import { tabViewIn } from "@/lib/tabFront";
 import { landingIndex, moveTab, renamePeer } from "@/lib/tabActions";
 import { tabKey } from "@/lib/tabLayouts";
@@ -273,7 +273,7 @@ export function WorkspaceTabStrip({
   const describe = (tab: PeerTab) => {
     const label = peerLabel(tab, row.layout, harnessName);
     // "Needs attention" is a turn that stopped on a problem; "waiting for an answer" is one that asked.
-    const attention = tab.kind === "agent" && peerStatus(tab) === "waiting" && recoveryFromEvents(getTabLog(tab.sessionId, tab.id).events) != null;
+    const attention = tab.kind === "agent" && peerShownStatus(tab) === "waiting" && recoveryFromEvents(getTabLog(tab.sessionId, tab.id).events) != null;
     const state = peerStateWords(tab, attention);
     return { label, state, kind: peerKind(tab, harnessName), owner: several && tab.sessionId ? row.sessions.find((candidate) => candidate.id === tab.sessionId)?.title : undefined };
   };
@@ -319,7 +319,7 @@ export function WorkspaceTabStrip({
           const { label, state, kind, owner } = describe(tab);
           const isActive = tab.key === activeKey;
           const isEditing = editingTab?.key === tab.key;
-          const status = peerStatus(tab);
+          const status = peerShownStatus(tab);
           const exited = !!peerShell(tab)?.exited;
           const failedClose = closeFailed.has(tab.key);
           return (
@@ -479,7 +479,7 @@ function AllTabsMenu({ row, active, describe }: { row: TabRow; active: string | 
         <DropdownMenuLabel>Tabs in this workspace</DropdownMenuLabel>
         {row.tabs.map((tab) => {
           const { label, state, kind } = describe(tab);
-          const status = peerStatus(tab);
+          const status = peerShownStatus(tab);
           const pinwheel = status ? TAB_PINWHEEL[status] : undefined;
           return (
             <DropdownMenuItem key={tab.key} onSelect={() => openRowTab(row, tab)} aria-current={tab.key === active ? "true" : undefined} className={cn("items-start whitespace-normal", tab.key === active && "bg-veil-raised")}>

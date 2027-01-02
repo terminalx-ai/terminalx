@@ -43,6 +43,13 @@ export function buildMoveTargets(
   return options;
 }
 
+/** Where a bot runs, by the name its move destinations have: `runsOn` holds an id, never shown. */
+export function runsOnLabel(runsOn: string, targets: readonly Pick<MoveTargetOption, "destination" | "label">[]): string {
+  const label = targets.find((target) => target.destination === runsOn)?.label.trim();
+  if (label) return label;
+  return runsOn === "thisMac" ? "this computer" : runsOn.startsWith("cloud:") ? "a cloud workspace" : "another machine";
+}
+
 /** Formats bytes against a byte limit (e.g. "1.8 / 8.0 KB"). */
 export function formatBytesLimit(bytes: number, limit: number): string {
   const toKb = (n: number) => `${(Math.max(0, n) / 1024).toFixed(1)}`;

@@ -32,6 +32,7 @@ import {
   systemWakeGrace,
   type AttentionFocusTarget,
 } from "@/lib/attentionPolicy";
+import { noLongerWaits, onceKnown, unlessItGoesOn } from "@/lib/goesOnQuietly";
 import { playCoalescedTone, type CoalescedChimeOptions } from "@/lib/notificationAudio";
 import { islandTakes, startIsland } from "@/lib/islandLive";
 import { flashNotificationTarget } from "@/lib/paneFlash";
@@ -501,23 +502,39 @@ function noteCompleted(sessionId: string, tabId: string) {
   playSound("done");
 }
 
-/** Called for every tab status change; decides what, if anything, to raise. */
-export function noteStatusChange(session: SessionEntry, tab: TabEntry, prev: TabStatus, next: TabStatus) {
+/**
+ * Called for every tab status change; decides what, if anything, to raise.
+ * `asks`: it waits for an answer the agent asked for. Otherwise its turn may
+ * have been cut off, and the chat may go on without anybody.
+ */
+export function noteStatusChange(session: SessionEntry, tab: TabEntry, prev: TabStatus, next: TabStatus, asks = true) {
+  if (next !== "waiting") noLongerWaits(session.id, tab.id);
   let kind: AttentionKind | null = null;
   if (next === "waiting" && prev !== "waiting") kind = "waiting";
-  else if (next === "completed" && prev === "in_progress") kind = "done";
+  else if (next === "completed" && prev === "in_progress") kind = tab.turnFailed ? "failed" : "done";
   if (!kind) return;
   // Helpers report through their parent, not directly to the reader. This also
   // covers retry workers and verifier tabs, without waiting for run metadata.
   if (session.parent) return;
   // A duty's run tells its owner through its report (PRO-471): "nothing new" tells nobody, quiet hours hold the rest.
-  if (session.botDuty && kind === "done") return;
+  if (session.botDuty && kind !== "waiting") return;
   // A tab the reader muted raises nothing: no banner, no notice, no tone. Its row and the dock badge still show its state.
   if (isTabMuted(session, tab.id, getSessions().chatsPath)) return;
   if (kind === "done") {
     noteCompleted(session.id, tab.id);
     return;
   }
+  if (asks || tab.turnFailed) {
+    noLongerWaits(session.id, tab.id);
+    raiseAttention(session, tab, tab.turnFailed ? "failed" : kind);
+  } else unlessItGoesOn(session.id, tab.id, () => {
+    // By now the tab may say that its turn failed, which is another thing than waiting for an answer.
+    const now = getSessions().sessions.find((one) => one.id === session.id)?.tabs.find((one) => one.id === tab.id) ?? tab;
+    raiseAttention(session, now, now.turnFailed ? "failed" : "waiting");
+  });
+}
+
+function raiseAttention(session: SessionEntry, tab: TabEntry, kind: AttentionKind) {
   const { title, body } = summarise(session, tab, kind);
   if (kind === "waiting") noteNeedsReader(session.id, session.title);
   const onScreen = looking() && getSessions().selectedSessionId === session.id;
@@ -906,7 +923,20 @@ export function raiseCloudAttention({ kind, session, tab }: CloudAttention) {
 function onCloudSessions() {
   // Attention and badge counts deliberately use ALL live organizations, never the sidebar visibility projection.
   observeCloud ??= createCloudAttentionTracker();
-  for (const event of observeCloud(getCloudDashboard())) raiseCloudAttention(event);
+  for (const event of observeCloud(getCloudDashboard())) {
+    const { kind, session, tab } = event;
+    // A request is one, whatever else is known. Any other wait may be that of a chat about to go on by itself.
+    if (kind !== "waiting" || tab.requestIds.length || tab.from !== "live") {
+      raiseCloudAttention(event);
+      continue;
+    }
+    onceKnown(`${session.key}/${tab.tabId}`, () => {
+      const now = getCloudDashboard().find((other) => other.key === session.key)?.tabs.find((other) => other.tabId === tab.tabId);
+      if (now?.turnFailed) raiseCloudAttention({ ...event, kind: "failed" });
+      // Rather one call too many than none: also for a chat that is not known here any more.
+      else if (!now || now.status === "waiting") raiseCloudAttention(event);
+    });
+  }
 }
 
 // ---- sessions on paired machines (PRO-346)
@@ -920,9 +950,10 @@ export function raiseMachineAttention({ kind, session, tab }: MachineAttention) 
     return;
   }
   const agent = agentLabel(tab.harness);
-  const title = `TerminalX — ${agent} needs attention`;
+  const failed = kind === "failed";
+  const title = `TerminalX — ${agent} ${failed ? "hit a problem" : "needs attention"}`;
   const where = `${session.title} · ${session.machineName}`;
-  const body = `${where}. Open the session to review its pending request.`;
+  const body = `${where}. Open the session to review ${failed ? "the conversation" : "its pending request"}.`;
   if (kind === "waiting") noteNeedsReader(session.key, session.title);
   if (!looking()) {
     if (!sendsBanner()) return;
@@ -944,8 +975,8 @@ export function raiseMachineAttention({ kind, session, tab }: MachineAttention) 
     sessionId: session.key,
     tabId: tab.tabId,
     kind,
-    title: `${session.machineName} needs you`,
-    body: machineWaitText(session.title, tab.pendingApprovals),
+    title: failed ? `${agent} hit a problem on ${session.machineName}` : `${session.machineName} needs you`,
+    body: failed ? `Open ${session.title} to review the conversation.` : machineWaitText(session.title, tab.pendingApprovals),
     at: Date.now(),
     action: "open",
   };
@@ -962,7 +993,22 @@ export function machineWaitText(sessionTitle: string, pendingApprovals: number):
 function onMachineSessions() {
   observeMachines ??= createMachineAttentionTracker();
   // Off, the list is empty: the tracker forgets every tab, and turning it on again starts from what is known then.
-  for (const event of observeMachines(getMachineDashboard())) raiseMachineAttention(event);
+  for (const event of observeMachines(getMachineDashboard())) {
+    // An approval is asked of the person. Any other wait may be a turn that was cut off, and goes on by itself.
+    if (event.kind === "waiting" && !event.tab.pendingApprovals) holdMachineWait(event);
+    else raiseMachineAttention(event);
+  }
+}
+
+/** Say of a chat that waits what is known of it a moment later: that it waits, that it failed, or nothing, as it goes on by itself. */
+function holdMachineWait({ session: { key }, tab: { tabId } }: MachineAttention) {
+  onceKnown(`${key}/${tabId}`, () => {
+    const session = getMachineDashboard().find((one) => one.key === key);
+    const tab = session?.tabs.find((one) => one.tabId === tabId);
+    if (!session || !tab) return;
+    if (tab.status === "waiting") raiseMachineAttention({ kind: "waiting", session, tab });
+    else if (tab.turnFailed) raiseMachineAttention({ kind: "failed", session, tab });
+  });
 }
 
 /** Sessions that want the reader back: waiting, or finished and unread. */

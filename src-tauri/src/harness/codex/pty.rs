@@ -269,6 +269,11 @@ pub(crate) fn program() -> Option<PathBuf> {
     crate::binpath::resolve("codex")
 }
 
+/// How long `codex --help` may take.
+const PATIENCE: Duration = Duration::from_secs(5);
+/// Who left it unanswered.
+static SILENT: super::Silent = super::Silent::new();
+
 /// A resolved CLI admitted for an isolated session launch.
 pub struct Launcher {
     program: PathBuf,
@@ -279,13 +284,23 @@ impl Launcher {
         &self.program
     }
 
+    /// Asks Codex nothing it lately left unanswered: see [`Self::ask_ahead`].
     pub fn resolve() -> anyhow::Result<Self> {
         let program = program()
             .ok_or_else(|| anyhow::anyhow!("Codex is not installed. Install it and log in, then try again."))?;
-        Self::inspect(program, Duration::from_secs(5))
+        let patience = (!SILENT.lately(&program)).then_some(PATIENCE);
+        Self::inspect(program, patience)
     }
 
-    fn inspect(program: PathBuf, timeout: Duration) -> anyhow::Result<Self> {
+    /// Ask what [`Self::resolve`] has to know, before the admission is taken under which an agent is started and which
+    /// every other tab waits for. What was answered is kept, and so is, for a moment, that nothing was.
+    pub fn ask_ahead() {
+        let Some(program) = program() else { return };
+        let _ = Self::inspect(program, Some(PATIENCE));
+    }
+
+    /// With no `patience`, only what is known already.
+    fn inspect(program: PathBuf, patience: Option<Duration>) -> anyhow::Result<Self> {
         use std::collections::HashMap;
         use std::sync::LazyLock;
         use std::time::SystemTime;
@@ -312,9 +327,14 @@ impl Launcher {
             }
         }
 
-        let mut probe = crate::binpath::command_for(&program);
-        probe.arg("--help").env("PATH", crate::binpath::login_path()).env("NO_COLOR", "1");
-        let help = crate::git::output_within(probe, timeout).map_err(|error| {
+        let answer = patience.map_or(Err(crate::git::RunError::TimedOut), |patience| {
+            let mut probe = crate::binpath::command_for(&program);
+            probe.arg("--help").env("PATH", crate::binpath::login_path()).env("NO_COLOR", "1");
+            let answer = crate::git::output_within(probe, patience);
+            SILENT.note(&program, matches!(answer, Err(crate::git::RunError::TimedOut)));
+            answer
+        });
+        let help = answer.map_err(|error| {
             let reason = match error {
                 crate::git::RunError::TimedOut => "the help command timed out",
                 crate::git::RunError::Stopped => "the help command was stopped",
@@ -701,7 +721,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let program = help_program(directory.path(), "printf 'Usage: codex [OPTIONS]\nOptions:\n  --no-alt-screen\n'");
         for resume in [None, Some("saved-conversation")] {
-            let result = Launcher::inspect(program.clone(), Duration::from_secs(5))
+            let result = Launcher::inspect(program.clone(), Some(PATIENCE))
                 .map(|launcher| launcher.command(LaunchOptions { resume, model: "", effort: None, permission_mode: "bypassPermissions", added_dirs: &[], personality: None }));
             let error = result.expect_err("a CLI without isolation support must be rejected before building an agent command").to_string();
             assert!(error.contains("--no-daemon"));
@@ -714,7 +734,7 @@ mod tests {
     fn supported_codex_keeps_isolation_and_permissions_fresh_and_resumed() {
         let directory = tempfile::tempdir().unwrap();
         let program = help_program(directory.path(), "printf 'Options:\n  --no-daemon\n    Run without the shared background server.\n'");
-        let launcher = Launcher::inspect(program.clone(), Duration::from_secs(5)).unwrap();
+        let launcher = Launcher::inspect(program.clone(), Some(PATIENCE)).unwrap();
         for resume in [None, Some("saved-conversation")] {
             for mode in ["bypassPermissions", "manual", "plan"] {
                 let command = launcher.command(LaunchOptions { resume, model: "", effort: None, permission_mode: mode, added_dirs: &[], personality: None });
@@ -742,10 +762,10 @@ mod tests {
             let folder = directory.path().join(case.to_string());
             std::fs::create_dir(&folder).unwrap();
             let program = help_program(&folder, body);
-            let error = Launcher::inspect(program, timeout).err().expect("an unsuccessful probe must reject launch");
+            let error = Launcher::inspect(program, Some(timeout)).err().expect("an unsuccessful probe must reject launch");
             assert!(error.to_string().contains(reason), "{body}: {error}");
         }
-        let error = Launcher::inspect(directory.path().join("missing"), Duration::from_secs(5)).err().unwrap();
+        let error = Launcher::inspect(directory.path().join("missing"), Some(PATIENCE)).err().unwrap();
         assert!(error.to_string().contains("could not start"));
     }
 
@@ -759,12 +779,12 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let program = help_program(directory.path(), "printf '  --no-daemon\n'");
         let writer = std::fs::File::options().write(true).open(&program).unwrap();
-        let error = Launcher::inspect(program.clone(), Duration::from_secs(5)).err().expect("a CLI that cannot be run must reject launch");
+        let error = Launcher::inspect(program.clone(), Some(PATIENCE)).err().expect("a CLI that cannot be run must reject launch");
         assert!(error.to_string().contains("could not start"), "{error}");
         drop(writer);
         // A fork on another thread may have copied `writer` as well.
         run_once_not_busy(&program);
-        assert!(Launcher::inspect(program, Duration::from_secs(5)).is_ok());
+        assert!(Launcher::inspect(program, Some(PATIENCE)).is_ok());
     }
 
     #[cfg(unix)]
@@ -772,11 +792,11 @@ mod tests {
     fn replacing_codex_at_the_same_path_refreshes_its_capability() {
         let directory = tempfile::tempdir().unwrap();
         let program = help_program(directory.path(), "printf '  --no-alt-screen\n'");
-        assert!(Launcher::inspect(program.clone(), Duration::from_secs(5)).is_err());
+        assert!(Launcher::inspect(program.clone(), Some(PATIENCE)).is_err());
         help_program(directory.path(), "printf '  --no-daemon\n'");
-        assert!(Launcher::inspect(program.clone(), Duration::from_secs(5)).is_ok());
+        assert!(Launcher::inspect(program.clone(), Some(PATIENCE)).is_ok());
         help_program(directory.path(), "printf '  --no-alt-screen\n'");
-        assert!(Launcher::inspect(program, Duration::from_secs(5)).is_err());
+        assert!(Launcher::inspect(program, Some(PATIENCE)).is_err());
     }
 
     #[cfg(unix)]
@@ -789,9 +809,9 @@ mod tests {
             counter.display()
         );
         let program = help_program(directory.path(), &body);
-        assert!(Launcher::inspect(program.clone(), Duration::from_secs(5)).is_ok());
-        assert!(Launcher::inspect(program.clone(), Duration::from_secs(5)).is_ok());
-        assert!(Launcher::inspect(program.clone(), Duration::from_secs(5)).is_ok());
+        assert!(Launcher::inspect(program.clone(), Some(PATIENCE)).is_ok());
+        assert!(Launcher::inspect(program.clone(), Some(PATIENCE)).is_ok());
+        assert!(Launcher::inspect(program.clone(), Some(PATIENCE)).is_ok());
         let runs = std::fs::read_to_string(&counter).unwrap().lines().count();
         assert_eq!(runs, 1, "codex --help must be cached across repeated launches");
 
@@ -801,7 +821,7 @@ mod tests {
             counter.display()
         );
         help_program(directory.path(), &updated_body);
-        assert!(Launcher::inspect(program, Duration::from_secs(5)).is_ok());
+        assert!(Launcher::inspect(program, Some(PATIENCE)).is_ok());
         let runs_after_upgrade = std::fs::read_to_string(&counter).unwrap().lines().count();
         assert_eq!(runs_after_upgrade, 2, "upgraded binary must invalidate cache");
     }

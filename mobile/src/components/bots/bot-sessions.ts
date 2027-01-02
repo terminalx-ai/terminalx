@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Bot, BotChat, BotTeamLine, NeedsYouEntry } from "@mobile/data/bots";
+import { tabAsks } from "@mobile/data/goes-on";
 import type { HostApi, SessionSummary } from "@mobile/data/host-api";
 import { tabUnread } from "@mobile/data/session-list";
+import { sessionStatus } from "@terminalx/portable/sessionStatus";
 
 export type BotSessionOrigin =
   | "home"
@@ -87,16 +89,10 @@ function summaryState(summary: SessionSummary | undefined): {
   failed: boolean;
 } {
   if (!summary) return { running: false, unread: false, failed: false };
-  const running = summary.tabs.some((tab) => tab.status === "in_progress");
+  const running = summary.tabs.some((tab) => tabAsks(tab) === "working");
   const unread = summary.tabs.some(tabUnread);
-  const rowStatus = summary.rowStatus as { state?: string; status?: string; failed?: boolean } | undefined;
-  const failed = Boolean(
-    rowStatus?.failed ||
-      rowStatus?.state === "failed" ||
-      rowStatus?.state === "error" ||
-      rowStatus?.status === "failed" ||
-      rowStatus?.status === "error",
-  );
+  // The shared rule, as on every other row: a turn that ended in an error, until it is read or the next one starts.
+  const failed = !!summary.rowStatus && sessionStatus(summary.rowStatus).id === "turn_failed";
   return { running, unread, failed };
 }
 
@@ -300,7 +296,7 @@ function sessionsStatusKey(sessions: readonly SessionSummary[] | null | undefine
   if (!sessions?.length) return "";
   return sessions
     .filter((s) => s.kind !== "project")
-    .map((s) => `${s.id}:${s.tabs.map((t) => `${t.id}=${t.status}:${t.markedUnread ? 1 : 0}`).join(",")}`)
+    .map((s) => `${s.id}:${s.tabs.map((t) => `${t.id}=${t.status}:${tabAsks(t)}:${tabUnread(t) ? 1 : 0}`).join(",")}`)
     .sort()
     .join("|");
 }

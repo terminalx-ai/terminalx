@@ -481,6 +481,260 @@ fn reading_a_completed_tab_does_not_change_its_dashboard_order() {
     assert_eq!(rt.lock().unwrap().status, TabStatus::Idle);
 }
 
+/// A window that hears of a turn's end asks for the chat's name at once, and is sent the whole session as the index has
+/// it. Told before it was stored, the end was taken back by that: the chat said "Working" until its next turn.
+#[test]
+fn what_is_told_of_a_tab_is_in_the_index_by_then() {
+    let rig = Rig::new(json!({}));
+    let rt = rig.rt();
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let into = heard.clone();
+    rig.manager.sink.listen("tab_status", Box::new(move |payload| {
+        let told: Value = serde_json::from_str(payload).unwrap();
+        let tab = index::get(SESSION).unwrap().tab(TAB).unwrap().clone();
+        into.lock().unwrap().push((told["status"].clone(), json!(tab.status), told["turnFailed"] == true, tab.turn_failed()));
+    }));
+    rig.manager.set_status(&mut rt.lock().unwrap(), TabStatus::InProgress);
+    rig.manager.apply(&mut rt.lock().unwrap(), Payload::TurnCompleted { status: TurnStatus::Error, final_text: Some("The request was refused.".into()), usage: None, duration_ms: None, head: None, auth_failed: false, detail: None }, None);
+    rig.manager.mark_read(SESSION, TAB).unwrap();
+    rig.manager.set_status(&mut rt.lock().unwrap(), TabStatus::InProgress);
+    rig.manager.set_status(&mut rt.lock().unwrap(), TabStatus::Completed);
+    let heard = heard.lock().unwrap();
+    assert!(heard.len() >= 5, "{heard:?}");
+    for (told, stored, told_failed, stored_failed) in heard.iter() {
+        assert_eq!((told, told_failed), (stored, stored_failed), "{heard:?}");
+    }
+}
+
+/// A native or structured agent's turn that ends in an error leaves its tab `Completed`, as one that went well does.
+/// The row tells them apart until the chat is read or the next turn starts, after a restart too.
+#[test]
+fn a_failed_turn_is_told_on_the_row_until_it_is_read_or_the_next_one_starts() {
+    let rig = Rig::new(json!({}));
+    let rt = rig.rt();
+    let ends = |status| {
+        let mut rt = rt.lock().unwrap();
+        rig.manager.publish(&mut rt, Payload::UserMessage { author: None, bot: None, text: "Check the build".into(), images: Vec::new(), files: Vec::new(), baseline: None, queued: false, cwd: None }, None);
+        rig.manager.set_status(&mut rt, TabStatus::InProgress);
+        assert!(!index::get(SESSION).unwrap().tab(TAB).unwrap().turn_failed(), "a new turn takes it off");
+        rig.manager.publish(&mut rt, Payload::TurnCompleted { status, final_text: None, usage: None, duration_ms: None, head: None, auth_failed: false, detail: None }, None);
+        rig.manager.set_status(&mut rt, TabStatus::Completed);
+    };
+    let row = |manager: &SessionManager| {
+        let sessions = [index::get(SESSION).unwrap()];
+        row_status::select(&manager.row_statuses_among(&sessions, &sessions)[SESSION])["id"].clone()
+    };
+    ends(TurnStatus::Error);
+    assert_eq!(row(&rig.manager), "turn_failed");
+    // A runtime that has not opened the chat since: the index alone says it.
+    let later = SessionManager::new(
+        Arc::new(crate::sink::BroadcastSink::new(16)), Arc::new(crate::sink::NoObserver),
+        Arc::new(Host::new()), Arc::new(pty::Terminals::new()),
+        Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap(),
+    );
+    assert_eq!(row(&later), "turn_failed");
+    // Loaded without being read, as for a phone's look at its last lines; and as a warm start takes it over.
+    let loaded = later.runtime(SESSION, TAB).unwrap();
+    assert_eq!(row(&later), "turn_failed");
+    loaded.lock().unwrap().status = TabStatus::Completed;
+    assert_eq!(row(&later), "turn_failed");
+    later.mark_read(SESSION, TAB).unwrap();
+    assert_ne!(row(&later), "turn_failed");
+    ends(TurnStatus::Error);
+    assert_eq!(row(&rig.manager), "turn_failed");
+    rig.manager.mark_read(SESSION, TAB).unwrap();
+    assert_ne!(row(&rig.manager), "turn_failed");
+    assert!(!index::get(SESSION).unwrap().tab(TAB).unwrap().unknown.contains_key("turnFailed"), "nothing of it is left behind");
+    ends(TurnStatus::Error);
+    ends(TurnStatus::Ok);
+    assert_ne!(row(&rig.manager), "turn_failed");
+    // A person's stop is no failure.
+    ends(TurnStatus::Aborted);
+    assert_ne!(row(&rig.manager), "turn_failed");
+}
+
+/// The road an agent's own end takes: the warning it raises leaves the tab `Waiting`, with Retry in the chat. The row says
+/// that the turn failed all the same, until it is read, and after the runtime ended too.
+#[test]
+fn a_turn_that_ended_in_an_error_is_told_as_failed_the_way_agents_end_it() {
+    let rig = Rig::new(json!({}));
+    let rt = rig.rt();
+    let ends = |said: &str| {
+        let mut rt = rt.lock().unwrap();
+        rig.manager.apply(&mut rt, Payload::TurnStarted { model: None, provider_session_id: None, prompt_seq: None, started_by: None, initiating_prompt: None }, None);
+        rt.turn_open = true;
+        rig.manager.set_status(&mut rt, TabStatus::InProgress);
+        assert!(!index::get(SESSION).unwrap().tab(TAB).unwrap().turn_failed(), "a new turn takes it off");
+        rig.manager.apply(&mut rt, Payload::TurnCompleted { status: TurnStatus::Error, final_text: Some(said.into()), usage: None, duration_ms: None, head: None, auth_failed: false, detail: None }, None);
+    };
+    let row = |manager: &SessionManager| {
+        let sessions = [index::get(SESSION).unwrap()];
+        row_status::select(&manager.row_statuses_among(&sessions, &sessions)[SESSION])["id"].clone()
+    };
+    let tab = || { let tab = index::get(SESSION).unwrap().tab(TAB).unwrap().clone(); (tab.status, tab.turn_failed()) };
+
+    ends("The request was refused.");
+    assert_eq!(tab(), (TabStatus::Waiting, true));
+    assert_eq!(row(&rig.manager), "turn_failed");
+    assert_eq!(rt.lock().unwrap().recovery, Some(RecoveryKind::Failed), "Retry stays in the chat");
+
+    // Reading it takes it off the row, and the warning stays; an agent let go afterwards does not call the reader back.
+    rig.manager.mark_read(SESSION, TAB).unwrap();
+    assert_eq!(tab(), (TabStatus::Idle, false));
+    assert_ne!(row(&rig.manager), "turn_failed");
+    assert_ne!(row(&rig.manager), "needs_attention");
+    {
+        let mut rt = rt.lock().unwrap();
+        assert_eq!(rt.recovery, Some(RecoveryKind::Failed));
+        rig.manager.set_status(&mut rt, TabStatus::Waiting);
+        assert_eq!((rt.status, rt.recovery), (TabStatus::Idle, Some(RecoveryKind::Failed)));
+    }
+
+    // What the reader can mend is asked of them, not told as failed.
+    for said in ["Please run /login", "prompt is too long"] {
+        ends(said);
+        assert_eq!(tab(), (TabStatus::Waiting, false), "{said}");
+        assert_ne!(row(&rig.manager), "turn_failed", "{said}");
+    }
+
+    // One that ends without a word: the next start finds the tab as it was left.
+    ends("The request was refused.");
+    idle_orphaned_tabs();
+    assert_eq!(tab(), (TabStatus::Completed, true));
+
+    // An orderly end of the runtime is no reading of it.
+    ends("The request was refused.");
+    rig.manager.shutting_down.store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.manager.set_stopped_status(&mut rt.lock().unwrap());
+    assert_eq!(tab(), (TabStatus::Completed, true));
+    idle_orphaned_tabs();
+    let later = SessionManager::new(
+        Arc::new(crate::sink::BroadcastSink::new(16)), Arc::new(crate::sink::NoObserver),
+        Arc::new(Host::new()), Arc::new(pty::Terminals::new()),
+        Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap(),
+    );
+    assert_eq!(row(&later), "turn_failed");
+    later.mark_read(SESSION, TAB).unwrap();
+    assert_ne!(row(&later), "turn_failed");
+
+    // A person's Stop says that they have seen it.
+    rig.manager.shutting_down.store(false, std::sync::atomic::Ordering::SeqCst);
+    ends("The request was refused.");
+    rig.manager.set_stopped_status(&mut rt.lock().unwrap());
+    assert_eq!(tab(), (TabStatus::Idle, false));
+}
+
+/// Only the chat that is open would raise its warning again. The others would look as if nobody were needed.
+#[test]
+fn a_chat_that_needs_a_person_still_says_so_after_a_restart() {
+    let rig = Rig::new(json!({}));
+    let rt = rig.rt();
+    let needs_a_person = || {
+        let mut rt = rt.lock().unwrap();
+        rig.manager.apply(&mut rt, Payload::TurnStarted { model: None, provider_session_id: None, prompt_seq: None, started_by: None, initiating_prompt: None }, None);
+        rt.turn_open = true;
+        rig.manager.set_status(&mut rt, TabStatus::InProgress);
+        rig.manager.apply(&mut rt, Payload::TurnCompleted { status: TurnStatus::Error, final_text: Some("prompt is too long".into()), usage: None, duration_ms: None, head: None, auth_failed: false, detail: None }, None);
+        drop(rt);
+        index::update_tab(SESSION, TAB, |tab| { tab.set_goes_on_at(Some(1)); Ok(()) }).unwrap();
+    };
+    let tab = || { let tab = index::get(SESSION).unwrap().tab(TAB).unwrap().clone(); (tab.status, tab.goes_on_at()) };
+    let restart = || (idle_orphaned_tabs_except(&Default::default(), &Default::default()), SessionManager::new(
+        Arc::new(crate::sink::BroadcastSink::new(64)), Arc::new(crate::sink::NoObserver),
+        Arc::new(Host::new()), Arc::new(pty::Terminals::new()),
+        Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap(),
+    ));
+    let this = || vec![(SESSION.to_string(), TAB.to_string())];
+    needs_a_person();
+    assert_eq!(tab(), (TabStatus::Waiting, Some(1)));
+
+    // Twice: the runtime may end again before it has looked.
+    restart();
+    let (left, later) = restart();
+    assert_eq!((left.clone(), tab()), (this(), (TabStatus::Waiting, None)), "and nothing of the old timer is left");
+    let times = || { let session = index::get(SESSION).unwrap(); (session.modified.clone(), session.tab(TAB).unwrap().modified.clone()) };
+    let before = times();
+    std::thread::sleep(Duration::from_millis(5));
+    later.settle_left_waiting(&left);
+    assert_eq!(tab(), (TabStatus::Waiting, None));
+    assert_eq!(times(), before, "a restart is nothing done in the chat");
+    let warned = {
+        let rt = later.runtime(SESSION, TAB).unwrap();
+        let rt = rt.lock().unwrap();
+        (rt.status, rt.recovery)
+    };
+    assert_eq!(warned, (TabStatus::Waiting, Some(RecoveryKind::ContextLimit)));
+
+    // A tab the runtime handed over is none of this.
+    assert!(idle_orphaned_tabs_except(&this().into_iter().collect(), &Default::default()).is_empty());
+
+    // Work an automation reports on is over, and an archived chat calls nobody.
+    let change = |change: fn(&mut index::SessionEntry)| index::update_session(SESSION, |session| { change(session); Ok(()) }).unwrap();
+    change(|session| session.automation = Some(index::AutomationRef { id: "a".into(), name: "Nightly".into(), run_id: "r".into(), run_number: 1 }));
+    assert_eq!((restart().0, tab()), (Vec::new(), (TabStatus::Idle, None)));
+    change(|session| { session.automation = None; session.archived = true; session.tabs[0].status = TabStatus::Waiting; });
+    assert_eq!((restart().0, tab()), (Vec::new(), (TabStatus::Idle, None)));
+    change(|session| session.archived = false);
+
+    // One whose log says that nothing is owed is idle, once somebody has looked.
+    {
+        let mut rt = rt.lock().unwrap();
+        rig.manager.apply(&mut rt, Payload::TurnStarted { model: None, provider_session_id: None, prompt_seq: None, started_by: None, initiating_prompt: None }, None);
+        rt.turn_open = true;
+        rig.manager.apply(&mut rt, Payload::TurnCompleted { status: TurnStatus::Ok, final_text: Some("Done.".into()), usage: None, duration_ms: None, head: None, auth_failed: false, detail: None }, None);
+    }
+    change(|session| session.tabs[0].status = TabStatus::Waiting);
+    let (left, later) = restart();
+    assert_eq!((left.clone(), tab().0), (this(), TabStatus::Waiting));
+    later.settle_left_waiting(&left);
+    assert_eq!(tab(), (TabStatus::Idle, None));
+
+    // A question whose agent is gone cannot be answered: the chat is idle, and opening it says what became of it.
+    rig.manager.publish(&mut rt.lock().unwrap(), Payload::TurnStarted { model: None, provider_session_id: None, prompt_seq: None, started_by: None, initiating_prompt: None }, None);
+    rig.manager.publish(&mut rt.lock().unwrap(), Payload::QuestionsAsked { request_id: "q1".into(), tool_use_id: "t1".into(), questions: Vec::new() }, None);
+    change(|session| session.tabs[0].status = TabStatus::Waiting);
+    let (left, later) = restart();
+    later.settle_left_waiting(&left);
+    assert_eq!(tab(), (TabStatus::Idle, None));
+
+    // What a person has put away stays away.
+    needs_a_person();
+    change(|session| session.tabs[0].status = TabStatus::Idle);
+    assert!(restart().0.is_empty());
+}
+
+#[test]
+fn a_usage_limit_stands_on_the_tab_until_a_turn_starts_and_reading_does_not_take_it_off() {
+    let rig = Rig::new(json!({}));
+    let rt = rig.rt();
+    let publish = |payload| { rig.manager.publish(&mut rt.lock().unwrap(), payload, None); };
+    let limit = || index::get(SESSION).unwrap().tab(TAB).unwrap().usage_limit();
+    let ended = |status, text: Option<&str>| Payload::TurnCompleted { status, final_text: text.map(String::from), usage: None, duration_ms: None, head: None, auth_failed: false, detail: None };
+    let asked = || Payload::UserMessage { author: None, bot: None, text: "Check the build".into(), images: Vec::new(), files: Vec::new(), baseline: None, queued: false, cwd: None };
+    let resets = chrono::Utc::now().timestamp_millis() + 3_600_000;
+    let reported = |status: &str| Payload::RateLimited { status: Some(status.into()), resets_at: Some(resets as u64), window: Some("five_hour".into()), message: None };
+    // A warning ends nothing.
+    publish(reported("allowed_warning"));
+    assert_eq!(limit(), None);
+    publish(reported("rejected"));
+    // The turn's end names the limit again, without the time.
+    publish(ended(TurnStatus::Error, Some("You've hit your usage limit")));
+    rig.manager.set_status(&mut rt.lock().unwrap(), TabStatus::Completed);
+    let stopped = Some(index::UsageLimit { resets_at_ms: Some(resets) });
+    assert_eq!(limit(), stopped);
+    rig.manager.mark_read(SESSION, TAB).unwrap();
+    assert_eq!(limit(), stopped, "it is still stopped once that was read");
+    publish(asked());
+    assert_eq!(limit(), None);
+    // One whose provider names no time.
+    publish(ended(TurnStatus::Error, Some("You've hit your usage limit")));
+    assert_eq!(limit(), Some(index::UsageLimit { resets_at_ms: None }));
+    // Any other failure is none, and neither is a turn that works.
+    publish(asked());
+    publish(ended(TurnStatus::Error, Some("the agent crashed")));
+    assert_eq!(limit(), None);
+}
+
 #[test]
 fn unread_bulk_and_single_noops_do_not_load_cold_transcripts() {
     let rig = Rig::new(json!({}));

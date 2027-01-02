@@ -4,25 +4,33 @@
 //! stop it as one that waits for a usage limit to reset ([`super`]).
 //!
 //! What keeps that safe:
-//! - Only a turn the owner of this computer started goes on. While it runs it
-//!   has a mark on disk ([`AutoResumeWorker::note_own_turn`]). Its end, a stop,
-//!   another account and anybody else's input take the mark away; the end of
-//!   the runtime does not.
+//! - A turn goes on in the name of the one person who asked for it, and only
+//!   while that person may still ask for it here ([`super::owner`]). While it
+//!   runs it has a mark on disk that says whose it is
+//!   ([`AutoResumeWorker::note_turn`]). Its end, a stop, another account and
+//!   anybody else's input take the mark away; the end of the runtime does not.
+//! - Whoever may stop the agent may stop this: Stop takes the timer with it.
+//! - Two computers never go on with one turn. The mark is on the computer
+//!   whose runtime ran the agent and nowhere else, it is taken once, and a
+//!   session that was handed to another computer takes no message here.
 //! - Work that an automation, a run or a bot's own duty reports on does not:
 //!   it counts as failed by then. Nor does a paused bot's.
 //! - After a restart the mark is not enough: the transcript must show that the
-//!   turn never ended ([`left_open`]).
+//!   turn never ended ([`left_open`]), and the agent must have had its message
+//!   (`unsent::took`): into an empty conversation "go on" does nothing, and
+//!   the work looks finished.
 //! - The agent is told what happened, and which calls had started without a
 //!   result ([`prompt`]). Nothing is run again on its behalf.
 //! - A turn that ends well starts the count anew. After three tries in a row
 //!   that did not, it is a person's.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use super::owner::{OtherTurn, TurnOwner};
 use super::{entry_key, now_epoch_ms, ArmAutoResumeRequest, AutoResumeEntry, AutoResumeStatus, AutoResumeWorker, AUTO_RESUME_PROMPT, MAX_AUTO_RESUMES_PER_WINDOW, RESET_SKEW_BUFFER_MS};
 use crate::events::{AgentEvent, Payload, TurnStatus};
 use crate::recovery::RecoveryKind;
@@ -77,8 +85,12 @@ pub fn connection_lost(payload: &Payload) -> bool {
     })
 }
 
-fn named(name: &str, title: Option<&str>) -> String {
-    let said = title.map(str::trim).filter(|title| !title.is_empty()).unwrap_or(name);
+fn named(name: &str, title: Option<&str>, input: &serde_json::Value) -> String {
+    let title = title.map(str::trim).filter(|title| !title.is_empty()).map(str::to_owned);
+    // Native Codex's own word for a command says nothing beside the command.
+    // In a window's chat the command is all there is of the input.
+    let command = || input["command"].as_str().or(input.as_str()).filter(|_| name == "commandExecution").map(str::to_owned);
+    let said = title.or_else(command).unwrap_or_else(|| crate::harness::claude::mapper::tool_title(name, input));
     let line = crate::recovery::redact(said.lines().next().unwrap_or(name));
     if line.chars().count() <= NAME_CHARS { return line; }
     line.chars().take(NAME_CHARS - 1).chain(std::iter::once('…')).collect()
@@ -87,16 +99,76 @@ fn named(name: &str, title: Option<&str>) -> String {
 /// Why a session does not go on by itself after a person stopped all agents.
 pub const ALL_STOPPED: &str = "all_stopped";
 
-/// The calls of the last turn that have no result, the first one first.
-pub fn unfinished(events: &[AgentEvent]) -> Vec<String> {
-    let mut open: Vec<(&str, String)> = Vec::new();
+/// Whether a card with this `input` stands before anything of its call has run. Codex also asks in the middle of one:
+/// to run a command again outside the sandbox that stopped it, for a network address, or for a program it starts. The
+/// two fields and the sentence are taken from the text of its program (0.180) and were never recorded.
+fn asks_before_it_runs(input: &serde_json::Value) -> bool {
+    input["approvalId"].is_null() && input["networkApprovalContext"].is_null() && input["reason"] != "command failed; retry without sandbox?"
+}
+
+/// The message a turn answers, where `event` begins one: a turn begins with its message, or says which queued one it
+/// answers. Said again of the same, it goes on.
+fn begins(event: &AgentEvent) -> Option<u64> {
+    match &event.payload {
+        _ if event.subagent.is_some() => None,
+        Payload::UserMessage { queued: false, .. } => Some(event.seq),
+        Payload::TurnStarted { prompt_seq, .. } => *prompt_seq,
+        _ => None,
+    }
+}
+
+/// The calls of the last turn that wait for somebody's permission at the end of `events`. Whoever opens the transcript
+/// after the runtime ended notes such a card as lapsed, with its call: it still waited when the agent ended. One that
+/// the agent's own terminal took over, where it may be given, lapsed without naming a call.
+pub fn asking(events: &[AgentEvent]) -> HashSet<String> {
+    let mut open: HashMap<&str, &str> = HashMap::new();
+    let mut answers = None;
     for event in events {
+        let message = begins(event);
+        if message.is_some() && message != answers { (answers, open) = (message, HashMap::new()); }
         match &event.payload {
-            Payload::UserMessage { queued: false, .. } if event.subagent.is_none() => open.clear(),
-            Payload::ToolCallStarted { call_id, name, title, .. } => open.push((call_id, named(name, title.as_deref()))),
-            Payload::ToolCallCompleted { call_id, .. } => open.retain(|(id, _)| id != call_id),
+            Payload::PermissionDecided { label, tool_use_id: Some(_), .. } if label == "Lapsed" => {}
+            Payload::PermissionRequested { request_id, tool_use_id, input, .. } if asks_before_it_runs(input) => { open.insert(request_id, tool_use_id); }
+            Payload::PermissionRequested { request_id, .. } => { open.remove(request_id.as_str()); }
+            Payload::PermissionDecided { request_id, .. } => { open.remove(request_id.as_str()); }
             _ => {}
         }
+    }
+    open.into_values().filter(|call| !call.is_empty()).map(str::to_owned).collect()
+}
+
+/// The calls of the last turn that have no result, the first one first, each once and as it was last told in full. Not those
+/// that certainly never ran: their permission was refused, or still waited for ([`asking`]) when the agent ended.
+pub fn unfinished(events: &[AgentEvent], asking: &HashSet<String>) -> Vec<String> {
+    let mut open: Vec<(&str, String)> = Vec::new();
+    let waiting = || asking.iter().map(String::as_str).collect::<HashSet<&str>>();
+    let mut over = waiting();
+    let mut cards: HashMap<&str, &str> = HashMap::new();
+    let mut answers = None;
+    for event in events {
+        let message = begins(event);
+        if message.is_some() && message != answers {
+            // An agent may count its calls anew in each turn.
+            (answers, open, over) = (message, Vec::new(), waiting());
+        }
+        match &event.payload {
+            Payload::ToolCallStarted { call_id, name, title, input, .. } if !over.contains(call_id.as_str()) => {
+                let name = named(name, title.as_deref(), input);
+                match open.iter_mut().find(|(id, _)| id == call_id) {
+                    Some(told) if input.as_object().is_none_or(|input| !input.is_empty()) => told.1 = name,
+                    Some(_) => {}
+                    None => open.push((call_id, name)),
+                }
+            }
+            Payload::ToolCallCompleted { call_id, .. } => { over.insert(call_id); }
+            Payload::PermissionRequested { request_id, tool_use_id, input, .. } if asks_before_it_runs(input) => { cards.insert(request_id, tool_use_id); }
+            Payload::PermissionRequested { request_id, .. } => { cards.remove(request_id.as_str()); }
+            Payload::PermissionDecided { request_id, allowed: false, label, .. } if label != "Lapsed" => {
+                if let Some(call) = cards.get(request_id.as_str()).copied().filter(|call| !call.is_empty()) { over.insert(call); }
+            }
+            _ => {}
+        }
+        open.retain(|(id, _)| !over.contains(id));
     }
     open.into_iter().map(|(_, name)| name).collect()
 }
@@ -105,8 +177,8 @@ pub fn unfinished(events: &[AgentEvent]) -> Vec<String> {
 /// `since`: its unfinished calls when nothing ended it, `None` when it ended,
 /// waits for the person's own answer, or was cut off too long ago. An end as
 /// stopped is the runtime's own on its way out: one a person asked for took
-/// the mark away.
-pub fn left_open(events: &[AgentEvent], since: u64, now_ms: i64) -> Option<Vec<String>> {
+/// the mark away. `asking`: see [`unfinished`].
+pub fn left_open(events: &[AgentEvent], since: u64, now_ms: i64, asking: &HashSet<String>) -> Option<Vec<String>> {
     let own = || events.iter().filter(|event| event.subagent.is_none() && event.seq >= since);
     if own().any(|event| matches!(event.payload, Payload::TurnCompleted { status: TurnStatus::Ok | TurnStatus::Error, .. })) { return None; }
     let last = events.last().filter(|event| event.seq >= since)?;
@@ -122,23 +194,40 @@ pub fn left_open(events: &[AgentEvent], since: u64, now_ms: i64) -> Option<Vec<S
             _ => {}
         }
     }
-    asked.is_empty().then(|| unfinished(events))
+    asked.is_empty().then(|| unfinished(events, asking))
 }
 
 /// What the agent is sent: that it was cut off, by what, and what may have
 /// happened without it hearing of it.
 pub fn prompt(entry: &AutoResumeEntry) -> String {
     let Some(cut_off) = &entry.cut_off else { return AUTO_RESUME_PROMPT.to_string() };
-    let what = match cut_off.cause {
-        Cause::Disconnected => "The connection was lost in the middle of your last turn, and TerminalX sends this by itself.",
-        Cause::Restarted => "TerminalX was restarted in the middle of your last turn, and sends this by itself.",
-    };
+    let what = what_happened(cut_off.cause);
     if cut_off.unfinished.is_empty() {
         return format!("{what} {AUTO_RESUME_PROMPT} If you had started something whose result you have not seen, look at what it did before you do it again.");
     }
     let mut calls: Vec<String> = cut_off.unfinished.iter().take(NAMED).map(|call| format!("- {call}")).collect();
     if cut_off.unfinished.len() > NAMED { calls.push(format!("- and {} more", cut_off.unfinished.len() - NAMED)); }
-    format!("{what} {AUTO_RESUME_PROMPT}\n\nThese had started, and how they ended is not known. They may have run to the end. Look at what each one did before you run it again:\n{}", calls.join("\n"))
+    format!("{what} {AUTO_RESUME_PROMPT}\n\nThese had started, and how they ended is not known. They may have run to the end, or not at all. Look at what each one did before you run it again:\n{}", calls.join("\n"))
+}
+
+/// Whether `text` is what a session was sent to go on ([`prompt`]), and nobody's own words.
+pub fn own_words(text: &str) -> bool {
+    text.starts_with(AUTO_RESUME_PROMPT) || [Cause::Disconnected, Cause::Restarted].iter().any(|cause| text.starts_with(what_happened(*cause)))
+}
+
+fn what_happened(cause: Cause) -> &'static str {
+    match cause {
+        Cause::Disconnected => "The connection was lost in the middle of your last turn, and TerminalX sends this by itself.",
+        Cause::Restarted => "TerminalX was restarted in the middle of your last turn, and sends this by itself.",
+    }
+}
+
+/// The tabs whose turn ran when the runtime before this one ended, and which may go on: read before this one has a
+/// worker of its own.
+pub fn marked() -> HashSet<(String, String)> {
+    let Some(state) = crate::store::root().ok().and_then(|root| super::load_persisted(&root.join(super::STORE_FILE))) else { return HashSet::new() };
+    // One marked as two people's is nobody's to go on with ([`AutoResumeWorker::take_cut_off_turns`]).
+    state.left_over.iter().filter(|key| !(state.own_turns.contains_key(*key) && state.other_turns.contains_key(*key))).filter_map(|key| key.split_once('\0').map(|(session, tab)| (session.to_string(), tab.to_string()))).collect()
 }
 
 /// Whether a turn that was cut off goes on is being looked at, until this is dropped.
@@ -156,6 +245,18 @@ impl Drop for Deciding {
         }
         drop(state);
         self.worker.wake.notify_all();
+    }
+}
+
+impl AutoResumeEntry {
+    /// The timer ended, and only a person can go on from here. Not one that ended because somebody wrote, the agent
+    /// went on without it, or its tab was stopped.
+    pub fn gave_up(&self) -> bool {
+        match self.status {
+            AutoResumeStatus::Exhausted | AutoResumeStatus::Failed => true,
+            AutoResumeStatus::Cancelled => matches!(self.cancel_reason.as_deref(), Some("user_cancelled" | "restart_requires_confirmation")),
+            _ => false,
+        }
     }
 }
 
@@ -185,6 +286,14 @@ impl AutoResumeWorker {
             || state.entries.get(&key).is_some_and(|entry| entry.cut_off.is_some() && (entry.status.is_pending() || entry.status == AutoResumeStatus::Dispatching))
     }
 
+    /// [`Self::cut_off_goes_on`], or it is still open since the start whether it does: reading the log of such a chat
+    /// says already that it waits, before its timer is set. Until then it wants nobody.
+    pub fn may_yet_go_on(&self, session_id: &str, tab_id: &str) -> bool {
+        // Let go of before the other question, which takes the same lock.
+        let open = self.state.lock().unwrap_or_else(|e| e.into_inner()).left_over.contains(&entry_key(session_id, tab_id));
+        open || self.cut_off_goes_on(session_id, tab_id)
+    }
+
     /// Have a session go on with a turn that was cut off, after a pause that
     /// grows with each try that did not help. `place` keeps the sessions of
     /// one restart apart. Fenced like [`Self::arm_if_revision`].
@@ -208,14 +317,32 @@ impl AutoResumeWorker {
 
     /// A turn the owner of this computer started, with the message `seq`, runs
     /// in this tab. Written by the background loop: the send does not wait.
-    pub fn note_own_turn(&self, session_id: &str, tab_id: &str, seq: u64) {
+    pub fn note_own_turn(&self, session_id: &str, tab_id: &str, seq: u64) { self.note_turn(session_id, tab_id, seq, &TurnOwner::Here); }
+
+    /// [`Self::note_own_turn`], of the turn `owner` asked for. A tab has one
+    /// turn, so one mark: a guest's, which is not kept, still takes the place
+    /// of the one before.
+    pub fn note_turn(&self, session_id: &str, tab_id: &str, seq: u64, owner: &TurnOwner) {
+        let key = entry_key(session_id, tab_id);
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         // Asked with the lock held, or one that begins just then would be noted after all others were taken.
         if self.all_stopped.load(Ordering::SeqCst) { return; }
-        state.own_turns.insert(entry_key(session_id, tab_id), seq);
+        state.own_turns.remove(&key);
+        state.other_turns.remove(&key);
+        if matches!(owner, TurnOwner::Here) { state.own_turns.insert(key.clone(), seq); }
+        else if let Some(turn) = OtherTurn::of(seq, owner) { state.other_turns.insert(key.clone(), turn); }
         state.marks_unsaved = true;
+        // Another message than the one it went on with: the tries that did not help were for that one. Not where this
+        // is such a try itself. Those after a usage limit count for the limit, whatever is sent meanwhile.
+        let over = !state.self_dispatching.contains_key(&key)
+            && state.entries.get(&key).is_some_and(|entry| entry.cut_off.is_some() && !entry.status.is_pending() && entry.status != AutoResumeStatus::Dispatching);
+        let forgotten = if over { state.entries.remove(&key) } else { None };
         drop(state);
         self.wake.notify_all();
+        if let Some(mut entry) = forgotten {
+            entry.updated_at_ms = now_epoch_ms();
+            self.emit("cleared", &entry);
+        }
     }
 
     /// The turn is over, or no longer only the owner's. `at_once`: somebody
@@ -226,7 +353,8 @@ impl AutoResumeWorker {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let key = entry_key(session_id, tab_id);
             state.left_over.remove(&key);
-            if state.own_turns.remove(&key).is_none() { return; }
+            let (own, other) = (state.own_turns.remove(&key), state.other_turns.remove(&key));
+            if own.is_none() && other.is_none() { return; }
             state.marks_unsaved = true;
         }
         if at_once { self.save_marks(); }
@@ -253,7 +381,9 @@ impl AutoResumeWorker {
         let mut stopped = std::collections::BTreeSet::new();
         let (rev, snapshot) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let working: Vec<String> = state.own_turns.drain().map(|(key, _)| key).collect();
+            let (own, other) = (std::mem::take(&mut state.own_turns), std::mem::take(&mut state.other_turns));
+            let working: Vec<String> = own.into_keys().chain(other.into_keys()).collect();
+            state.left_over.clear();
             state.marks_unsaved = false;
             for (key, entry) in state.entries.iter_mut() {
                 if !entry.status.is_pending() && entry.status != AutoResumeStatus::Dispatching { continue; }
@@ -303,17 +433,25 @@ impl AutoResumeWorker {
     /// are none of `kept`, which it handed over: each once, so that one that
     /// ends this runtime as well is not taken up for ever. Each counts as one
     /// that may go on until [`Self::settled`] is told of it.
-    pub fn take_cut_off_turns(&self, kept: impl Fn(&str, &str) -> bool) -> Vec<(String, String, u64)> {
-        let taken: BTreeMap<String, u64> = {
+    pub fn take_cut_off_turns(&self, kept: impl Fn(&str, &str) -> bool) -> Vec<(String, String, u64, TurnOwner)> {
+        let taken: BTreeMap<String, (u64, TurnOwner)> = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let gone: Vec<String> = state.own_turns.keys().filter(|key| key.split_once('\0').is_none_or(|(session, tab)| !kept(session, tab))).cloned().collect();
+            let gone: Vec<String> = state.own_turns.keys().chain(state.other_turns.keys()).filter(|key| key.split_once('\0').is_none_or(|(session, tab)| !kept(session, tab))).cloned().collect();
             state.marks_unsaved |= !gone.is_empty();
             // The turns that were handed over run: nothing is to be settled about them.
             state.left_over.retain(|key| gone.contains(key));
-            gone.into_iter().filter_map(|key| state.own_turns.remove(&key).map(|seq| (key, seq))).collect()
+            gone.into_iter().filter_map(|key| {
+                let turn = match (state.own_turns.remove(&key), state.other_turns.remove(&key)) {
+                    (Some(seq), None) => (seq, TurnOwner::Here),
+                    (None, Some(turn)) => (turn.seq, turn.into_owner()),
+                    // Marked as two people's, by a version that knows one of the marks only: nobody's, and nobody waits for it.
+                    _ => { state.left_over.remove(&key); return None; }
+                };
+                Some((key, turn))
+            }).collect()
         };
         self.save_marks();
-        taken.into_iter().filter_map(|(key, seq)| key.split_once('\0').map(|(session, tab)| (session.to_string(), tab.to_string(), seq))).collect()
+        taken.into_iter().filter_map(|(key, (seq, owner))| key.split_once('\0').map(|(session, tab)| (session.to_string(), tab.to_string(), seq, owner))).collect()
     }
 
     /// Whether a turn that was cut off goes on now or does not is decided:

@@ -62,7 +62,14 @@ pub(super) enum Restart {
 /// anything else there came from its agent.
 fn the_apps_own(payload: &Value) -> bool {
     match payload["type"].as_str() {
+        // The size of the model's context and its settings are told by the CLI's status line before any prompt.
         Some("status" | "recovery" | "error" | "settings_changed" | "context_window_changed" | "prompt_withdrawn") => true,
+        // What the app notes beside a turn: where its files stood, what waits for it, and what held the message up.
+        Some("turn_checkpoint" | "held_queue" | "input_occupied") => true,
+        // The provider's no, which leaves the message unanswered.
+        Some("rate_limited") => true,
+        // Of nobody's message: a chat over pipes says it as soon as its agent is up.
+        Some("turn_started") => payload["promptSeq"].is_null() && payload["startedBy"].is_null(),
         // A CLI that exits with a turn open has the turn closed for it.
         Some("turn_completed") => payload["status"].as_str() != Some("ok"),
         _ => false,
@@ -170,6 +177,246 @@ pub(super) fn said_in(log: &Path, conversation: Option<&str>) -> Said {
         }
     }
     said
+}
+
+/// Whether the agent had a message when its turn was cut off ([`took`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Took {
+    /// It is known that it had it.
+    Yes,
+    /// It is known that it never had it, and "Resend last prompt" sends this one.
+    Never,
+    /// Neither is known.
+    Unknown,
+    /// The conversation it was sent into is gone.
+    Gone,
+}
+
+/// What a person is asked where a turn that was cut off does not go on ([`SessionManager::asks_instead`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Instead {
+    pub kind: RecoveryKind,
+    source: crate::recovery_log::Source,
+    /// The message native Codex certainly never had.
+    never: Option<u64>,
+}
+
+impl Instead {
+    /// Whether the message arrived could not be found out.
+    pub(super) const UNKNOWN: Self = Self { kind: RecoveryKind::DeliveryUnconfirmed, source: crate::recovery_log::Source::Delivery, never: None };
+}
+
+/// The message `seq` in `events`, or the last one that was sent.
+fn message_of(events: &[AgentEvent], seq: Option<u64>) -> Option<&AgentEvent> {
+    events.iter().rev().find(|event| event.subagent.is_none() && matches!(event.payload, Payload::UserMessage { .. }) && seq.is_none_or(|seq| event.seq == seq))
+}
+
+/// Whether anything in `events` can only come from an agent that had the message `seq`. A queued one is told by its
+/// number alone: what else the agent says may be about the turn before. A turn that starts without a number is no sign:
+/// a chat over pipes says that when its agent is up, before it has read a word. Nor is what a subagent says or a call
+/// that ends: both may have been left running by the turn before. One that was
+/// received inside the prompt of an earlier message arrived. One that a later message stands for, because it was sent
+/// again, arrived with that one or not at all.
+fn shows_it_had(events: &[AgentEvent], seq: u64) -> bool {
+    let queued = events.iter().any(|event| event.seq == seq && matches!(event.payload, Payload::UserMessage { queued: true, .. }));
+    events.iter().filter(|event| event.seq > seq && event.subagent.is_none()).any(|event| match &event.payload {
+        Payload::PromptAbsorbed { prompt_seq } | Payload::PromptReplaced { prompt_seq } | Payload::PromptChanged { prompt_seq, .. }
+        | Payload::TurnStarted { prompt_seq: Some(prompt_seq), .. } => *prompt_seq == seq,
+        Payload::PromptJoined { prompt_seq, into_seq } => *prompt_seq == seq && (*into_seq < seq || shows_it_had(events, *into_seq)),
+        Payload::AssistantText { .. } | Payload::Reasoning { .. } | Payload::ToolCallStarted { .. } | Payload::SubagentStarted { .. }
+        | Payload::PermissionRequested { .. } | Payload::QuestionsAsked { .. } => !queued,
+        _ => false,
+    })
+}
+
+/// The end of the file an agent keeps of its conversation, and where in the file it begins.
+fn record_end(record: &Path) -> Option<(Vec<u8>, u64)> {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 2 * 1024 * 1024;
+    let mut file = std::fs::File::open(record).ok()?;
+    let from = file.metadata().ok()?.len().saturating_sub(TAIL);
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    Some((bytes, from))
+}
+
+/// Whether `record` ends with a turn that is complete and began at `at` or later: the agent outlived its runtime and
+/// did the work. Not one that ended on an error.
+fn ends_complete(record: &Path, codex: bool, at: &str) -> bool {
+    let time = |text: &str| chrono::DateTime::parse_from_rfc3339(text).ok();
+    let (Some((bytes, _)), Some(at)) = (record_end(record), time(at)) else { return false };
+    let none = std::collections::HashSet::new();
+    let mut complete = false;
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line) else { continue };
+        if value["timestamp"].as_str().and_then(time).is_none_or(|written| written < at) || value["isSidechain"] == true { continue; }
+        let mut said = Vec::new();
+        let mark = if codex { codex::rollout::decode_marked(line, &none, &mut said) } else { claude::transcript::decode_marked(line, &none, &mut said) };
+        if mark == Some(tui::TurnMark::Opened) || said.iter().any(|payload| matches!(payload, Payload::UserMessage { .. })) { complete = false; }
+        complete |= if codex { value["payload"]["type"] == "task_complete" && value["payload"]["last_agent_message"].is_string() }
+            else { value["message"]["stop_reason"] == "end_turn" && value["isApiErrorMessage"] != true };
+    }
+    complete
+}
+
+/// The file `tab`'s agent keeps of its conversation, where it is one this app reads and is there.
+fn record_of(tab: &TabEntry, cwd: &str) -> Option<PathBuf> {
+    if !matches!(tab.harness.as_str(), "claude" | "codex") { return None; }
+    let own = crate::continuation::resolve(cwd, tab).filter(|path| path.is_file());
+    own.or_else(|| codex::home::find_rollout(&codex::home::native_root_if_made()?, tab.provider_session_id.as_deref().filter(|_| tab.harness == "codex")?))
+}
+
+/// Look for the conversation of `tab`, which has no name yet: a chat learns it only with its agent's first sign of life,
+/// and the agent may have had the message before that. It is the one in the folder of the chat that no other chat has and
+/// that begins with a message of this one, word for word and written when it was sent. The chat goes on in what is found
+/// here, so it must not be another's: `None` also where there are two, and where another chat sent the same.
+fn unnamed(session_id: &str, tab: &TabEntry, cwd: &str) -> Option<String> {
+    const ARRIVES_WITHIN: i64 = 60;
+    type Messages = Vec<(String, chrono::DateTime<chrono::FixedOffset>)>;
+    let codex = tab.harness == "codex";
+    let time = |text: &str| chrono::DateTime::parse_from_rfc3339(text).ok();
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let sent_in = |session: &str, tab: &str| -> Messages {
+        let events: Vec<AgentEvent> = store::log_path(session, tab).and_then(|log| store::read_lines(&log)).unwrap_or_default();
+        events.iter().filter(|event| event.subagent.is_none()).filter_map(|event| match &event.payload {
+            Payload::UserMessage { text, .. } if !crate::session_recovery::cut_off::own_words(text) => Some((words(text), time(&event.ts)?)),
+            _ => None,
+        }).collect()
+    };
+    let sent = sent_in(session_id, &tab.id);
+    let since = sent.first()?.1 - chrono::Duration::seconds(1);
+    let sessions = index::load().ok()?;
+    let others = || sessions.iter().flat_map(|entry| entry.tabs.iter().map(move |tab| (entry, tab)))
+        .filter(move |(entry, other)| (entry.id.as_str(), other.id.as_str()) != (session_id, tab.id.as_str()));
+    let taken: std::collections::HashSet<&str> = others().filter_map(|(_, other)| other.provider_session_id.as_deref()).collect();
+    let twin = || others().any(|(entry, other)| other.provider_session_id.is_none() && other.harness == tab.harness && other.effective_cwd(&entry.cwd) == cwd
+        && sent_in(&entry.id, &other.id).iter().any(|(text, _)| sent.iter().any(|(ours, _)| ours == text)));
+
+    // An agent may name the folder as it is without links.
+    let mut here = vec![cwd.to_string()];
+    here.extend(std::fs::canonicalize(cwd).ok().map(|path| path.to_string_lossy().into_owned()));
+    let folders: Vec<PathBuf> = if codex {
+        // Named for the day where the computer is.
+        let days: Vec<String> = (-1..=1).map(|day| (since + chrono::Duration::days(day)).format("sessions/%Y/%m/%d").to_string()).collect();
+        [crate::agent_data::codex_account_home_of(tab), codex::home::managed_root().ok(), codex::home::native_root_if_made(), codex::home::user_root()]
+            .into_iter().flatten().flat_map(|home| days.iter().map(move |day| home.join(day)).collect::<Vec<_>>()).collect()
+    } else {
+        [crate::agent_data::claude_projects_root_of(tab), crate::agent_data::claude_projects_root()]
+            .into_iter().flatten().flat_map(|root| here.iter().map(|cwd| root.join(claude::transcript::encoded_cwd(cwd))).collect::<Vec<_>>()).collect()
+    };
+    // An account's folder may be a link to the person's own.
+    let files: std::collections::BTreeSet<PathBuf> = folders.iter().filter_map(|folder| std::fs::read_dir(folder).ok()).flatten().flatten().map(|file| file.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "jsonl"))
+        .filter(|path| std::fs::metadata(path).and_then(|file| file.modified()).is_ok_and(|at| chrono::DateTime::<chrono::Utc>::from(at) >= since))
+        .map(|path| std::fs::canonicalize(&path).unwrap_or(path)).collect();
+
+    let none = std::collections::HashSet::new();
+    let mut found = std::collections::BTreeSet::new();
+    for path in files {
+        let name = path.file_stem().and_then(|name| name.to_str()).unwrap_or_default();
+        // `rollout-2026-12-31T10-00-00-<id>`
+        let id = if codex { name.get("rollout-0000-00-00T00-00-00-".len()..).unwrap_or_default() } else { name };
+        if id.is_empty() || taken.contains(id) { continue; }
+        // One that is longer than what is read of it did not begin just now.
+        let Some((bytes, 0)) = record_end(&path) else { continue };
+        let text = String::from_utf8_lossy(&bytes);
+        let lines = || text.lines().filter_map(|line| Some((line, serde_json::from_str::<Value>(line).ok()?)));
+        // Codex keeps the conversations of all folders together.
+        if codex && !lines().any(|(_, value)| value["type"] == "session_meta" && value["payload"]["cwd"].as_str().is_some_and(|cwd| here.iter().any(|here| here == cwd))) { continue; }
+        let first = lines().find_map(|(line, value)| {
+            let mut said = Vec::new();
+            if codex { codex::rollout::decode_line(line, &none, &mut said); } else { claude::transcript::decode_line(line, &none, &mut said); }
+            let text = said.into_iter().find_map(|payload| match payload {
+                Payload::UserMessage { text, .. } | Payload::TurnStarted { initiating_prompt: Some(text), .. } => Some(words(&text)),
+                _ => None,
+            })?;
+            Some((text, value["timestamp"].as_str().and_then(time)?))
+        });
+        let ours = first.is_some_and(|(text, written)| !text.is_empty()
+            && sent.iter().any(|(ours, at)| *ours == text && (-1..=ARRIVES_WITHIN).contains(&(written - *at).num_seconds())));
+        if ours { found.insert(id.to_string()); }
+    }
+    (found.len() == 1 && !twin()).then(|| found.pop_first()).flatten()
+}
+
+/// Whether `record`, the file an agent keeps of its conversation, has the message `text`, sent at `at`. Certain is a no
+/// only where nothing at all was written since: an agent that had a message leaves more than the message, and a form of it
+/// that is not known here must not be taken for a message that never came, which is then sent a second time. `None` where
+/// the file does not settle it: also when the same words stand there from before, or its end was not written whole.
+fn in_record(record: &Path, codex: bool, text: &str, at: &str) -> Option<bool> {
+    let (bytes, from) = record_end(record)?;
+    let time = |text: &str| chrono::DateTime::parse_from_rfc3339(text).ok();
+    let words = |text: &str| format!(" {} ", text.split_whitespace().collect::<Vec<_>>().join(" "));
+    let (at, none) = (time(at)?, std::collections::HashSet::new());
+    let same = |said: &str| text.trim().is_empty() || words(said).contains(&words(text));
+    // Whether what was read goes back to before the message, and what it has from before and since.
+    let (mut reaches, mut same_before, mut since) = (from == 0, false, false);
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line) else { continue };
+        let Some(written) = value["timestamp"].as_str().and_then(time) else { continue };
+        let mut said = Vec::new();
+        if codex { codex::rollout::decode_line(line, &none, &mut said); } else { claude::transcript::decode_line(line, &none, &mut said); }
+        let has = said.iter().any(|payload| match payload {
+            // In a chat over pipes Claude Code writes the person's message as one of the program that started it.
+            Payload::UserMessage { text, .. } | Payload::TurnStarted { initiating_prompt: Some(text), .. } => same(text),
+            _ => false,
+        });
+        if has && written >= at - chrono::Duration::seconds(1) { return Some(true); }
+        same_before |= has;
+        reaches |= written < at;
+        // Codex notes its settings also when it has only come up.
+        since |= written >= at && value["type"] != "session_meta" && value["payload"]["type"] != "thread_settings_applied";
+    }
+    let whole = bytes.is_empty() || bytes.ends_with(b"\n");
+    (whole && reaches && !same_before && !since).then_some(false)
+}
+
+/// Whether `tab`'s agent had the message `seq` (or the last one) when its turn was cut off, and which message that is.
+/// `events` is the end of the tab's `log`. The one rule for every agent: what only an agent that had it can have said,
+/// and where there is none of that, the file it keeps of the conversation. A turn goes on by itself only on a
+/// [`Took::Yes`]: into a conversation without the message, "go on" does nothing, or the work before it once more.
+pub(super) fn took(tab: &TabEntry, cwd: &str, log: &Path, events: &[AgentEvent], seq: Option<u64>) -> (Took, Option<u64>) {
+    let all: Vec<AgentEvent>;
+    let (events, message) = match message_of(events, seq) {
+        Some(message) => (events, message),
+        // Much was said since: it lies before the end that was read.
+        None => {
+            all = store::read_lines(log).unwrap_or_default();
+            let Some(message) = message_of(&all, seq) else { return (Took::Unknown, seq) };
+            (&all[..], message)
+        }
+    };
+    (took_message(tab, cwd, log, events, message), Some(message.seq))
+}
+
+fn took_message(tab: &TabEntry, cwd: &str, log: &Path, events: &[AgentEvent], message: &AgentEvent) -> Took {
+    let Payload::UserMessage { text, .. } = &message.payload else { return Took::Unknown };
+    let keeps_record = matches!(tab.harness.as_str(), "claude" | "codex");
+    let native = codex_stdio::selected(tab);
+    let record = record_of(tab, cwd);
+    let said = said_in(log, tab.follow.conversation.as_deref());
+    // A fork without a file of its own is made from its parent again, which still has what was answered.
+    let gone = !native && keeps_record && record.is_none() && tab.provider_session_id.is_some() && tab.fork_from.is_none() && said.answered;
+    if gone { return Took::Gone; }
+    if shows_it_had(events, message.seq) { return Took::Yes; }
+    let has = record.as_deref().map(|record| in_record(record, tab.harness == "codex", text, &message.ts));
+    if has == Some(Some(true)) { return Took::Yes; }
+    // What the app sent to go on asks nothing of its own: it is about the message before it, and is never offered again.
+    if crate::session_recovery::cut_off::own_words(text) {
+        let all: Vec<AgentEvent> = store::read_lines(log).unwrap_or_default();
+        let before = all.iter().rev().find(|event| event.seq < message.seq && event.subagent.is_none()
+            && matches!(&event.payload, Payload::UserMessage { text, .. } if !crate::session_recovery::cut_off::own_words(text)));
+        return match before.map(|before| took_message(tab, cwd, log, &all, before)) { Some(Took::Yes) => Took::Yes, _ => Took::Unknown };
+    }
+    // Certain only where "Resend last prompt" sends this very message.
+    let offered = if native { said.since.iter().any(|sent| sent.seq == message.seq) } else { said.since.last().is_some_and(|sent| sent.seq == message.seq) };
+    match has {
+        // A command leaves no message in the file.
+        Some(Some(false)) if offered && !tui::is_slash_command(text) => Took::Never,
+        None if keeps_record && offered && !said.answered => Took::Never,
+        _ => Took::Unknown,
+    }
 }
 
 /// The message the tab published under `seq`, as its log has it: the
@@ -287,6 +534,68 @@ pub(super) fn image_input(image: &ImageRef) -> Result<ImageInput> {
 }
 
 impl SessionManager {
+    /// Whether a turn that was cut off is one the agent can go on with. If not, the person is asked, at once: nothing else
+    /// would ever say that their work was not done. See [`Self::asks_instead`].
+    pub(super) fn agent_can_go_on(&self, session_id: &str, tab_id: &str, events: &[AgentEvent], seq: Option<u64>, limited: bool) -> Result<bool> {
+        let Some(instead) = self.asks_instead(session_id, tab_id, events, seq, limited)? else { return Ok(true) };
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let mut rt = rt_arc.lock().unwrap();
+        self.ask_instead(&mut rt, instead, None);
+        // Read before this was known, the chat may have had another warning, as of a question nobody can answer any more:
+        // then nothing has noted yet whose end this is.
+        if seq.is_some() && rt.recovery == Some(RecoveryKind::Disconnected) { self.note_cut_off_by_restart(&rt, true); }
+        Ok(false)
+    }
+
+    /// What the person is to be asked instead of the turn of the message `seq`, or of the last one, going on. `None` where
+    /// the agent can go on with it. `limited`: the turn ended at a usage limit, which is the provider's answer to it, and
+    /// stands unless the message certainly never came. After a restart, which names the message, a turn that the agent
+    /// completed without its runtime is not gone on with either: its work is done.
+    pub(super) fn asks_instead(&self, session_id: &str, tab_id: &str, events: &[AgentEvent], seq: Option<u64>, limited: bool) -> Result<Option<Instead>> {
+        let entry = index::get(session_id)?;
+        let mut tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab not found"))?.clone();
+        if tab.provider_session_id.is_none() && matches!(tab.harness.as_str(), "claude" | "codex") {
+            if let Some(id) = unnamed(session_id, &tab, tab.effective_cwd(&entry.cwd)) {
+                // From here on the chat has it, and goes on in it.
+                index::save_conversation(session_id, tab_id, &id, true);
+                tab.provider_session_id = Some(id);
+            }
+        }
+        let tab = &tab;
+        let native = codex_stdio::selected(tab);
+        let (restarted, cwd, log) = (seq.is_some(), tab.effective_cwd(&entry.cwd), store::log_path(session_id, tab_id)?);
+        let (took, seq) = took(tab, cwd, &log, events, seq);
+        // Without a name no file was looked for, which is not the same as that there is none.
+        let took = if took == Took::Never && tab.provider_session_id.is_none() { Took::Unknown } else { took };
+        let done = || {
+            let sent = message_of(events, seq).map(|message| message.ts.clone())
+                .or_else(|| message_of(&store::read_lines::<AgentEvent>(&log).unwrap_or_default(), seq).map(|message| message.ts.clone()));
+            sent.zip(record_of(tab, cwd)).is_some_and(|(at, record)| ends_complete(&record, tab.harness == "codex", &at))
+        };
+        // The brief of a tab is sent again by its next launch, whatever the person writes: not offered beside that.
+        // Native Codex sends nothing again by itself.
+        let briefs = !native && seq.is_some() && tab.continuation == seq;
+        Ok(match took {
+            Took::Yes if restarted && done() => Some(Instead { kind: RecoveryKind::Disconnected, source: crate::recovery_log::Source::History, never: None }),
+            Took::Yes => None,
+            Took::Unknown if limited => None,
+            Took::Never if !briefs => Some(Instead { kind: RecoveryKind::Unsent, source: crate::recovery_log::Source::Unsent, never: seq.filter(|_| native) }),
+            Took::Unknown => Some(Instead::UNKNOWN),
+            Took::Never | Took::Gone => Some(Instead { kind: RecoveryKind::Disconnected, source: crate::recovery_log::Source::History, never: None }),
+        })
+    }
+
+    /// Ask it. Somebody may have written meanwhile, and what the chat already asks for by itself stands, but for a guess,
+    /// and for `over`, which is no trouble of the chat any more.
+    pub(super) fn ask_instead(&self, rt: &mut TabRuntime, instead: Instead, over: Option<RecoveryKind>) {
+        let asks = rt.recovery.is_some_and(|stood| stood == instead.kind
+            || !(Some(stood) == over || matches!(stood, RecoveryKind::Disconnected | RecoveryKind::DeliveryUnconfirmed | RecoveryKind::PermissionExpired)));
+        if rt.turn_open || rt.stopping || !rt.pending.is_empty() || asks { return; }
+        // Taken back as unconfirmed when the chat was opened, before anybody had looked: that would refuse to send it again.
+        if let Some(seq) = instead.never { self.publish(rt, Payload::PromptWithdrawn { prompt_seq: seq, unconfirmed: false }, None); }
+        self.needs_recovery(rt, instead.kind, instead.source);
+    }
+
     /// Say what a launch found, and act on it. Run once the CLI is in the
     /// tab, so a prompt sent again is typed into it. `prompting` is whether a
     /// prompt of the reader's is about to follow this launch: the banner
@@ -466,6 +775,21 @@ mod tests {
         (dir, path)
     }
 
+    /// What a new bot's home chat holds: its agent started, and nobody has written to it.
+    #[test]
+    fn a_chat_nobody_wrote_in_lost_no_conversation() {
+        let started = [
+            line(1, serde_json::json!({ "type": "context_window_changed", "contextMax": 1_000_000 })),
+            line(2, serde_json::json!({ "type": "settings_changed", "model": "opus", "effort": "medium" })),
+        ];
+        let (_dir, path) = log(&started);
+        assert_eq!(restart(said_in(&path, None), None, true), None);
+        // Once its agent has answered, a file that is gone took something with it.
+        let answered = [prompt(3, "Hello"), line(4, serde_json::json!({ "type": "assistant_text", "text": "Hello." }))];
+        let (_dir, path) = log(&[&started[..], &answered[..]].concat());
+        assert_eq!(restart(said_in(&path, None), None, true), Some(Restart::Lost));
+    }
+
     /// The tab #663 was found on, as its log had it: a handoff written and
     /// never submitted, a prompt queued behind it, hours of warnings, and
     /// "continue" sent to a CLI that exited at once.
@@ -537,6 +861,86 @@ mod tests {
         assert_eq!(undelivered_since(&path, 2, "A"), None, "a try that is not marked as failed may have arrived");
         store::append_line(&path, line(6, serde_json::json!({ "type": "prompt_withdrawn", "promptSeq": 5 })).trim()).unwrap();
         assert_eq!(undelivered_since(&path, 2, "A"), Some(5));
+    }
+
+    /// Every shape in which an agent's file holds a message, as Claude Code 2.1.358 and Codex 0.180 write it or wrote it
+    /// before, and the lines that may hold one without saying so. None of these is a message that never came.
+    #[test]
+    fn a_message_is_known_in_every_shape_its_agent_writes_it_in() {
+        const SENT: &str = "2026-12-31T10:00:05.000Z";
+        let record = |lines: &[Value]| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("agent.jsonl");
+            std::fs::write(&path, lines.iter().map(|line| format!("{line}\n")).collect::<String>()).unwrap();
+            (dir, path)
+        };
+        let claude = |at: &str, content: Value, more: Value| {
+            let mut line = serde_json::json!({ "type": "user", "timestamp": at, "uuid": format!("u-{at}"), "isSidechain": false, "message": { "role": "user", "content": content } });
+            line.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            line
+        };
+        let codex = |at: &str, payload: Value| serde_json::json!({ "type": "event_msg", "timestamp": at, "payload": payload });
+        let (before, since) = ("2026-12-31T09:00:00.000Z", "2026-12-31T10:00:05.200Z");
+        let text = "Fix the check.";
+        let sdk = || serde_json::json!({ "turnOrigin": "sdk", "promptId": "p" });
+        let item = |text: &str| serde_json::json!({ "type": "item_completed", "item": { "type": "UserMessage", "id": "i", "content": [{ "type": "text", "text": text, "text_elements": [] }] } });
+        let known: [(&str, bool, Value); 8] = [
+            ("typed in a terminal", false, claude(since, text.into(), serde_json::json!({ "turnOrigin": "human" }))),
+            ("the same, named by its origin alone", false, claude(since, text.into(), serde_json::json!({ "origin": { "kind": "human" } }))),
+            ("before messages had an origin", false, claude(since, text.into(), serde_json::json!({}))),
+            ("over pipes, as a window's chat has it", false, claude(since, text.into(), sdk())),
+            ("over pipes, in parts", false, claude(since, serde_json::json!([{ "type": "text", "text": text }]), sdk())),
+            ("pasted", false, claude(since, format!("<pasted_content id=\"1\">{text}</pasted_content id=\"1\">").into(), serde_json::json!({ "turnOrigin": "human" }))),
+            ("taken into a running turn", false, serde_json::json!({ "type": "attachment", "timestamp": since, "attachment": { "type": "queued_command", "commandMode": "prompt", "prompt": text } })),
+            ("any Codex", true, codex(since, item(text))),
+        ];
+        for (shape, is_codex, line) in known {
+            let (_dir, path) = record(std::slice::from_ref(&line));
+            assert_eq!(in_record(&path, is_codex, text, SENT), Some(true), "{shape}");
+            // The same words were sent before: it is this one that counts.
+            let old = if is_codex { codex(before, item(text)) } else { claude(before, text.into(), sdk()) };
+            let (_dir, path) = record(&[old.clone(), line]);
+            assert_eq!(in_record(&path, is_codex, text, SENT), Some(true), "{shape}, sent twice");
+            let (_dir, path) = record(&[old]);
+            assert_eq!(in_record(&path, is_codex, text, SENT), None, "{shape}, only the first is there");
+        }
+        // Something was written since, and the message may be in it or before it.
+        let unknown: [(&str, bool, Value); 7] = [
+            ("started by something else", false, claude(since, "<task-notification>".into(), serde_json::json!({ "turnOrigin": "task_notification" }))),
+            ("marked meta", false, claude(since, text.into(), serde_json::json!({ "isMeta": true }))),
+            ("queued and not taken yet", false, serde_json::json!({ "type": "queue-operation", "operation": "enqueue", "timestamp": since, "content": text })),
+            ("an answer without its message", false, serde_json::json!({ "type": "assistant", "timestamp": since, "message": { "role": "assistant", "content": [] } })),
+            ("an interruption", false, claude(since, "[Request interrupted by user]".into(), serde_json::json!({}))),
+            ("Codex's older form", true, codex(since, serde_json::json!({ "type": "user_message", "message": text }))),
+            ("a turn of Codex's that began", true, codex(since, serde_json::json!({ "type": "task_started" }))),
+        ];
+        for (shape, is_codex, line) in unknown {
+            let (_dir, path) = record(&[line]);
+            assert_eq!(in_record(&path, is_codex, text, SENT), None, "{shape}");
+        }
+        // Nothing since: only then it certainly never came.
+        let (_dir, path) = record(&[claude(before, "Something else.".into(), sdk())]);
+        assert_eq!(in_record(&path, false, text, SENT), Some(false));
+        let (_dir, path) = record(&[codex(before, item("Something else.")), codex(since, serde_json::json!({ "type": "thread_settings_applied" }))]);
+        assert_eq!(in_record(&path, true, text, SENT), Some(false));
+        // Cut off while it was written.
+        let (_dir, path) = record(&[claude(before, "Something else.".into(), sdk())]);
+        std::fs::OpenOptions::new().append(true).open(&path).and_then(|mut file| std::io::Write::write_all(&mut file, b"{\"type\":\"user\",\"mess")).unwrap();
+        assert_eq!(in_record(&path, false, text, SENT), None);
+    }
+
+    #[test]
+    fn a_message_sent_again_as_another_arrived_only_if_that_one_did() {
+        let joined = line(3, serde_json::json!({ "type": "prompt_joined", "promptSeq": 1, "intoSeq": 2 }));
+        let queued = |seq: u64| line(seq, serde_json::json!({ "type": "user_message", "text": "A", "queued": true }));
+        let (_dir, path) = log(&[queued(1), queued(2), joined]);
+        let shows = |seq| shows_it_had(&store::read_lines::<AgentEvent>(&path).unwrap(), seq);
+        assert!(!shows(1) && !shows(2));
+        store::append_line(&path, line(4, serde_json::json!({ "type": "prompt_absorbed", "promptSeq": 2 })).trim()).unwrap();
+        assert!(shows(1) && shows(2));
+        // Typed at an agent at work, and received in one prompt with the message before it.
+        let (_dir, path) = log(&[queued(1), queued(2), line(3, serde_json::json!({ "type": "prompt_joined", "promptSeq": 2, "intoSeq": 1 }))]);
+        assert!(shows_it_had(&store::read_lines::<AgentEvent>(&path).unwrap(), 2));
     }
 
     #[test]

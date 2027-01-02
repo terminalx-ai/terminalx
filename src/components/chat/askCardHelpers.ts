@@ -97,6 +97,8 @@ export function verbFor(tool: string, files?: number): string {
       return "delegate to a subagent";
     case "SendMessage":
       return "send a message to an agent";
+    case "request_permissions":
+      return "give the agent more access";
     case "Skill":
       return "run a skill";
     case "ScheduleWakeup":

@@ -4,7 +4,7 @@ import { sessionStatus } from "@terminalx/portable/sessionStatus";
 import { WorkspaceRpcError, type CleanupCandidate, type CleanupProject, type MachineProject, type RuntimeSession, type WorkspaceCapability, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { getTabLog, lastSeq } from "@/lib/agentEvents";
 import { attachCloudAgentTab, decideCloudAgent, getCloudAgents, sendToCloudAgent, syncLiveTabs, type CloudAgentTab } from "@/lib/cloudAgents";
-import { endedReply, REPLY_WAIT_MS, settledReason } from "@/lib/cloudControl";
+import { endedReply, settledFor, settledReason } from "@/lib/cloudControl";
 import { allMachineSessions, getMachineCatalog, liveMachineClient, machineAgentScope, machineSessionStatus, updateMachineSession, type MachineSessionRow } from "@/lib/machineCatalog";
 import { readMachineAgents } from "@/lib/machineAgents";
 import { getMachineConnections, isMachineDisconnected, reconnectMachine } from "@/lib/machineConnections";
@@ -596,11 +596,12 @@ export async function waitForMachineTab(params: Params, sleep: Sleep = pause, no
       const sentAt = lastSends.get(sendKey(machine.machineId, tab.tabId));
       // A message the CLI sent that the machine has not written down yet: its turn has not begun.
       const onItsWay = sentAt !== undefined && current.info.lastSeq <= sentAt;
-      const settled = settledReason(current.info, events, onItsWay);
+      const listed = getMachineCatalog().machines[machine.machineId]?.sessions.flatMap((session) => session.tabs).find((candidate) => candidate.id === tab.tabId);
+      const settled = settledReason(current.info, events, onItsWay, { goesOnAt: listed?.goesOnAt, now: now() });
       if (settled) {
         const reply = endedReply(params, settled, current.info, events);
         endedAt ??= now();
-        if (reply !== "behind" || now() >= Math.min(deadline, endedAt + REPLY_WAIT_MS)) return { session: target.key, tabId: tab.tabId, ...settled, status: current.info.status, ...(reply === "behind" ? {} : reply) };
+        if (now() >= Math.min(deadline, endedAt + settledFor(settled, reply))) return { session: target.key, tabId: tab.tabId, ...settled, status: current.info.status, ...(reply === "behind" ? {} : reply) };
       } else endedAt = null;
       if (now() >= deadline) return { session: target.key, tabId: tab.tabId, reason: "timeout", status: current.info.status };
       await sleep(Math.min(WAIT_POLL_MS, Math.max(0, deadline - now())));

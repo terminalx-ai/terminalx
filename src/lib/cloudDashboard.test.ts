@@ -9,7 +9,11 @@ import type { OrgCatalog } from "@/lib/cloudCatalog";
 import type { HarnessInfo } from "@/types/session";
 import { bucketSessions } from "@/lib/dashboard";
 import { buildCloudPaletteSessions, searchPaletteIndex, withCloudSessions } from "@/lib/commandPalette";
-import { attentionTab, createCloudAttentionTracker, projectCloudSessions, type CloudDashboardSession, type CloudProjectionInput } from "./cloudDashboard";
+import { GOES_ON_GRACE_MS } from "@terminalx/portable/goesOn";
+import { deriveCloudActivity } from "./cloudRowState";
+import { cloudTabStatus } from "./cloudSessionTabs";
+import { buildCloudSessions } from "./cloudSessions";
+import { attentionTab, cloudSessionMark, createCloudAttentionTracker, projectCloudSessions, type CloudDashboardSession, type CloudProjectionInput } from "./cloudDashboard";
 
 // PRO-23 CS-19: cloud sessions projected into the dashboard's sessions, the
 // notices they raise (once each), and the palette documents they become.
@@ -111,6 +115,40 @@ const columnOf = (sessions: CloudDashboardSession[], key: string) => {
   const buckets = bucketSessions(sessions);
   return (Object.keys(buckets) as (keyof typeof buckets)[]).find((column) => buckets[column].some((entry) => entry.id === key)) ?? null;
 };
+
+describe("a cloud chat whose turn was cut off or failed", () => {
+  const ws = item("ws-1");
+  const chat = (tab: Record<string, unknown>) => { const one = session("s1", "Fix the build", "waiting"); return { ...one, tabs: [{ ...one.tabs[0], ...tab }] } as RuntimeSession; };
+  /** What Overview, the row's own mark, the folded workspace and the row of the tab say of it. */
+  const said = (tab: Record<string, unknown>, agent: CloudAgentTab = agentTab("s1", (tab.status ?? "waiting") as AgentTabInfo["status"])) => {
+    const live = { "ws-1": [chat(tab)] };
+    const sessions = project({ workspaces: [ws], live, tabs: { "ws-1": [agent] }, connected: ["ws-1"] });
+    const rows = buildCloudSessions({ item: ws, live: live["ws-1"], agentTabs: [agent] });
+    return [columnOf(sessions, `cloud:${ORG}:ws-1:s1`), cloudSessionMark(sessions[0]), deriveCloudActivity(ws, { connection: "connected", tabs: rows.flatMap((row) => row.tabs) }).label, cloudTabStatus(rows[0].tabs[0])];
+  };
+  const working = ["working", "in_progress", "Working", "in_progress"];
+  const needsYou = ["needs", "waiting", "Needs you", "waiting"];
+
+  it("is at work everywhere while it goes on by itself, and needs the person once that time has run out", () => {
+    expect(said({ goesOnAt: Date.now() + 60_000 })).toEqual(working);
+    expect(said({ goesOnAt: Date.now() - 1_000 }), "it may take a moment to start").toEqual(working);
+    expect(said({ goesOnAt: Date.now() - GOES_ON_GRACE_MS - 1 })).toEqual(needsYou);
+    expect(said({})).toEqual(needsYou);
+  });
+
+  it("needs the person where its agent asks something, whatever time an older list still names", () => {
+    expect(said({ goesOnAt: Date.now() + 60_000 }, agentTab("s1", "waiting", ["r1"]))).toEqual(needsYou);
+  });
+
+  it("is an end nobody has seen, and calls nobody, once its turn failed", () => {
+    const done = ["done", "completed", "Done", "completed"];
+    expect(said({ turnFailed: true })).toEqual(done);
+    expect(said({ turnFailed: true, status: "completed" })).toEqual(done);
+    expect(project({ workspaces: [ws], live: { "ws-1": [chat({ turnFailed: true })] }, connected: ["ws-1"] })[0].tabs[0].turnFailed).toBe(true);
+    // It works again: what the list still says of the turn before is over.
+    expect(said({ turnFailed: true }, agentTab("s1", "in_progress"))).toEqual(working);
+  });
+});
 
 describe("cloud sessions in the dashboard's columns", () => {
   it("preserves sidebar message activity and pins for session navigation", () => {

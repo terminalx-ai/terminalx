@@ -490,7 +490,7 @@ fn full_tool_definitions_raw() -> Vec<Value> {
         }),
         json!({
             "name": "wait_session",
-            "description": "Wait until one or more TerminalX sessions finish their turn or need an answer. Answers within 50 seconds by default: with the agent's last message as `reply` once its turn has ended (read_transcript has it where `reply` is missing), or with reason `timeout` (`timedOut` for several) while it still works. Then call it again; nothing is lost in between.",
+            "description": "Wait until one or more TerminalX sessions finish their turn or need an answer. Answers within 50 seconds by default: with the agent's last message as `reply` once its turn has ended (read_transcript has it where `reply` is missing), with reason `recovery` where the turn failed and `reply` says why if that is known, or with reason `timeout` (`timedOut` for several) while it still works. Then call it again; nothing is lost in between.",
             "annotations": { "readOnlyHint": true },
             "inputSchema": {
                 "type": "object",

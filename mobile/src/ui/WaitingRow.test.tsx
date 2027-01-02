@@ -46,6 +46,13 @@ it("asks for the approval in the list, answers that session's tab, and stops ask
   expect(page.byId("allow-a")).toBeNull();
 });
 
+it("names the bot in front of the title of its chat", async () => {
+  const bot = { id: "b", name: "Kestrel", roleTemplateId: "cto", chat: true, label: "Chat of Kestrel" };
+  await page.show(<List api={host()} rows={[row("a", { title: "Home chat", bot }), row("b")]} />);
+  expect(page.byId("session-row-a")!.getAttribute("aria-label")).toMatch(/^Kestrel · Home chat, /);
+  expect(page.byId("session-row-b")!.getAttribute("aria-label")).toMatch(/^Session b, /);
+});
+
 it("stops asking when the request was answered from a notification, and asks the next one", async () => {
   const next = permission("a");
   next.events[0]!.payload = { ...next.events[0]!.payload, requestId: "ask-next", input: { command: "git push next" } } as never;

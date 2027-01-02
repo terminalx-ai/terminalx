@@ -3,6 +3,7 @@
  * `SwarmBoardView` (PRO-616 / PRO-624).
  */
 
+import { tabNeedsPerson, type WaitingTab } from "@terminalx/portable/goesOn";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Blank } from "@/components/ui/page";
 import { SurfaceState } from "@/components/ui/SurfaceState";
@@ -67,17 +68,17 @@ export interface LiveSwarmBoardProps {
 
 /**
  * Whether one of the swarm's agent tabs waits on the person right now: a question or an approval it asked
- * (`waiting`). A worker names its own tab; a worker that names only its session counts every tab in it, and the
+ * (`waiting`, and not about to go on by itself). A worker names its own tab; a worker that names only its session counts every tab in it, and the
  * lead's session counts as the coordinator's.
  */
 export function swarmAwaitsPerson(
-  sessions: readonly { id: string; tabs: readonly { id: string; status: string }[] }[],
+  sessions: readonly { id: string; tabs: readonly (WaitingTab & { id: string })[] }[],
   workers: readonly Pick<SwarmWorker, "sessionId" | "tabId">[],
   leadSessionId?: string,
 ): boolean {
   const waiting = (sessionId: string | undefined, tabId?: string) => {
     const session = sessionId ? sessions.find((item) => item.id === sessionId) : undefined;
-    return !!session?.tabs.some((tab) => tab.status === "waiting" && (!tabId || tab.id === tabId));
+    return !!session?.tabs.some((tab) => tabNeedsPerson(tab) && (!tabId || tab.id === tabId));
   };
   return waiting(leadSessionId) || workers.some((worker) => waiting(worker.sessionId, worker.tabId));
 }
@@ -87,8 +88,8 @@ function useRemoteSessions(): Parameters<typeof swarmAwaitsPerson>[0] {
   const machines = useAllMachineSessions();
   const cloud = useCloudDashboard();
   return useMemo(() => [
-    ...machines.filter((row) => row.source === "live").map((row) => ({ id: row.sessionId, tabs: row.tabs.map((tab) => ({ id: tab.tabId, status: tab.status })) })),
-    ...cloud.filter((row) => row.connected).map((row) => ({ id: row.sessionId, tabs: row.tabs.map((tab) => ({ id: tab.tabId, status: tab.status })) })),
+    ...machines.filter((row) => row.source === "live").map((row) => ({ id: row.sessionId, tabs: row.tabs.map((tab) => ({ id: tab.tabId, status: tab.status, goesOnAt: tab.goesOnAt })) })),
+    ...cloud.filter((row) => row.connected).map((row) => ({ id: row.sessionId, tabs: row.tabs.map((tab) => ({ id: tab.tabId, status: tab.status, goesOnAt: tab.goesOnAt, turnFailed: tab.turnFailed })) })),
   ], [machines, cloud]);
 }
 

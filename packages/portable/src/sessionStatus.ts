@@ -1,6 +1,11 @@
 import rules from "./sessionStatusRules.json";
 
-export type AgentActivity = "needs_permission" | "needs_answer" | "review_plan" | "setting_up" | "setup_failed" | "stopping" | "background";
+/**
+ * `turn_failed`: the last turn ended in an error and nobody has looked since. It comes only with a `completed` tab.
+ * `going_on`: the turn was cut off and the chat goes on by itself. It is sent as `in_progress`, so that a version that
+ * does not know the word says "Working".
+ */
+export type AgentActivity = "needs_permission" | "needs_answer" | "review_plan" | "setting_up" | "setup_failed" | "stopping" | "background" | "turn_failed" | "going_on";
 export interface StatusTab {
   status: "idle" | "in_progress" | "completed" | "waiting";
   activity?: AgentActivity | null;
@@ -62,7 +67,7 @@ export const SESSION_STATUSES: readonly StatusDescription[] = Object.freeze(rule
 const STATUS_BY_ID = Object.fromEntries(SESSION_STATUSES.map((status) => [status.id, status])) as Record<RuleId, StatusDescription>;
 const STATUS_RANK = new Map<string, number>(SESSION_STATUSES.map((status, index) => [status.id, index]));
 
-// Priority order of the 9 tab-scoped rules in `sessionStatusRules.json` (indices 0..8).
+// Priority order of the 11 tab-scoped rules in `sessionStatusRules.json` (indices 0..10).
 // Verified against the JSON decision table in `sessionStatus.test.ts`.
 const TAB_STATUS_BY_RANK: readonly StatusDescription[] = [
   STATUS_BY_ID.needs_permission,
@@ -72,8 +77,10 @@ const TAB_STATUS_BY_RANK: readonly StatusDescription[] = [
   STATUS_BY_ID.needs_attention,
   STATUS_BY_ID.stopping,
   STATUS_BY_ID.setting_up,
+  STATUS_BY_ID.going_on,
   STATUS_BY_ID.working,
   STATUS_BY_ID.background,
+  STATUS_BY_ID.turn_failed,
 ];
 
 function withPr(base: StatusDescription, prNumber: number | null | undefined): StatusDescription {
@@ -98,7 +105,7 @@ function withPr(base: StatusDescription, prNumber: number | null | undefined): S
 function select(input: SessionStatusInput): StatusDescription {
   const tabs = input.tabs;
   if (Array.isArray(tabs) && tabs.length > 0) {
-    let tabRank = 9;
+    let tabRank = TAB_STATUS_BY_RANK.length;
     for (let i = 0; i < tabs.length; i += 1) {
       const tab = tabs[i];
       if (!tab) continue;
@@ -115,16 +122,19 @@ function select(input: SessionStatusInput): StatusDescription {
       } else if (activity === "setting_up") {
         if (tabRank > 6) tabRank = 6;
       } else if (activity === "background") {
-        if (tabRank > 8) tabRank = 8;
+        if (tabRank > 9) tabRank = 9;
       }
       const status = tab.status;
       if (status === "waiting") {
         if ((activity === null || activity === undefined) && tabRank > 4) tabRank = 4;
       } else if (status === "in_progress") {
-        if (tabRank > 7) tabRank = 7;
+        const rank = activity === "going_on" ? 7 : 8;
+        if (tabRank > rank) tabRank = rank;
+      } else if (status === "completed" && activity === "turn_failed") {
+        if (tabRank > 10) tabRank = 10;
       }
     }
-    if (tabRank < 9) return TAB_STATUS_BY_RANK[tabRank]!;
+    if (tabRank < TAB_STATUS_BY_RANK.length) return TAB_STATUS_BY_RANK[tabRank]!;
   }
 
   const bs = input.branchStatus;

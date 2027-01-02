@@ -1,3 +1,4 @@
+import { goesOnByItself, tabNeedsPerson, tabTurnFailed } from "@terminalx/portable/goesOn";
 import { FolderCodeNotice } from "@/components/session/FolderCodeNotice";
 import { OutsideCodeNotice } from "@/components/session/OutsideCodeNotice";
 import { CloudWorkspaceTransfer } from "@/components/cloud/CloudWorkspaceTransfer";
@@ -649,7 +650,7 @@ const HEADER_TIGHT_BUTTONS = "@max-[1040px]/session-header:[&_button:has(>svg:on
  *
  * A narrower header makes room first: its parts stand closer together (`HEADER_CROWDED`), and some
  * buttons are left out (`HEADER_*_YIELDS` above), each still in the ⋮ menu or on its shortcut. At 430 px and under the chips go too (`HEADER_TIGHT`), and
- * Back and Forward, which the Go menu has. At 350 px and under the terminal's button goes to the ⋮ menu, and Session
+ * Back and Forward, which the Go menu has; a run that goes on keeps only its mark, and a bot only its picture. At 350 px and under the terminal's button goes to the ⋮ menu, and Session
  * overview while the side panel is open, since the panel has the same overview.
  */
 const HEADER_PLACE_YIELDS = "h-5 min-w-0 shrink-[200] flex-wrap overflow-hidden leading-5";
@@ -1436,7 +1437,8 @@ export const SessionView = memo(function SessionView({
             {calmHeader ? (
               <>
                 <span
-                  className="truncate font-medium text-foreground"
+                  // Beside a bot's name it gets shorter after the chat menu's name does, but never without a few letters of which chat this is.
+                  className={cn("truncate font-medium text-foreground", chrome?.bot && "min-w-8 shrink-[4]")}
                   title={
                     local
                       ? [workspaceLabel, workspaceTitle, baseNote].filter(Boolean).join("\n")
@@ -1739,7 +1741,7 @@ export const SessionView = memo(function SessionView({
             {/* A lead's run in a word (18.01, 18.03): it needs you, or how many workers run. Opens the Run view. */}
             {runOffered && !runShown && <RunPill run={run} onOpen={() => showRunView(session.id, true)} />}
             {/* The keys that open the Run view (Go → Run View), while this session leads a run (18.01). */}
-            {runOffered && run && !runShown && <RunViewHint className="@max-[560px]/session-header:hidden" />}
+            {runOffered && run && !runShown && <RunViewHint className={chrome?.bot ? "@max-[640px]/session-header:hidden" : "@max-[560px]/session-header:hidden"} />}
             {/* Subtle compact OS sandbox pill: rendered ONLY when a non-unrestricted profile is active with enforcement != off. */}
             {sandboxPill && (
               <WithTooltip label={sandboxPill.tooltip}>
@@ -2215,9 +2217,9 @@ function CloudChatTabMenu({
   const labelOf = (tab: SessionEntry["tabs"][number]) =>
     tab.title?.trim() || harnesses.find((h) => h.id === tab.harness)?.name || tab.harness;
   const otherTabs = session.tabs.filter((tab) => tab.id !== activeTab.id);
-  const waitingOtherTabs = otherTabs.filter((tab) => tab.status === "waiting");
+  const waitingOtherTabs = otherTabs.filter((tab) => tabNeedsPerson(tab));
   const otherNeedsYou = waitingOtherTabs.length > 0;
-  const otherWorking = !otherNeedsYou && otherTabs.some((tab) => tab.status === "in_progress");
+  const otherWorking = !otherNeedsYou && otherTabs.some((tab) => tab.status === "in_progress" || goesOnByItself(tab));
   const otherNeedsLabel = otherNeedsYou
     ? `Needs you in ${waitingOtherTabs.map(labelOf).join(", ")}`
     : undefined;
@@ -2255,8 +2257,9 @@ function CloudChatTabMenu({
             >
               <span className="flex min-w-0 flex-1 items-center gap-2">
                 <span className="min-w-0 flex-1 truncate">{labelOf(tab)}</span>
-                {tab.status === "waiting" && <span className="shrink-0 text-body text-warning">Needs you</span>}
-                {tab.status === "in_progress" && <span className="shrink-0 text-support text-muted-foreground">Working</span>}
+                {tabNeedsPerson(tab) && <span className="shrink-0 text-body text-warning">Needs you</span>}
+                {tabTurnFailed(tab) && <span className="shrink-0 text-body text-destructive">Failed</span>}
+                {(tab.status === "in_progress" || goesOnByItself(tab)) && <span className="shrink-0 text-support text-muted-foreground">Working</span>}
                 {isActive && <Check aria-hidden className="size-3.5 shrink-0 text-foreground" />}
               </span>
             </DropdownMenuItem>

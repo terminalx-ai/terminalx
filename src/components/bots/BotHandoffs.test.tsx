@@ -288,7 +288,8 @@ describe("the strip of open hand-offs above a bot's chat (PRO-520)", () => {
     expect(screen.getAllByTestId("bot-handoff-resend")).toHaveLength(1);
     const strip = screen.getByTestId("bot-handoff-cards");
     expect(strip.className).toContain("overflow-y-auto");
-    expect(strip.className).toContain("max-h-[max(2.75rem,calc(100%-21.5rem))]");
+    // What it shares its limit with in a taller window is measured in WebKit (`bot-chat-top.mjs`).
+    expect(strip.className).toContain("[@media(max-height:600px)]:max-h-[2.75rem]");
   });
 });
 

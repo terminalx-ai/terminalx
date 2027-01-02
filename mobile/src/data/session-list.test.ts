@@ -1,6 +1,7 @@
 import needsPersonCases from "../../../packages/portable/src/pipelineNeedsPersonCases.json";
 import { describe, expect, it } from "vitest";
 import { SESSION_STATUSES, sessionStatus, statusText, type SessionStatusInput, type StatusTab } from "@terminalx/portable/sessionStatus";
+import { GOES_ON_GRACE_MS } from "@terminalx/portable/goesOn";
 import type { SessionSummary } from "./host-api";
 import {
   activeRows,
@@ -56,8 +57,8 @@ describe("a row's status", () => {
     const marks = Object.fromEntries(SESSION_STATUSES.map((status) => [status.id, rowStatus(status).mark]));
     expect(marks).toEqual({
       needs_permission: "approval", needs_answer: "answer", review_plan: "approval", setup_failed: "failed", needs_attention: "answer",
-      stopping: "working", setting_up: "working", working: "working", background: "working",
-      merged: "done", merge_conflict: "failed", checks_failing: "failed", in_merge_queue: "done", draft: "idle", checks_running: "idle",
+      stopping: "working", setting_up: "working", going_on: "working", working: "working", background: "working",
+      turn_failed: "failed", merged: "done", merge_conflict: "failed", checks_failing: "failed", in_merge_queue: "done", draft: "idle", checks_running: "idle",
       ready_to_merge: "done", open_pr: "idle", uncommitted: "idle", local_only: "idle", not_started: "idle", shares_branch: "idle", no_changes: "idle",
     });
   });
@@ -551,6 +552,96 @@ describe("a session with an Autopilot pipeline", () => {
       pipeline: { state: "needsYou", stage: "work" },
     });
     expect(one(mixed)).toMatchObject({ needsYou: true, liveStatus: "needs_attention" });
+  });
+});
+
+describe("the bot a session works for", () => {
+  const atlas = { id: "b1", name: "Atlas", roleTemplateId: "cto" };
+
+  it("is named on the row: started by it, or a chat of it", () => {
+    expect(one(session("a", { bot: atlas })).bot).toEqual({ ...atlas, label: "Started by Atlas" });
+    expect(one(session("b", { bot: { ...atlas, chat: true } })).bot?.label).toBe("Chat of Atlas");
+  });
+
+  it("is found by its name", () => {
+    expect(chatRows([session("a", { bot: atlas }), session("b")], "atlas").map((row) => row.key)).toEqual(["a"]);
+  });
+
+  it("is left out for a computer that sends none, or no name for it", () => {
+    for (const bot of [undefined, null, { ...atlas, name: " " }, { id: "b1" }]) {
+      expect(one(session("a", { bot } as Partial<SessionSummary>)).bot).toBeNull();
+    }
+  });
+});
+
+describe("a chat that goes on by itself", () => {
+  const cutOff = (goesOnAt: number | null | undefined, rowStatus: SessionStatusInput | undefined = { tabs: [{ status: "in_progress", activity: "going_on" }] }) =>
+    session("a", { rowStatus, tabs: [{ id: "t", harness: "claude", status: "waiting", ...(goesOnAt === undefined ? {} : { goesOnAt }) }] });
+  const soon = () => Date.now() + 10_000;
+
+  it("needs nobody: it is at work in the row, the groups, the filters and the tab strip", () => {
+    const row = one(cutOff(soon()));
+    expect(row).toMatchObject({ needsYou: false, liveStatus: "running" });
+    expect(row.status).toMatchObject({ mark: "working", words: "Working" });
+    expect(row.tabs[0].status.mark).toBe("working");
+    expect(filterCounts([row])).toMatchObject({ needs: 0, working: 1 });
+    expect(branchChats(cutOff(soon()))[0].state).toBe("working");
+  });
+
+  it("reads the same from a computer that sends no row facts with it", () => {
+    expect(one({ ...cutOff(soon()), rowStatus: undefined })).toMatchObject({ needsYou: false, liveStatus: "running" });
+  });
+
+  it("needs the person once its time has run out and nothing came: the computer may be gone", () => {
+    const row = one(cutOff(Date.now() - GOES_ON_GRACE_MS - 1));
+    expect(row).toMatchObject({ needsYou: true, liveStatus: "needs_attention" });
+    expect(row.status.words).toBe("Needs you");
+    expect(row.tabs[0].status.mark).toBe("answer");
+    expect(branchChats(row.session)[0].state).toBe("needs");
+  });
+
+  it("needs the person when it does not go on, as from an older computer", () => {
+    for (const goesOnAt of [undefined, null]) {
+      expect(one(cutOff(goesOnAt, { tabs: [{ status: "waiting", activity: null }] }))).toMatchObject({ needsYou: true, liveStatus: "needs_attention" });
+    }
+  });
+
+  it("still needs the person for what another of its chats asks", () => {
+    const asks = session("a", {
+      rowStatus: { tabs: [{ status: "in_progress", activity: "going_on" }, { status: "waiting", activity: "needs_answer" }] },
+      tabs: [{ id: "t", harness: "claude", status: "waiting", goesOnAt: soon() }, { id: "u", harness: "codex", status: "waiting" }],
+    });
+    expect(one(asks)).toMatchObject({ needsYou: true, liveStatus: "needs_attention", tabId: "u" });
+  });
+});
+
+describe("a chat whose last turn failed", () => {
+  const failed = (status: "waiting" | "completed", fields: Partial<SessionSummary> = {}, tab: Partial<SessionSummary["tabs"][number]> = {}) =>
+    session("a", { rowStatus: { tabs: [{ status: "completed", activity: "turn_failed" }] }, tabs: [{ id: "t", harness: "codex", status, turnFailed: true, ...tab }], ...fields });
+
+  it("is news and calls nobody, whether its warning stands in the chat or not", () => {
+    for (const status of ["waiting", "completed"] as const) {
+      const row = one(failed(status));
+      expect(row, status).toMatchObject({ needsYou: false, unread: true, liveStatus: "unread" });
+      expect(row.status, status).toMatchObject({ mark: "failed", words: "Failed" });
+      expect(row.tabs[0].status.mark, status).toBe("failed");
+      expect(filterCounts([row]), status).toMatchObject({ needs: 0, working: 0 });
+      expect(branchChats(row.session)[0], status).toMatchObject({ state: "done", unread: true });
+    }
+  });
+
+  it("reads the same from a computer that sends no row facts with it", () => {
+    expect(one(failed("waiting", { rowStatus: undefined }))).toMatchObject({ needsYou: false, unread: true, status: { words: "Failed" } });
+  });
+
+  it("goes on by itself first, and is failed once that time has run out", () => {
+    const facts = { rowStatus: { tabs: [{ status: "in_progress" as const, activity: "going_on" as const }] } };
+    expect(one(failed("waiting", facts, { goesOnAt: Date.now() + 10_000 }))).toMatchObject({ needsYou: false, unread: false, liveStatus: "running" });
+    expect(one(failed("waiting", facts, { goesOnAt: Date.now() - GOES_ON_GRACE_MS - 1 }))).toMatchObject({ needsYou: false, unread: true, status: { words: "Failed" } });
+  });
+
+  it("asks for the person when the computer does not say that it failed", () => {
+    expect(one(failed("waiting", { rowStatus: { tabs: [{ status: "waiting", activity: null }] } }, { turnFailed: undefined }))).toMatchObject({ needsYou: true, liveStatus: "needs_attention" });
   });
 });
 

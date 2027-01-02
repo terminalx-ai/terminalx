@@ -8,7 +8,7 @@
 // and pressable whatever tab the panel shows and on a page with no chat, and names and notices stay readable.
 // Run after pnpm build: node scripts/webkit/bot-chat.mjs
 // BOT_CHAT_SHOTS=<dir> saves a screenshot of each case.
-import { launch, open, openSession, report, serve, sidebar, openBotPanel, openRightPanelTab } from "./harness.mjs";
+import { launch, open, openSession, report, serve, sidebar, openBotPanel, openRightPanelTab, walkTo } from "./harness.mjs";
 
 const shots = process.env.BOT_CHAT_SHOTS;
 const server = await serve();
@@ -99,6 +99,38 @@ async function smallestWindowsWindow(colorScheme) {
   buttonsOff["Bot"] = await windowButtonsOff(page);
   const note = await inspector.getByTestId("bot-undelivered").locator("p").first().evaluate((words) => ({ width: words.getBoundingClientRect().width, lines: Math.round(words.getBoundingClientRect().height / parseFloat(getComputedStyle(words).lineHeight)) }));
   if (shots) await page.screenshot({ path: `${shots}/bot-chat-smallest-${colorScheme}.png` });
+  // At rest on the panel's tab until its tooltip is open, then straight down to the page's own tab under it, and pressed.
+  await inspector.getByTestId("inspector-tab-chats").click();
+  const work = inspector.getByTestId("inspector-tab-home");
+  await page.mouse.move(500, 480);
+  await walkTo(view.getByTestId("panel-core-tab-bot"));
+  const tip = page.locator("[data-radix-popper-content-wrapper]").filter({ hasText: "Bot" });
+  await tip.waitFor();
+  const [tipBox, workBox] = [await tip.boundingBox(), await work.boundingBox()];
+  await walkTo(work);
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.waitForTimeout(100);
+  failed += report(`bot panel ${name}`, {
+    "the tooltip of the panel's tab opens over the page's tabs": tipBox.y + tipBox.height > workBox.y && tipBox.x < workBox.x + workBox.width && workBox.x < tipBox.x + tipBox.width,
+    "a tab under that tooltip takes the press": (await work.getAttribute("aria-selected")) === "true",
+  }, { tipBox, workBox });
+  // The tooltip of + beside the tabs, which lies over Work as well: what is under it is what the pointer finds.
+  await walkTo(panel.getByTestId("right-panel-new-tab"));
+  const plusTip = page.locator("[data-radix-popper-content-wrapper]").filter({ hasText: "New tab" });
+  await plusTip.waitFor();
+  const through = await plusTip.evaluate((tip) => {
+    const at = tip.getBoundingClientRect();
+    const tab = document.querySelector("[data-testid=inspector-tab-home]").getBoundingClientRect();
+    const [left, right, top, bottom] = [Math.max(at.left, tab.left), Math.min(at.right, tab.right), Math.max(at.top, tab.top), Math.min(at.bottom, tab.bottom)];
+    const found = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+    return { shared: [Math.round(right - left), Math.round(bottom - top)], found: found?.closest("[data-testid]")?.dataset.testid ?? found?.tagName };
+  });
+  failed += report(`bot panel ${name}`, {
+    "the tooltip of + lies over a tab of the page": through.shared[0] > 0 && through.shared[1] > 0,
+    "that tab is what the pointer finds there": through.found === "inspector-tab-home",
+  }, through);
+
   await inspector.getByTestId("inspector-tab-connectors").click();
   const channels = inspector.getByTestId("inspector-setup-channels");
   await channels.getByRole("button", { name: "Manage Slack" }).waitFor();
@@ -116,7 +148,16 @@ async function smallestWindowsWindow(colorScheme) {
   const actions = plain.getByTestId("turn-cut-off");
   await actions.waitFor();
   const cutOff = await actions.getByRole("button").evaluateAll((all) => all.map((button) => Math.round(button.getBoundingClientRect().top + button.getBoundingClientRect().height / 2)));
-  failed += report(`answer cut off ${name}`, { "its two buttons stand on one line": cutOff.length === 2 && Math.abs(cutOff[0] - cutOff[1]) <= 1 }, cutOff);
+  const countdown = await actions.evaluate((element) => {
+    const quiet = document.body.appendChild(Object.assign(document.createElement("div"), { className: "tx-quiet" }));
+    const ground = getComputedStyle(quiet).backgroundColor;
+    quiet.remove();
+    return { ground: getComputedStyle(element).backgroundColor, quiet: ground };
+  });
+  failed += report(`answer cut off ${name}`, {
+    "its two buttons stand on one line": cutOff.length === 2 && Math.abs(cutOff[0] - cutOff[1]) <= 1,
+    "it lies on the quiet ground while it goes on by itself": countdown.ground === countdown.quiet,
+  }, { cutOff, ...countdown });
   await openRightPanelTab(page, "changes");
   buttonsOff["changes, of a session"] = await windowButtonsOff(page);
 

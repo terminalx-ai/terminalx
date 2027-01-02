@@ -385,7 +385,7 @@ impl Rig {
             source_timestamp: None,
             message_times: HashMap::new(),
             live_text: Default::default(),
-            compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(), stdio_retiring: None, codex_project_left_out: false,
+            compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, turn_failed: false, failure_told: false, usage_limit: None, stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(), stdio_retiring: None, codex_project_left_out: false,
             status: TabStatus::Idle,
             child: None,
             child_pid: None,
@@ -444,6 +444,7 @@ impl Rig {
             signed_out_in_turn: false,
             auth_retry_loop_aborted: false,
             turn_local_owner_generation: None,
+            turn_owner: TurnOwner::default(),
             non_local_input_rev: 0,
             stop_rev: 0,
             stops_asked: 0,
@@ -929,6 +930,49 @@ fn a_denied_codex_command_run_again_is_asked_about_again() {
         ("Denied".into(), None, None),
     ]);
     stale_clicks_do_nothing(&rig, &cards);
+}
+
+/// Ask every time asks about every call, but a list of steps does nothing on
+/// this computer. Recorded from codex-cli 0.180.0: the two lists the agent made
+/// inside a script are only in its hooks, the one it called by itself comes by
+/// the rollout, and a sub-agent's list is not the chat's.
+fn a_codex_step_list_is_asked_of_nobody_and_reaches_the_chat_once() {
+    let rig = Rig::in_mode(CliKind::Codex, "manual");
+    for line in include_str!("harness/codex/fixtures/plan_hooks_0180.jsonl").lines() {
+        let payload: Value = serde_json::from_str(line).unwrap();
+        let frame = HookFrame { session: SESSION.into(), tab: TAB.into(), token: rig.token.clone(), event: "PreToolUse".into(), payload: payload.clone() };
+        let (manager, (said, reply)) = (rig.manager.clone(), std::sync::mpsc::channel());
+        std::thread::spawn(move || said.send(manager.on_hook(frame)));
+        let reply = reply.recv_timeout(Duration::from_secs(10)).expect("a card waits for the reader");
+        assert_eq!(reply.output, Some(json!({})), "go ahead");
+        rig.hook("PostToolUse", payload);
+    }
+    let lists: Vec<_> = rig.events().into_iter().filter_map(|event| match event.payload {
+        Payload::ToolCallStarted { name, input, .. } if name == "update_plan" => Some(input["plan"][0]["status"].as_str().unwrap().to_owned()),
+        _ => None,
+    }).collect();
+    assert_eq!(lists, ["in_progress", "completed"]);
+    assert!(permission_log(&rig).is_empty());
+}
+
+/// Only Codex's own plan tool goes unasked, by exactly its name: a connected
+/// server's tool may call itself something like it, and a frame may name none.
+fn every_other_codex_tool_is_still_asked_about() {
+    for tool in [json!("apply_patch"), json!("mcp__other__update_plan"), json!("update_plans"), Value::Null] {
+        let rig = Rig::in_mode(CliKind::Codex, "manual");
+        let frame = HookFrame { session: SESSION.into(), tab: TAB.into(), token: rig.token.clone(), event: "PreToolUse".into(),
+            payload: json!({ "tool_name": tool, "tool_input": { "plan": [{ "step": "Check", "status": "pending" }] } }) };
+        let manager = rig.manager.clone();
+        let worker = std::thread::spawn(move || manager.on_hook(frame));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let request = loop {
+            if let Some(request) = rig.rt.lock().unwrap().pending.keys().next().cloned() { break request; }
+            assert!(!worker.is_finished() && Instant::now() < deadline, "{tool} was not asked about");
+            std::thread::sleep(MOMENT);
+        };
+        rig.manager.respond_permission(SESSION, TAB, &request, "deny").unwrap();
+        assert_ne!(worker.join().unwrap().output, Some(json!({})), "{tool}: a no is said to Codex");
+    }
 }
 
 /// The status and output of a read-only command TerminalX ran itself, from
@@ -1986,6 +2030,23 @@ fn a_transcript_end_waits_out_the_hooks_before_the_watcher_closes_it() {
     assert_eq!(*rig.observer.completed.lock().unwrap(), [(SESSION.to_string(), TAB.to_string(), Some("pong".to_string()))]);
 }
 
+/// Nobody has looked at a chat because the runtime ended and stopped its agent.
+#[test]
+fn an_answer_nobody_has_read_is_unread_after_an_orderly_end() {
+    for read in [false, true] {
+        let rig = Rig::on(CliKind::Claude, "opus", None);
+        rig.start_turn();
+        rig.end_turn_in_transcript();
+        rig.hook("Stop", json!({ "last_assistant_message": "pong" }));
+        assert_eq!(rig.tab().status, TabStatus::Completed);
+        if read { rig.manager.mark_read(SESSION, TAB).unwrap(); }
+        let before = rig.tab().status;
+        rig.manager.stop_all_confirmed().unwrap();
+        idle_orphaned_tabs();
+        assert_eq!((rig.tab().status, before), (before, if read { TabStatus::Idle } else { TabStatus::Completed }), "read: {read}");
+    }
+}
+
 /// `/clear` ends Claude Code's session to start a new one (#1498): the turn
 /// the composer opened for it is a command that ran, not a stopped turn, and
 /// an automation that sent it completed. Any other end still aborts.
@@ -2797,7 +2858,7 @@ fn an_open_turn_recovers_on_its_next_tool_or_reasoning_event() {
 
 #[test]
 fn claude_api_error_at_the_pty_turn_boundary() {
-    for (resumed, stop_hook) in [(false, false), (true, false), (false, true)] {
+    for (resumed, stop_hook) in [(false, None), (true, None), (false, Some("Stop")), (false, Some("StopFailure"))] {
         let rig = Rig::working(CliKind::Claude);
         let message = "Provider could not finish this response";
         let record = json!({ "type": "assistant", "uuid": "api-error", "isApiErrorMessage": true,
@@ -2807,8 +2868,8 @@ fn claude_api_error_at_the_pty_turn_boundary() {
         if resumed {
             rig.append(&agent_text(CliKind::Claude, "resumed"));
         }
-        if stop_hook {
-            rig.hook("Stop", json!({ "last_assistant_message": message }));
+        if let Some(event) = stop_hook {
+            rig.hook(event, json!({ "error": "unknown", "last_assistant_message": message }));
         } else {
             rig.append(&first_turn().1);
             rig.advance(PATIENCE.settle);
@@ -2822,6 +2883,95 @@ fn claude_api_error_at_the_pty_turn_boundary() {
         assert_eq!(rig.observer.completed.lock().unwrap().len(), usize::from(resumed));
         assert_eq!(rig.observer.failed.lock().unwrap().len(), usize::from(!resumed));
         assert_eq!(rig.status(), if resumed { TabStatus::Completed } else { TabStatus::Waiting });
+    }
+}
+
+/// Codex 0.180 in a terminal calls no hook at the end of a turn it gave up on. Its record of the end carries the reason,
+/// in the words recorded from it: the turn ends as failed, once, and its warning says what kind of failure it was.
+#[test]
+fn a_turn_codex_gave_up_in_a_terminal_ends_as_failed_by_its_record() {
+    for (error, kind) in [
+        (Some("stream disconnected before completion: Transport error: network error: error decoding response body"), Some(RecoveryKind::Disconnected)),
+        (Some("You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com), visit https://chatgpt.com to purchase more credits or try again at 9:13 PM."), Some(RecoveryKind::UsageLimit)),
+        (Some(r#"{"type":"error","error":{"type":"invalid_request_error","message":"The request was refused."}}"#), Some(RecoveryKind::Failed)),
+        (None, None),
+    ] {
+        let rig = Rig::working(CliKind::Codex);
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": SESSION, "projectPath": rig._dir.path(), "cwd": rig._dir.path(),
+            "title": "gave up", "created": index::now(), "modified": index::now(),
+            "tabs": [{ "id": TAB, "harness": "codex", "status": "in_progress", "created": index::now() }]
+        })).unwrap();
+        index::save(&[entry]).unwrap();
+        let error = error.map(|message| json!({ "message": message, "codex_error_info": "other" }));
+        rig.append(&format!("{}\n", json!({ "timestamp": "2026-12-30T15:38:09.685Z", "type": "event_msg",
+            "payload": { "type": "task_complete", "turn_id": "turn-1", "last_agent_message": null, "error": error } })));
+        // At once: until its turn has ended, a chat that goes on by itself asks for a person. An end without a reason
+        // still waits for the `Stop` hook, which has the reply.
+        assert_eq!(rig.turn_open(), kind.is_none(), "{kind:?}");
+        rig.advance(PATIENCE.settle + MOMENT);
+        for _ in 0..3 {
+            rig.tick();
+        }
+        let ends: Vec<_> = rig.events().into_iter().filter_map(|ev| match ev.payload {
+            Payload::TurnCompleted { status, .. } => Some(status), _ => None,
+        }).collect();
+        assert_eq!(ends, [if kind.is_some() { TurnStatus::Error } else { TurnStatus::Ok }], "{kind:?}");
+        let status = if kind.is_some() { TabStatus::Waiting } else { TabStatus::Completed };
+        assert_eq!((rig.turn_open(), rig.status(), rig.banner()), (false, status, kind), "{kind:?}");
+        let failed: Vec<_> = kind.iter().map(|kind| kind.message().to_string()).collect();
+        assert_eq!(*rig.observer.failed.lock().unwrap(), failed, "{kind:?}");
+    }
+}
+
+/// Since 2.1.78 the CLI calls `StopFailure`, not `Stop`, when it gives up on an API error, and writes no end of the
+/// turn to its transcript: the hook alone ends it, as a failure, whether its error line came before, later or never.
+#[test]
+fn a_turn_claude_code_gave_up_ends_as_failed_with_its_own_hook() {
+    let message = "API Error: 400 The request was refused.";
+    let record = format!("{}\n", json!({ "type": "assistant", "uuid": "api-error", "isApiErrorMessage": true, "error": "unknown",
+        "message": { "role": "assistant", "model": "<synthetic>", "content": [{"type": "text", "text": message}] } }));
+    let gave_up = json!({ "hook_event_name": "StopFailure", "error": "unknown", "last_assistant_message": message });
+    for written in ["before", "later", "never"] {
+        let rig = Rig::working(CliKind::Claude);
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": SESSION, "projectPath": rig._dir.path(), "cwd": rig._dir.path(),
+            "title": "gave up", "created": index::now(), "modified": index::now(),
+            "tabs": [{ "id": TAB, "harness": "claude", "status": "in_progress", "created": index::now() }]
+        })).unwrap();
+        index::save(&[entry]).unwrap();
+        // A subagent's failure ends nothing: the agent it works for goes on.
+        rig.hook("StopFailure", json!({ "agent_id": "worker", "error": "unknown", "last_assistant_message": message }));
+        assert!(rig.turn_open(), "{written}");
+        if written == "before" {
+            rig.append(&record);
+        }
+        rig.hook("StopFailure", gave_up.clone());
+        if written == "later" {
+            rig.append(&record);
+        }
+        let ends: Vec<_> = rig.events().into_iter().filter_map(|ev| match ev.payload {
+            Payload::TurnCompleted { status, final_text, .. } => Some((status, final_text)), _ => None,
+        }).collect();
+        assert_eq!(ends, [(TurnStatus::Error, Some(RecoveryKind::Failed.message().to_string()))], "{written}");
+        assert_eq!((rig.turn_open(), rig.status(), rig.banner()), (false, TabStatus::Waiting, Some(RecoveryKind::Failed)), "{written}");
+        // Its row says Failed, now and after the runtime ended and a fresh one looks at the chat.
+        let row = |manager: &SessionManager| {
+            let sessions = [index::get(SESSION).unwrap()];
+            row_status::select(&manager.row_statuses_among(&sessions, &sessions)[SESSION])["id"].clone()
+        };
+        assert_eq!(row(&rig.manager), "turn_failed", "{written}");
+        assert!(rig.events().iter().all(|ev| !matches!(&ev.payload, Payload::AssistantText { text, .. } if text == message)), "{written}: an error is no answer");
+        assert!(rig.observer.completed.lock().unwrap().is_empty(), "{written}");
+        assert_eq!(*rig.observer.failed.lock().unwrap(), [RecoveryKind::Failed.message()], "{written}");
+        rig.manager.stop_all_confirmed().unwrap();
+        idle_orphaned_tabs();
+        let later = SessionManager::new(
+            Arc::new(crate::sink::BroadcastSink::new(16)), Arc::new(crate::sink::NoObserver),
+            Arc::new(Host::new()), Arc::new(pty::Terminals::new()),
+            Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap(),
+        );
+        assert_eq!(row(&later), "turn_failed", "{written}: after a restart");
     }
 }
 
@@ -5027,6 +5177,8 @@ fn session_watch_batch_2() {
     a_command_run_again_with_a_reworded_justification_files_no_second_card();
     a_codex_command_asked_about_runs_outside_the_sandbox_only_when_that_is_allowed_too();
     a_denied_codex_command_run_again_is_asked_about_again();
+    a_codex_step_list_is_asked_of_nobody_and_reaches_the_chat_once();
+    every_other_codex_tool_is_still_asked_about();
     a_provider_sandbox_that_could_narrow_reads_keeps_discovery_on_the_card();
     codex_normalized_input_never_reuses_unguarded_turn_answers();
     execution_directory_never_falls_back_to_a_codex_session_directory();
@@ -5288,6 +5440,58 @@ fn handover_protects_work_for_every_structured_provider() {
         rig.rt.lock().unwrap().queued.clear();
         check(None);
     }
+}
+
+/// Recorded from Claude Code 2.1.358 (`claude_subagent_2_1_358.provenance.json`): in one turn the main agent makes two
+/// tasks and starts a sub-agent, which makes two of its own, changes the first two and lists the files.
+#[test]
+fn a_sub_agents_work_over_pipes_is_not_the_main_agents() {
+    use crate::structured_chat::claude_stdio::ClaudeStreamParser;
+    let rig = Rig::new();
+    let streamed = Mutex::new(String::new());
+    let mut parser = ClaudeStreamParser::new("chat");
+    rig.rt.lock().unwrap().open_turn();
+    for line in include_str!("structured_chat/fixtures/claude_subagent_2_1_358.jsonl").lines() {
+        for event in parser.parse_line(line, 0).events {
+            rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &streamed);
+        }
+    }
+    let calls = |whose: Option<&str>| -> Vec<String> {
+        rig.events().into_iter().filter(|event| event.subagent.as_ref().map(|agent| agent.id.as_str()) == whose).filter_map(|event| match event.payload {
+            Payload::ToolCallStarted { name, input, .. } => Some(format!("{name} {}", input["subject"].as_str().or(input["taskId"].as_str()).unwrap_or_default()).trim_end().to_owned()),
+            _ => None,
+        }).collect()
+    };
+    assert_eq!(calls(None), ["ToolSearch", "TaskCreate Main one", "TaskCreate Main two", "TaskUpdate 1", "Agent"]);
+    assert_eq!(calls(Some("toolu_5")), ["ToolSearch", "TaskCreate Sub one", "TaskCreate Sub two", "TaskUpdate 1", "TaskUpdate 2", "Bash"]);
+    // Each result stands with the call it answers.
+    let results = |whose: Option<&str>| rig.events().into_iter().filter(|event| event.subagent.as_ref().map(|agent| agent.id.as_str()) == whose
+        && matches!(event.payload, Payload::ToolCallCompleted { .. })).count();
+    assert_eq!((results(None), results(Some("toolu_5"))), (5, 6));
+    let said: Vec<String> = rig.events().into_iter().filter_map(|event| match event.payload { Payload::AssistantText { text, .. } => Some(text), _ => None }).collect();
+    assert_eq!(said, ["Main ends."]);
+    assert!(!rig.turn_open());
+}
+
+/// A sub-agent can go on after the turn that started it: that is no new turn of the main agent's, and its failure ends none.
+#[test]
+fn a_sub_agent_over_pipes_neither_opens_nor_ends_a_turn() {
+    use crate::structured_chat::claude_stdio::ClaudeStreamParser;
+    let rig = Rig::new();
+    let streamed = Mutex::new(String::new());
+    let mut parser = ClaudeStreamParser::new("chat");
+    let mut read = |line: Value| for event in parser.parse_line(&line.to_string(), 0).events {
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &streamed);
+    };
+    let of_sub_agent = |message: Value, error: Option<&str>| json!({ "type": "assistant", "parent_tool_use_id": "toolu_1", "message": message, "error": error });
+    let call = json!({ "content": [{ "type": "tool_use", "id": "toolu_2", "name": "Read", "input": { "file_path": "README.md" } }] });
+    rig.rt.lock().unwrap().open_turn();
+    read(of_sub_agent(json!({ "content": [{ "type": "text", "text": "API Error: 500" }] }), Some("server_error")));
+    assert!(rig.turn_open(), "its failure is its call's result");
+    read(json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "result": "Started it." }));
+    assert!(!rig.turn_open());
+    read(of_sub_agent(call, None));
+    assert!(!rig.turn_open(), "nobody asked the main agent anything");
 }
 
 #[test]
@@ -6120,6 +6324,7 @@ fn every_codex_chat_says_of_the_project_what_holds_for_this_start() {
         let args: Vec<_> = cmd.get_args().map(|arg| arg.to_str().unwrap().to_owned()).collect();
         let word = args.windows(2).filter(|pair| pair[0] == "-c" && pair[1].starts_with("projects=")).map(|pair| pair[1].parse::<toml::Table>().unwrap()).collect::<Vec<_>>();
         assert_eq!(word.len(), 1, "said once at every start: {args:?}");
+        assert_eq!(args.iter().filter(|arg| *arg == "tools.update_plan.enabled=true").count(), 1, "its plan tool: {args:?}");
         word[0]["projects"][path.to_str().unwrap()]["trust_level"].as_str().unwrap().to_owned()
     };
     let of_an_automation = codex_automation_entry(&rig, &cwd);
@@ -8089,6 +8294,978 @@ fn what_a_chats_agent_had_said_is_kept_when_it_dies_mid_answer() {
     let _ = engine.stop_session(SESSION, TAB);
 }
 
+/// What Claude Code says at the end of a lost connection, after its own retries.
+const LOST: &str = "API Error: Connection dropped (ECONNRESET). Check the gateway set in ANTHROPIC_BASE_URL, then try again.";
+
+fn failed(message: &str) -> crate::structured_chat::provider::StructuredEvent {
+    crate::structured_chat::provider::StructuredEvent::TurnFailed { turn_id: None, message: message.into(), recoverable: true }
+}
+
+/// Over pipes too, only a general failure is an end told as failed. What asks something of the reader leaves its
+/// warning, once, and waits.
+#[test]
+fn a_chats_turn_that_fails_waits_with_its_warning_unless_the_failure_is_a_general_one() {
+    use crate::structured_chat::provider::StructuredEvent;
+    let refused = || StructuredEvent::AuthRequired { provider: "claude".into(), message: "Not logged in · Please run /login".into(), retry_attempts: 1 };
+    for (end, warning) in [
+        (failed(LOST), Some(RecoveryKind::Disconnected)),
+        (failed("You've hit your session limit · resets 8pm"), Some(RecoveryKind::UsageLimit)),
+        (failed("Prompt is too long"), Some(RecoveryKind::ContextLimit)),
+        (failed("API Error: Request rejected (429)"), Some(RecoveryKind::Capacity)),
+        (refused(), Some(RecoveryKind::SignedOut)),
+        (failed("API Error: 400 The request was refused."), None),
+        (StructuredEvent::ProviderExited { code: Some(1), stderr: String::new() }, None),
+    ] {
+        // Each rig holds the test home's lock.
+        let (rig, engine) = Rig::chatting("opus");
+        {
+            let mut rt = rig.rt.lock().unwrap();
+            rt.open_turn();
+            rt.status = TabStatus::InProgress;
+        }
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &end, &Mutex::new(String::new()));
+        let raised: Vec<_> = rig.events().iter().filter_map(|e| match &e.payload { Payload::Recovery { kind } => *kind, _ => None }).collect();
+        assert_eq!(raised, Vec::from_iter(warning), "{end:?}");
+        let (status, told) = { let rt = rig.rt.lock().unwrap(); (rt.status, told_failed(&rt)) };
+        assert_eq!((status, told), if warning.is_some() { (TabStatus::Waiting, false) } else { (TabStatus::Completed, true) }, "{end:?}");
+        assert!(!rig.turn_open());
+        let _ = engine.stop_session(SESSION, TAB);
+    }
+}
+
+/// The same for Codex, from the lines its app-server 0.180 writes: an error, and the end of the turn with the same words.
+/// One it will try again is no end: without a network it waits by itself, for as long as that takes.
+#[test]
+fn a_codex_chats_turn_that_fails_waits_with_its_warning_unless_the_failure_is_a_general_one() {
+    use crate::structured_chat::{codex_pool::CodexProtocol, provider::ProviderKind};
+    for (words, warning) in [
+        ("stream disconnected before completion: Transport error: network error: error decoding response body", Some(RecoveryKind::Disconnected)),
+        ("You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 8:35 PM.", Some(RecoveryKind::UsageLimit)),
+        ("Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.", Some(RecoveryKind::ContextLimit)),
+        ("unexpected status 401 Unauthorized: Incorrect API key provided.", Some(RecoveryKind::SignedOut)),
+        (r#"{"error":{"type":"invalid_request_error","message":"The request was refused."}}"#, None),
+    ] {
+        let (rig, engine) = Rig::codex_asked_over_pipes();
+        let mut agent = crate::structured_chat::tests::stand_in_agent(SESSION, None);
+        (agent.provider, agent.provider_session_id) = (ProviderKind::Codex, Some("thread".into()));
+        let mut codex = CodexProtocol::new(&agent);
+        let streamed = Mutex::new(String::new());
+        let mut hear = |line: serde_json::Value| {
+            for event in codex.receive(Some(&line), 1).events { rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &streamed); }
+        };
+        let error = |words: &str, again: bool| json!({ "method": "error", "params": { "threadId": "thread", "turnId": "turn", "willRetry": again, "error": { "message": words } } });
+        hear(json!({ "method": "turn/started", "params": { "threadId": "thread", "turn": { "id": "turn", "status": "inProgress" } } }));
+        hear(error("Reconnecting... waiting for network", true));
+        assert_eq!((rig.turn_open(), rig.status(), rig.recovery()), (true, TabStatus::InProgress, None), "{words}");
+        hear(error(words, false));
+        hear(json!({ "method": "turn/completed", "params": { "threadId": "thread", "turn": { "id": "turn", "status": "failed", "error": { "message": words } } } }));
+        let events = rig.events();
+        let raised: Vec<_> = events.iter().filter_map(|e| match &e.payload { Payload::Recovery { kind } => *kind, _ => None }).collect();
+        let ends = events.iter().filter(|e| matches!(e.payload, Payload::TurnCompleted { .. })).count();
+        assert_eq!((raised, ends), (Vec::from_iter(warning), 1), "{words}");
+        let (status, told) = { let rt = rig.rt.lock().unwrap(); (rt.status, told_failed(&rt)) };
+        assert_eq!((status, told), if warning.is_some() { (TabStatus::Waiting, false) } else { (TabStatus::Completed, true) }, "{words}");
+        let _ = engine.stop_session(SESSION, TAB);
+    }
+}
+
+/// Codex's own words again, for what goes on by itself: after a lost connection within seconds, which the tab says. After
+/// a plan's limit when it ends, in hours, which its row says and which is no reason to tell the chat as at work.
+#[test]
+fn a_codex_chat_goes_on_when_its_own_words_say_it_can() {
+    use crate::structured_chat::{codex_pool::CodexProtocol, provider::ProviderKind};
+    let fails = |words: &str, before: &str| {
+        let (rig, engine) = Rig::codex_asked_over_pipes();
+        let mut agent = crate::structured_chat::tests::stand_in_agent(SESSION, None);
+        (agent.provider, agent.provider_session_id) = (ProviderKind::Codex, Some("thread".into()));
+        let mut codex = CodexProtocol::new(&agent);
+        for line in [
+            json!({ "method": "turn/started", "params": { "threadId": "thread", "turn": { "id": "turn", "status": "inProgress" } } }),
+            json!({ "method": "error", "params": { "threadId": "thread", "turnId": "turn", "willRetry": true, "error": { "message": before } } }),
+            json!({ "method": "error", "params": { "threadId": "thread", "turnId": "turn", "willRetry": false, "error": { "message": words } } }),
+            json!({ "method": "turn/completed", "params": { "threadId": "thread", "turn": { "id": "turn", "status": "failed", "error": { "message": words } } } }),
+        ] {
+            for event in codex.receive(Some(&line), 1).events { rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &Mutex::new(String::new())); }
+        }
+        (rig, engine)
+    };
+    {
+        let (rig, engine) = fails("stream disconnected before completion: Transport error: network error: error decoding response body", "Reconnecting... 1/1");
+        let armed = rig.timer().expect("it goes on by itself");
+        assert!(armed.cut_off.is_some());
+        let until = Instant::now() + Duration::from_secs(5);
+        while rig.tab().goes_on_at() != Some(armed.resume_at_ms) { assert!(Instant::now() < until, "the tab says when"); std::thread::sleep(MOMENT); }
+        assert_eq!(rig.manager.auto_resume().process_due(armed.resume_at_ms), 1);
+        assert_eq!((rig.times_it_went_on(), rig.status()), (1, TabStatus::InProgress));
+        let _ = engine.stop_session(SESSION, TAB);
+    }
+    {
+        // The time stands only in these words.
+        let (rig, engine) = fails("You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 8:35 PM.", "Reconnecting... 1/1");
+        let armed = rig.timer().expect("it goes on when the limit ends");
+        assert!(armed.cut_off.is_none());
+        let limit = rig.tab().usage_limit().expect("the row says so");
+        assert_eq!(limit.resets_at_ms, Some(armed.resets_at_ms));
+        assert_eq!((rig.tab().goes_on_at(), rig.status()), (None, TabStatus::Waiting));
+        let _ = engine.stop_session(SESSION, TAB);
+    }
+}
+
+/// What `wait` is told of a chat over pipes: a general failure is one, though it left no warning, and one that is cut off
+/// needs nobody until its time has run out.
+#[test]
+fn a_wait_hears_that_a_chat_over_pipes_failed_or_goes_on() {
+    let end = |rig: &Rig, words: &str| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &failed(words), &Mutex::new(String::new()));
+    let seen = |rig: &Rig| { let view = rig.manager.wait_view(SESSION, TAB); (view.status, view.recovery, view.goes_on, view.failed) };
+    {
+        let (rig, engine) = Rig::asked_over_pipes();
+        end(&rig, "API Error: 400 The request was refused.");
+        assert_eq!(seen(&rig), (TabStatus::Completed, None, false, true));
+        assert_eq!(crate::worker_report::why_it_failed(&rig.events()).as_deref(), Some("API Error: 400 The request was refused."));
+        let _ = engine.stop_session(SESSION, TAB);
+    }
+    let (rig, engine) = Rig::asked_over_pipes();
+    end(&rig, LOST);
+    // At once: whoever waits is woken by the state, before the timer is set.
+    assert_eq!(seen(&rig), (TabStatus::Waiting, Some(RecoveryKind::Disconnected), true, false));
+    rig.timer().expect("it goes on by itself");
+    rig.manager.auto_resume().cancel(SESSION, TAB, "user_cancelled").unwrap();
+    rig.rt.lock().unwrap().recovery_since = Some(Instant::now() - index::GOES_ON_KNOWN);
+    assert_eq!(seen(&rig), (TabStatus::Waiting, Some(RecoveryKind::Disconnected), false, false), "nothing goes on");
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+/// A wait that runs while the connection is lost answers when the chat has gone on and ended.
+#[test]
+fn a_running_wait_outlasts_a_lost_connection() {
+    use crate::structured_chat::provider::{StructuredEvent, StructuredTurnStatus};
+    let (rig, engine) = Rig::asked_over_pipes();
+    let tell = |event: &StructuredEvent| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, event, &Mutex::new(String::new()));
+    let service = crate::control::ControlService::headless(rig.manager.sink.clone(), rig.manager.clone(), crate::hooks::prepare_control().unwrap(), "test".into());
+    let waiting = std::thread::spawn(move || service.execute_for_tests("wait", json!({ "target": SESSION, "timeoutSeconds": 30, "withReply": true })).unwrap());
+    std::thread::sleep(Duration::from_millis(300));
+    tell(&failed(LOST));
+    let armed = rig.timer().expect("it goes on by itself");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!waiting.is_finished(), "it goes on by itself: nobody is needed");
+    assert_eq!(rig.manager.auto_resume().process_due(armed.resume_at_ms), 1);
+    tell(&StructuredEvent::TurnCompleted { turn_id: None, status: StructuredTurnStatus::Completed, final_text: Some("Done.".into()), usage: None });
+    let answer = waiting.join().unwrap();
+    assert_eq!((answer["reason"].as_str(), answer["reply"].as_str()), (Some("stop"), Some("Done.")), "{answer}");
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+/// What fails while no turn runs, a conversation opened ahead say, cuts nothing off: the turn before it ended well.
+#[test]
+fn a_failure_after_the_turn_sets_no_timer() {
+    use crate::structured_chat::provider::{StructuredEvent, StructuredTurnStatus};
+    let (rig, engine) = Rig::asked_over_pipes();
+    let tell = |event: &StructuredEvent| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, event, &Mutex::new(String::new()));
+    tell(&StructuredEvent::TurnCompleted { turn_id: None, status: StructuredTurnStatus::Completed, final_text: Some("Done.".into()), usage: None });
+    tell(&failed(LOST));
+    assert_eq!(rig.timer(), None);
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+/// What the lists say of each ending, now, once the agent has exited after it, and in the next runtime.
+#[test]
+fn the_row_of_a_chat_over_pipes_says_how_its_turn_ended() {
+    use crate::structured_chat::provider::StructuredEvent;
+    let row = |manager: &SessionManager| {
+        let sessions = [index::get(SESSION).unwrap()];
+        row_status::select(&manager.row_statuses_among(&sessions, &sessions)[SESSION])["id"].as_str().unwrap().to_owned()
+    };
+    let refused = StructuredEvent::AuthRequired { provider: "claude".into(), message: "Not logged in · Please run /login".into(), retry_attempts: 1 };
+    for (end, said) in [
+        (failed(LOST), "needs_attention"),
+        (failed("You've hit your session limit · resets 8pm"), "needs_attention"),
+        (failed("Prompt is too long"), "needs_attention"),
+        (refused, "setup_failed"),
+        (failed("API Error: 400 The request was refused."), "turn_failed"),
+    ] {
+        let (rig, engine) = Rig::chatting("opus");
+        let tell = |event: &StructuredEvent| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, event, &Mutex::new(String::new()));
+        rig.rt.lock().unwrap().open_turn();
+        rig.manager.set_status(&mut rig.rt.lock().unwrap(), TabStatus::InProgress);
+        tell(&end);
+        let warning = rig.recovery();
+        assert_eq!(row(&rig.manager), said, "{end:?}");
+        assert_eq!(rig.tab().turn_failed(), said == "turn_failed", "{end:?}");
+        // Its process ends with an error a while after the turn: no turn ended with it.
+        tell(&StructuredEvent::ProviderExited { code: Some(1), stderr: String::new() });
+        assert_eq!((row(&rig.manager).as_str(), rig.recovery()), (said, warning), "{end:?}, then its agent exited");
+        let _ = engine.stop_session(SESSION, TAB);
+        // The next runtime tells a failed turn until it is read. It raises nothing for the others by itself.
+        rig.manager.stop_all_confirmed().unwrap();
+        idle_orphaned_tabs();
+        let later = SessionManager::new(
+            Arc::new(crate::sink::BroadcastSink::new(16)), Arc::new(crate::sink::NoObserver),
+            Arc::new(Host::new()), Arc::new(pty::Terminals::new()),
+            Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap(),
+        );
+        assert_eq!(row(&later) == "turn_failed", said == "turn_failed", "{end:?}, after a restart");
+        later.mark_read(SESSION, TAB).unwrap();
+        assert_ne!(row(&later), "turn_failed", "{end:?}, read");
+    }
+}
+
+/// Whatever a person is needed for is still said by the next runtime, though nobody opens the chat, and once only: the
+/// windows knew of it. A failed turn is told as failed, as before.
+#[test]
+fn a_chat_over_pipes_that_needs_a_person_still_says_so_in_the_next_runtime() {
+    use crate::structured_chat::provider::StructuredEvent;
+    let refused = StructuredEvent::AuthRequired { provider: "claude".into(), message: "Not logged in · Please run /login".into(), retry_attempts: 1 };
+    let ends = [
+        (failed("You've hit your session limit · resets 8pm"), false, RecoveryKind::UsageLimit),
+        (failed(LOST), true, RecoveryKind::Disconnected),
+        (failed(LOST), false, RecoveryKind::Disconnected),
+        (failed("Prompt is too long"), false, RecoveryKind::ContextLimit),
+        (refused, false, RecoveryKind::SignedOut),
+    ];
+    for ((end, put_off, warning), in_order) in ends.iter().flat_map(|end| [(end.clone(), false), (end.clone(), true)]) {
+        let end = (end, if in_order { "ended in order" } else { "killed" });
+        let (rig, engine) = Rig::asked_over_pipes();
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &end.0, &Mutex::new(String::new()));
+        let timer = rig.timer();
+        assert!(timer.is_some() || warning != RecoveryKind::Disconnected, "it goes on by itself");
+        if put_off { rig.manager.auto_resume().cancel(SESSION, TAB, "user_cancelled").unwrap(); }
+        // What the timer says of itself is on the tab before the runtime ends.
+        let until = Instant::now() + Duration::from_secs(5);
+        while rig.tab().goes_on_at() != rig.manager.auto_resume().goes_on_at(SESSION, TAB) && Instant::now() < until { std::thread::sleep(Duration::from_millis(20)); }
+        assert_eq!((rig.tab().status, rig.recovery()), (TabStatus::Waiting, Some(warning)), "{end:?}");
+        let limit = rig.tab().usage_limit();
+        assert_eq!(limit.is_some(), warning == RecoveryKind::UsageLimit, "{end:?}");
+        let _ = engine.stop_session(SESSION, TAB);
+
+        // Killed, nothing settles the tab. In order, every tab is stopped.
+        if in_order { rig.manager.stop_all_confirmed().unwrap(); }
+        let left = idle_orphaned_tabs_except(&Default::default(), &Default::default());
+        let later = SessionManager::new(
+            Arc::new(crate::sink::BroadcastSink::new(16)), Arc::new(crate::sink::NoObserver),
+            Arc::new(Host::new()), Arc::new(pty::Terminals::new()),
+            Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap(),
+        );
+        assert_eq!(rig.tab().status, TabStatus::Waiting, "{end:?}, before anybody has looked");
+        later.settle_left_waiting(&left);
+        let rt = later.runtime(SESSION, TAB).unwrap();
+        assert_eq!(rt.lock().unwrap().recovery, Some(warning), "{end:?}, after a restart");
+        assert_eq!((rig.tab().status, rig.tab().goes_on_at(), rig.tab().usage_limit()), (TabStatus::Waiting, None, limit), "{end:?}, after a restart");
+        let sessions = [index::get(SESSION).unwrap()];
+        let said = if warning == RecoveryKind::SignedOut { "setup_failed" } else { "needs_attention" };
+        assert_eq!(row_status::select(&later.row_statuses_among(&sessions, &sessions)[SESSION])["id"], said, "{end:?}, after a restart");
+    }
+}
+
+/// An agent that dies in a quiet chat failed no turn: the chat stays as it was, read or not, and sends nothing, whatever
+/// the agent's last words were. In a turn, the same exit is a failure.
+#[test]
+fn an_agent_that_exits_in_a_quiet_chat_fails_no_turn() {
+    use crate::structured_chat::provider::{StructuredEvent, StructuredTurnStatus};
+    let exit = StructuredEvent::ProviderExited { code: Some(1), stderr: "Connection error.".into() };
+    let done = StructuredEvent::TurnCompleted { turn_id: None, status: StructuredTurnStatus::Completed, final_text: Some("Done.".into()), usage: None };
+    let refused = failed("API Error: 400 The request was refused.");
+    // How the turn ended, whether somebody looked at it since, and what stands on the tab from then on.
+    for (end, read, stands) in [
+        (&done, true, (TabStatus::Idle, false)),
+        (&done, false, (TabStatus::Completed, false)),
+        (&refused, true, (TabStatus::Idle, false)),
+        (&refused, false, (TabStatus::Completed, true)),
+    ] {
+        let (rig, engine) = Rig::asked_over_pipes();
+        let tell = |event: &StructuredEvent| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, event, &Mutex::new(String::new()));
+        let tab = || (rig.tab().status, rig.tab().turn_failed());
+        tell(end);
+        if read { rig.manager.mark_read(SESSION, TAB).unwrap(); }
+        assert_eq!(tab(), stands, "{end:?}, read: {read}");
+        tell(&exit);
+        assert_eq!(tab(), stands, "{end:?}, read: {read}, then its agent exited");
+        assert_eq!(told_failed(&rig.rt.lock().unwrap()), stands.1, "{end:?}, read: {read}");
+        assert_eq!(rig.timer(), None, "{end:?}, read: {read}: no turn was cut off");
+        let _ = engine.stop_session(SESSION, TAB);
+        rig.manager.stop_all_confirmed().unwrap();
+        assert_eq!(tab(), stands, "{end:?}, read: {read}, then the runtime ended");
+    }
+    let (rig, engine) = Rig::asked_over_pipes();
+    rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &StructuredEvent::ProviderExited { code: Some(1), stderr: String::new() }, &Mutex::new(String::new()));
+    assert_eq!((rig.tab().status, rig.tab().turn_failed()), (TabStatus::Completed, true), "in a turn it is a failure");
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+/// While its timer runs, such a chat is at work in the lists, whether its agent still lives or not.
+#[test]
+fn a_chat_over_pipes_is_at_work_in_the_lists_until_it_goes_on() {
+    use crate::structured_chat::provider::StructuredEvent;
+    let (rig, engine) = Rig::asked_over_pipes();
+    let tell = |event: &StructuredEvent| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, event, &Mutex::new(String::new()));
+    let facts = || {
+        let sessions = [index::get(SESSION).unwrap()];
+        rig.manager.row_statuses_among(&sessions, &sessions)[SESSION]["tabs"][0].clone()
+    };
+    tell(&failed(LOST));
+    let armed = rig.timer().expect("it goes on by itself");
+    assert_eq!(facts(), json!({ "status": "in_progress", "activity": "going_on" }));
+    tell(&StructuredEvent::ProviderExited { code: Some(1), stderr: String::new() });
+    assert_eq!(rig.timer().map(|still| still.dispatch_id), Some(armed.dispatch_id));
+    assert_eq!(facts(), json!({ "status": "in_progress", "activity": "going_on" }), "its agent exited meanwhile");
+    // Told not to: it needs the person, and did not fail.
+    rig.manager.auto_resume().cancel(SESSION, TAB, "user_cancelled").unwrap();
+    assert_eq!(facts(), json!({ "status": "waiting", "activity": null }));
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+impl Rig {
+    /// A chat over pipes in a turn that the person at this computer asked for.
+    fn asked_over_pipes() -> (Self, Arc<crate::structured_chat::StructuredChatEngine>) {
+        let (rig, engine) = Self::sent_over_pipes();
+        index::update_tab(SESSION, TAB, |tab| { tab.provider_session_id = Some("conv-1".into()); Ok(()) }).unwrap();
+        writes_down("Fix the check.", &index::now());
+        (rig, engine)
+    }
+
+    /// The same with Codex, which has written the message into the file of its thread `thread`.
+    fn codex_asked_over_pipes() -> (Self, Arc<crate::structured_chat::StructuredChatEngine>) {
+        let (rig, engine) = Self::sent_over_pipes();
+        index::update_tab(SESSION, TAB, |tab| { (tab.harness, tab.provider_session_id) = ("codex".into(), Some("thread".into())); Ok(()) }).unwrap();
+        {
+            let mut rt = rig.rt.lock().unwrap();
+            rt.harness = "codex".into();
+            if let Engine::StructuredStdio(state) = &mut rt.engine { state.provider = crate::structured_chat::provider::ProviderKind::Codex; }
+        }
+        writes_down("Fix the check.", &index::now());
+        (rig, engine)
+    }
+
+    /// The same before its agent has read the message.
+    fn sent_over_pipes() -> (Self, Arc<crate::structured_chat::StructuredChatEngine>) {
+        let (rig, engine) = Rig::chatting("opus");
+        index::update_tab(SESSION, TAB, |tab| { tab.transport = index::AgentTransport::StructuredStdio; Ok(()) }).unwrap();
+        // Where the app itself reads a chat, as whoever waits for one does.
+        rig.rt.lock().unwrap().log_path = store::log_path(SESSION, TAB).unwrap();
+        rig.manager.send_from_person(SESSION, TAB, "Fix the check.".into(), Vec::new(), None, Vec::new(), None).unwrap();
+        assert!(rig.turn_open());
+        (rig, engine)
+    }
+
+    /// The timer of a turn that goes on, or `None` once it had time to be set.
+    fn timer(&self) -> Option<crate::session_recovery::AutoResumeEntry> {
+        let waiting = || self.manager.auto_resume().get(SESSION, TAB).filter(|entry| entry.status.is_pending());
+        let until = Instant::now() + Duration::from_millis(800);
+        while waiting().is_none() && Instant::now() < until { std::thread::sleep(Duration::from_millis(20)); }
+        waiting()
+    }
+
+    fn times_it_went_on(&self) -> usize {
+        self.events().iter().filter(|e| matches!(&e.payload, Payload::UserMessage { text, .. } if text.starts_with("The connection was lost in the middle of your last turn"))).count()
+    }
+}
+
+/// A chat over pipes that lost its connection says that it goes on, and does so once, and not after a person's no.
+#[test]
+fn a_chat_over_pipes_goes_on_once_after_a_lost_connection() {
+    let lose = |rig: &Rig| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &failed(LOST), &Mutex::new(String::new()));
+    {
+        let (rig, engine) = Rig::asked_over_pipes();
+        lose(&rig);
+        let armed = rig.timer().expect("it goes on by itself");
+        assert!(armed.cut_off.as_ref().is_some_and(|cut_off| cut_off.cause == cut_off::Cause::Disconnected));
+        assert_eq!(rig.status(), TabStatus::Waiting);
+        let until = Instant::now() + Duration::from_secs(5);
+        while rig.tab().goes_on_at() != Some(armed.resume_at_ms) { assert!(Instant::now() < until, "the tab says when"); std::thread::sleep(MOMENT); }
+        let resumes = rig.manager.auto_resume();
+        assert_eq!(resumes.process_due(armed.resume_at_ms), 1);
+        assert_eq!((rig.times_it_went_on(), rig.status(), rig.banner()), (1, TabStatus::InProgress, None));
+        assert_eq!(resumes.process_due(armed.resume_at_ms), 0);
+        assert_eq!(rig.times_it_went_on(), 1, "nothing is sent twice");
+        // Still the same person's turn: cut off again, it goes on again.
+        lose(&rig);
+        let again = rig.timer().expect("it goes on again");
+        assert_ne!(again.dispatch_id, armed.dispatch_id);
+        assert_eq!(again.attempts_used, 1, "its own word to go on is no new message");
+        let _ = engine.stop_session(SESSION, TAB);
+    }
+    {
+        let (rig, engine) = Rig::asked_over_pipes();
+        let set_aside = || index::get(SESSION).unwrap().set_aside.is_some();
+        index::update(|sessions| { sessions[0].set_aside = Some(index::SetAside { until: None, at: index::now() }); Ok(()) }).unwrap();
+        lose(&rig);
+        let armed = rig.timer().expect("it goes on by itself");
+        assert!(set_aside(), "nobody is called for a chat that goes on");
+        rig.manager.auto_resume().cancel(SESSION, TAB, "user_cancelled").unwrap();
+        assert!(!set_aside(), "told not to go on, it wants the person");
+        assert_eq!(rig.manager.auto_resume().process_due(armed.resume_at_ms), 0);
+        assert_eq!((rig.times_it_went_on(), rig.status(), rig.banner()), (0, TabStatus::Waiting, Some(RecoveryKind::Disconnected)));
+        let _ = engine.stop_session(SESSION, TAB);
+    }
+    // Asking again does not mend these.
+    for end in ["API Error: 400 The request was refused.", "Prompt is too long"] {
+        let (rig, engine) = Rig::asked_over_pipes();
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &failed(end), &Mutex::new(String::new()));
+        assert_eq!(rig.timer(), None, "{end}");
+        let _ = engine.stop_session(SESSION, TAB);
+    }
+}
+
+/// The runtime ended under a chat over pipes: the next one takes its turn up, once.
+#[test]
+fn a_turn_over_pipes_that_a_restart_cut_off_is_taken_up_once() {
+    let (rig, engine) = Rig::asked_over_pipes();
+    // As the next runtime finds the tab: no agent in it, and no end in its transcript.
+    engine.stop_session(SESSION, TAB).unwrap();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::None;
+        rt.turn_open = false;
+        rt.turn_local_owner_generation = None;
+    }
+    let none = HashSet::new();
+    rig.manager.continue_cut_off_turns(&HashSet::new(), &none);
+    let resumes = rig.manager.auto_resume();
+    let armed = resumes.get(SESSION, TAB).expect("it goes on by itself");
+    assert!(armed.status.is_pending() && armed.cut_off.is_some_and(|cut_off| cut_off.cause == cut_off::Cause::Restarted));
+    resumes.cancel(SESSION, TAB, "user_cancelled").unwrap();
+    rig.manager.continue_cut_off_turns(&HashSet::new(), &none);
+    assert!(!resumes.get(SESSION, TAB).unwrap().status.is_pending());
+}
+
+impl Rig {
+    /// A chat over pipes whose runtime was killed while a command of its turn waited for its card, as the next runtime
+    /// finds it: no agent, and neither an end nor an answer in the transcript.
+    fn killed_over_an_open_card() -> (Self, Arc<crate::structured_chat::StructuredChatEngine>) {
+        let (rig, engine) = Rig::asked_over_pipes();
+        let mut rt = rig.rt.lock().unwrap();
+        for payload in [
+            json!({ "type": "tool_call_started", "callId": "call-1", "name": "commandExecution", "toolType": "other", "input": "/bin/zsh -lc 'make release'" }),
+            json!({ "type": "permission_requested", "requestId": "r1", "toolUseId": "call-1", "toolName": "item/commandExecution/requestApproval", "input": { "command": "make release" }, "options": [] }),
+        ] {
+            rig.manager.publish(&mut rt, serde_json::from_value(payload).unwrap(), None);
+        }
+        drop(rt);
+        engine.stop_session(SESSION, TAB).unwrap();
+        rig.next_runtime();
+        (rig, engine)
+    }
+
+    /// Nothing of the tab is in memory: what a runtime knows of it before anybody opened it.
+    fn next_runtime(&self) {
+        let mut rt = self.rt.lock().unwrap();
+        rt.engine = Engine::None;
+        rt.pending.clear();
+        (rt.turn_open, rt.turn_local_owner_generation, rt.recovery, rt.status, rt.history_reconciled) = (false, None, None, TabStatus::Idle, false);
+    }
+
+    fn open_the_chat(&self) { self.manager.load_events_tail(SESSION, TAB, None, None, true).unwrap(); }
+}
+
+/// The tab's agent writes `text`, said to it at `at`, into the file it keeps of the conversation: as Claude Code 2.1.358
+/// does it in a terminal and over pipes, where nobody typed it for the program, and as Codex does it.
+fn writes_down(text: &str, at: &str) {
+    let tab = index::get(SESSION).unwrap().tab(TAB).unwrap().clone();
+    let id = tab.provider_session_id.as_deref().unwrap();
+    if tab.harness == "codex" {
+        return writes_line(json!({ "timestamp": at, "type": "event_msg", "payload": { "type": "item_completed", "item": { "type": "UserMessage", "id": "user-1", "content": [{ "type": "text", "text": text, "text_elements": [] }] } } }));
+    }
+    let mut record = json!({ "timestamp": at, "parentUuid": null, "isSidechain": false, "type": "user", "uuid": "u-1", "userType": "external", "sessionId": id, "message": { "role": "user", "content": text } });
+    if tab.transport == index::AgentTransport::StructuredStdio {
+        writes_line(json!({ "timestamp": at, "type": "queue-operation", "operation": "enqueue", "sessionId": id, "content": text }));
+        writes_line(json!({ "timestamp": at, "type": "queue-operation", "operation": "dequeue", "sessionId": id }));
+        (record["turnOrigin"], record["promptId"]) = (json!("sdk"), json!("p-1"));
+    } else {
+        record["origin"] = json!({ "kind": "human" });
+    }
+    writes_line(record);
+}
+
+/// One line at the end of the file the tab's agent keeps of its conversation.
+fn writes_line(record: serde_json::Value) {
+    let entry = index::get(SESSION).unwrap();
+    let tab = entry.tab(TAB).unwrap();
+    let id = tab.provider_session_id.as_deref().unwrap();
+    let file = if tab.harness == "codex" {
+        codex::home::managed_root().unwrap().join(format!("sessions/2026/12/31/rollout-2026-12-31T10-00-00-{id}.jsonl"))
+    } else {
+        claude::transcript::transcript_in(&crate::agent_data::claude_projects_root().unwrap(), tab.effective_cwd(&entry.cwd), id)
+    };
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    use std::io::Write;
+    std::fs::OpenOptions::new().create(true).append(true).open(file).unwrap().write_all(format!("{record}\n").as_bytes()).unwrap();
+}
+
+/// A chat whose runtime was killed, as its transcript and its agent's own file have it, and the runtime after it.
+struct Killed {
+    manager: SessionManager,
+    seq: u64,
+    _dir: tempfile::TempDir,
+    _home: store::TempHome,
+}
+
+const TERMINAL: &str = "pty";
+const PIPES: &str = "structuredStdio";
+const NATIVE: &str = "experimentalCodexStdio";
+/// Every agent whose own file is read, by the way it runs.
+const ENGINES: [(&str, &str); 5] = [("claude", TERMINAL), ("codex", TERMINAL), ("codex", NATIVE), ("claude", PIPES), ("codex", PIPES)];
+
+impl Killed {
+    fn new(harness: &str, transport: &str, conversation: Option<&str>) -> Self {
+        let home = store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let mut tab = json!({ "id": TAB, "harness": harness, "providerSessionId": conversation, "created": index::now() });
+        if transport != TERMINAL { tab["transport"] = json!(transport); }
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": SESSION, "projectPath": dir.path(), "cwd": dir.path(), "title": "killed", "created": index::now(), "modified": index::now(), "tabs": [tab]
+        })).unwrap();
+        index::save(&[entry]).unwrap();
+        Self { manager: Self::runtime(), seq: 0, _dir: dir, _home: home }
+    }
+
+    fn runtime() -> SessionManager {
+        let manager = SessionManager::new(
+            Arc::new(crate::sink::BroadcastSink::new(64)), Arc::new(crate::sink::NoObserver), Arc::new(Host::new()), Arc::new(pty::Terminals::new()),
+            Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap());
+        manager.enable_local_auto_resume();
+        manager
+    }
+
+    fn logged_at(&mut self, at: &str, payload: serde_json::Value) -> u64 {
+        self.seq += 1;
+        let event = json!({ "id": format!("before-{}", self.seq), "sessionId": SESSION, "tabId": TAB, "harness": self.tab().harness, "seq": self.seq, "ts": at, "payload": payload });
+        store::append_line(&store::log_path(SESSION, TAB).unwrap(), &event.to_string()).unwrap();
+        self.seq
+    }
+
+    fn logged(&mut self, payload: serde_json::Value) -> u64 { self.logged_at(&index::now(), payload) }
+
+    /// A message of the person's, as the tab's transport writes it, and what the app says before its agent has read it.
+    fn sent(&mut self, text: &str) -> u64 {
+        let native = codex_stdio::selected(&self.tab());
+        let seq = self.logged(json!({ "type": "user_message", "text": text, "queued": native }));
+        match self.tab().transport {
+            index::AgentTransport::StructuredStdio => { self.logged(json!({ "type": "turn_started" })); }
+            _ if !native => { self.logged(json!({ "type": "context_window_changed", "contextMax": 200_000 })); }
+            _ => {}
+        }
+        seq
+    }
+
+    /// A turn that ended well a while ago, in the transcript and in the agent's own file.
+    fn did(&mut self, text: &str, reply: &str) {
+        let at = (chrono::Utc::now() - chrono::Duration::minutes(10)).to_rfc3339();
+        let native = codex_stdio::selected(&self.tab());
+        let seq = self.logged_at(&at, json!({ "type": "user_message", "text": text, "queued": native }));
+        if native {
+            self.logged_at(&at, json!({ "type": "prompt_absorbed", "promptSeq": seq }));
+            self.logged_at(&at, json!({ "type": "turn_started", "promptSeq": seq }));
+        }
+        self.logged_at(&at, json!({ "type": "assistant_text", "text": reply }));
+        self.logged_at(&at, json!({ "type": "turn_completed", "status": "ok" }));
+        writes_down(text, &at);
+    }
+
+    fn tab(&self) -> TabEntry { index::get(SESSION).unwrap().tab(TAB).unwrap().clone() }
+
+    /// The next runtime starts, and looks at the turn of the message `seq`: whether it goes on by itself, and what the
+    /// chat says then.
+    fn starts(&self, seq: u64) -> (bool, Option<RecoveryKind>) {
+        self.manager.auto_resume().leave_cut_off_for_tests(SESSION, TAB, seq);
+        self.manager.continue_cut_off_turns(&HashSet::new(), &HashSet::new());
+        let goes_on = self.manager.auto_resume().get(SESSION, TAB).is_some_and(|entry| entry.status.is_pending());
+        assert_eq!(self.tab().status, TabStatus::Waiting, "the row says so before anybody opens the chat");
+        (goes_on, self.recovery(&self.manager))
+    }
+
+    fn recovery(&self, manager: &SessionManager) -> Option<RecoveryKind> {
+        manager.load_events_tail(SESSION, TAB, None, None, true).unwrap();
+        manager.runtime(SESSION, TAB).unwrap().lock().unwrap().recovery
+    }
+}
+
+/// Killed before its agent had the first message, a chat has nothing to go on with: "go on" said into an empty
+/// conversation is answered with nothing, and the work looks finished. The message is offered again, also by the runtime
+/// after.
+#[test]
+fn a_chat_killed_before_its_first_message_arrived_offers_it_again_and_does_not_go_on() {
+    for (harness, transport) in ENGINES {
+        let engine = format!("{harness}, {transport}");
+        let mut chat = Killed::new(harness, transport, Some("conv-1"));
+        let seq = chat.sent("First task.");
+        assert_eq!(chat.starts(seq), (false, Some(RecoveryKind::Unsent)), "{engine}");
+        assert_eq!(chat.manager.unsent_prompt(SESSION, TAB).unwrap().0, "First task.", "{engine}: what is sent again");
+        idle_orphaned_tabs();
+        let later = Killed::runtime();
+        assert_eq!(chat.recovery(&later), Some(RecoveryKind::Unsent), "{engine}, after another start");
+        assert_eq!(later.unsent_prompt(SESSION, TAB).unwrap().0, "First task.", "{engine}, after another start");
+    }
+}
+
+/// A conversation that an agent wrote down in the folder of the chat, and that no chat has the name of: `text`, `after`
+/// seconds from now.
+fn writes_unnamed(harness: &str, id: &str, text: &str, after: i64) {
+    let entry = index::get(SESSION).unwrap();
+    let cwd = entry.tab(TAB).unwrap().effective_cwd(&entry.cwd).to_string();
+    let at = chrono::Utc::now() + chrono::Duration::seconds(after);
+    let (stamp, root) = (at.to_rfc3339(), codex::home::managed_root().unwrap());
+    let (file, lines) = if harness == "codex" {
+        (root.join(at.format("sessions/%Y/%m/%d/rollout-%Y-%m-%dT%H-%M-%S-").to_string() + id + ".jsonl"), [
+            json!({ "timestamp": stamp, "type": "session_meta", "payload": { "id": id, "cwd": cwd } }),
+            json!({ "timestamp": stamp, "type": "event_msg", "payload": { "type": "item_completed", "item": { "type": "UserMessage", "id": "user-1", "content": [{ "type": "text", "text": text, "text_elements": [] }] } } }),
+        ])
+    } else {
+        (claude::transcript::transcript_in(&crate::agent_data::claude_projects_root().unwrap(), &cwd, id), [
+            json!({ "timestamp": stamp, "type": "queue-operation", "operation": "dequeue", "sessionId": id }),
+            json!({ "timestamp": stamp, "parentUuid": null, "isSidechain": false, "type": "user", "uuid": "u-1", "turnOrigin": "sdk", "promptId": "p-1", "sessionId": id, "message": { "role": "user", "content": text } }),
+        ])
+    };
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, lines.map(|line| format!("{line}\n")).concat()).unwrap();
+}
+
+/// A chat learns the name of its conversation only from its agent, which may have had the first message before that.
+/// Without a name there is no file to look in, which must not be taken for a message that never came.
+#[test]
+fn a_chat_killed_before_it_knew_its_conversation_finds_it_and_goes_on_in_it() {
+    for (harness, transport) in [("claude", PIPES), ("codex", PIPES), ("codex", TERMINAL), ("codex", NATIVE)] {
+        let mut chat = Killed::new(harness, transport, None);
+        let seq = chat.sent("First task.");
+        writes_unnamed(harness, "found-1", "First task.", 0);
+        assert_eq!(chat.starts(seq), (true, Some(RecoveryKind::Disconnected)), "{harness}, {transport}");
+        assert_eq!(chat.tab().provider_session_id.as_deref(), Some("found-1"), "{harness}, {transport}: what it goes on in");
+    }
+}
+
+/// Going on in another's conversation would be worse than asking. And that the message never came is not known where no
+/// file could be looked for, also if none is found.
+#[test]
+fn a_conversation_that_may_be_another_s_is_not_taken_for_the_chat_s_own() {
+    for harness in ["claude", "codex"] {
+        let starts = |what: &str, others: &dyn Fn()| {
+            let mut chat = Killed::new(harness, PIPES, None);
+            let seq = chat.sent("First task.");
+            others();
+            assert_eq!(chat.starts(seq), (false, Some(RecoveryKind::DeliveryUnconfirmed)), "{harness}, {what}");
+            assert_eq!(chat.tab().provider_session_id, None, "{harness}, {what}");
+        };
+        // A second chat of the same folder, with the same message.
+        let second = |conversation: Option<&str>| {
+            index::update_session(SESSION, |entry| {
+                let mut tab = entry.tab(TAB).unwrap().clone();
+                (tab.id, tab.provider_session_id) = ("second".into(), conversation.map(String::from));
+                entry.tabs.push(tab);
+                Ok(())
+            }).unwrap();
+            std::fs::copy(store::log_path(SESSION, TAB).unwrap(), store::log_path(SESSION, "second").unwrap()).unwrap();
+        };
+        starts("none", &|| {});
+        starts("other words", &|| writes_unnamed(harness, "other-1", "Do the first task. Then the next.", 0));
+        starts("the same words much later", &|| writes_unnamed(harness, "other-1", "First task.", 600));
+        starts("two with the same words", &|| { writes_unnamed(harness, "one", "First task.", 0); writes_unnamed(harness, "two", "First task.", 0); });
+        starts("two chats and one conversation", &|| { second(None); writes_unnamed(harness, "one", "First task.", 0); });
+        starts("the other chat's", &|| { second(Some("one")); writes_unnamed(harness, "one", "First task.", 0); });
+        starts("one from before", &|| writes_unnamed(harness, "one", "First task.", -600));
+    }
+}
+
+/// A later message that never arrived: the agent has the conversation, but "go on" would make it do the task before once
+/// more.
+#[test]
+fn a_chat_killed_before_a_later_message_arrived_does_not_do_the_task_before_again() {
+    for (harness, transport) in ENGINES {
+        let engine = format!("{harness}, {transport}");
+        let mut chat = Killed::new(harness, transport, Some("conv-1"));
+        chat.did("First task.", "First done.");
+        chat.did("Second task.", "Second done.");
+        let seq = chat.sent("Third task.");
+        assert_eq!(chat.starts(seq), (false, Some(RecoveryKind::Unsent)), "{engine}");
+        assert_eq!(chat.manager.unsent_prompt(SESSION, TAB).unwrap().0, "Third task.", "{engine}: what is sent again");
+    }
+    // The same words as before: the file has them, but not from now. Which it was is not known, so it is asked.
+    let mut chat = Killed::new("codex", TERMINAL, Some("conv-1"));
+    chat.did("Second task.", "Second done.");
+    let seq = chat.sent("Second task.");
+    assert_eq!(chat.starts(seq), (false, Some(RecoveryKind::DeliveryUnconfirmed)));
+}
+
+/// "Resend last prompt" has the work done twice where the message did arrive. So a chat says that it never came only where
+/// its agent wrote nothing since, and otherwise that it is not known.
+#[test]
+fn a_chat_says_that_a_message_never_came_only_where_its_agent_wrote_nothing_since() {
+    for (harness, transport) in ENGINES {
+        for earlier in [false, true] {
+            let engine = format!("{harness}, {transport}, earlier: {earlier}");
+            let begins = || {
+                let mut chat = Killed::new(harness, transport, Some("conv-1"));
+                if earlier { chat.did("First task.", "First done."); } else { writes_line(json!({ "type": "summary" })); }
+                let seq = chat.sent("Second task.");
+                (chat, seq)
+            };
+            // The message may stand there in a form that is not known here.
+            {
+                let (chat, seq) = begins();
+                writes_line(json!({ "timestamp": index::now(), "type": "a-new-kind", "payload": { "type": "prompt", "words": "Second task." } }));
+                assert_eq!(chat.starts(seq), (false, Some(RecoveryKind::DeliveryUnconfirmed)), "{engine}");
+            }
+            // Codex notes its settings also where it has only come up.
+            let (chat, seq) = begins();
+            if harness == "codex" { writes_line(json!({ "timestamp": index::now(), "type": "event_msg", "payload": { "type": "thread_settings_applied" } })); }
+            assert_eq!(chat.starts(seq), (false, Some(RecoveryKind::Unsent)), "{engine}");
+        }
+    }
+}
+
+/// A message that arrived goes on by itself, though the agent had said nothing yet: its own file has it, or it said so.
+#[test]
+fn a_chat_killed_after_its_message_arrived_goes_on_by_itself() {
+    let goes_on = (true, Some(RecoveryKind::Disconnected));
+    for (harness, transport) in ENGINES {
+        for later in [false, true] {
+            let engine = format!("{harness}, {transport}, later: {later}");
+            let mut chat = Killed::new(harness, transport, Some("conv-1"));
+            if later { chat.did("First task.", "First done."); }
+            let seq = chat.sent("Second task.");
+            writes_down("Second task.", &index::now());
+            assert_eq!(chat.starts(seq), goes_on, "{engine}");
+        }
+    }
+    // Native Codex names the message it took.
+    let mut chat = Killed::new("codex", NATIVE, Some("conv-1"));
+    chat.did("First task.", "First done.");
+    let seq = chat.sent("Second task.");
+    chat.logged(json!({ "type": "prompt_absorbed", "promptSeq": seq }));
+    assert_eq!(chat.starts(seq), goes_on);
+}
+
+/// Set aside, a chat that a restart cut off stays so while it goes on by itself, also in the moment in which its log
+/// already says that it waits and its timer is not set yet. It comes back where nobody goes on with it here.
+#[test]
+fn a_chat_set_aside_comes_back_after_a_restart_only_if_it_does_not_go_on() {
+    let set_aside = || index::get(SESSION).unwrap().set_aside.is_some();
+    let killed = |harness: &str, transport: &str| {
+        let chat = Killed::new(harness, transport, Some("conv-1"));
+        index::update(|sessions| { sessions[0].set_aside = Some(index::SetAside { until: None, at: index::now() }); Ok(()) }).unwrap();
+        chat
+    };
+    for (harness, transport) in ENGINES {
+        for arrived in [true, false] {
+            let mut chat = killed(harness, transport);
+            let seq = chat.sent("First task.");
+            if arrived { writes_down("First task.", &index::now()); }
+            assert_eq!(chat.starts(seq).0, arrived, "{harness}, {transport}");
+            assert_eq!(set_aside(), arrived, "{harness}, {transport}: it goes on: {arrived}");
+        }
+    }
+    // Its automation takes it up. Somebody opened it before that was settled, and it waits.
+    let mut chat = killed("claude", TERMINAL);
+    let seq = chat.sent("First task.");
+    chat.manager.auto_resume().leave_cut_off_for_tests(SESSION, TAB, seq);
+    chat.manager.load_events_tail(SESSION, TAB, None, None, true).unwrap();
+    assert!(set_aside() && chat.tab().status == TabStatus::Waiting, "not settled yet");
+    chat.manager.continue_cut_off_turns(&HashSet::new(), &HashSet::from([SESSION.to_string()]));
+    assert!(!set_aside());
+}
+
+/// An agent may outlive its runtime for a while and complete its turn, which its own file says. That work is not done
+/// once more: the chat waits for the person. Not so for a turn that ended on an error, or after which it began another.
+#[test]
+fn a_turn_that_its_agent_completed_without_the_runtime_is_not_gone_on_with() {
+    let ends = |harness: &str, well: bool| match (harness, well) {
+        ("codex", true) => json!({ "timestamp": index::now(), "type": "event_msg", "payload": { "type": "task_complete", "last_agent_message": "Done." } }),
+        ("codex", false) => json!({ "timestamp": index::now(), "type": "event_msg", "payload": { "type": "task_complete", "last_agent_message": null, "error": "stream disconnected" } }),
+        (_, true) => json!({ "timestamp": index::now(), "type": "assistant", "message": { "role": "assistant", "stop_reason": "end_turn", "content": [{ "type": "text", "text": "Done." }] } }),
+        (_, false) => json!({ "timestamp": index::now(), "type": "assistant", "isApiErrorMessage": true, "message": { "role": "assistant", "stop_reason": "stop_sequence", "content": [{ "type": "text", "text": "API Error: Connection error." }] } }),
+    };
+    for (harness, transport) in ENGINES {
+        for (well, and_then, goes_on) in [(true, false, false), (false, false, true), (true, true, true)] {
+            let mut chat = Killed::new(harness, transport, Some("conv-1"));
+            let seq = chat.sent("First task.");
+            writes_down("First task.", &index::now());
+            // It had begun to answer before the runtime ended, or not: both are told from the file.
+            if and_then { chat.logged(json!({ "type": "reasoning", "text": "Looking." })); }
+            writes_line(ends(harness, well));
+            if and_then { writes_down("Another one.", &index::now()); }
+            assert_eq!(chat.starts(seq), (goes_on, Some(RecoveryKind::Disconnected)), "{harness}, {transport}, well: {well}, and then another: {and_then}");
+        }
+    }
+}
+
+/// What a chat waits for, as Home and the Overview say it: a restart is no lost connection, whether the chat goes on by
+/// itself, was told not to, or never did, and also after another restart.
+#[test]
+fn a_chat_that_a_restart_cut_off_says_so_and_not_that_its_connection_was_lost() {
+    let waits_for = || crate::summaries::collect(Some(vec![SESSION.into()])).unwrap()[0].waiting_on.clone();
+    let by_restart = Some(recovery::CUT_OFF_BY_RESTART.to_string());
+    let mut chat = Killed::new("claude", TERMINAL, Some("conv-1"));
+    let seq = chat.sent("First task.");
+    writes_down("First task.", &index::now());
+    assert!(chat.starts(seq).0);
+    assert_eq!(waits_for(), by_restart);
+    chat.manager.auto_resume().cancel(SESSION, TAB, "user_cancelled").unwrap();
+    assert_eq!(waits_for(), by_restart, "told not to go on");
+    idle_orphaned_tabs();
+    let later = Killed::runtime();
+    chat.recovery(&later);
+    assert_eq!(waits_for(), by_restart, "after another restart");
+    drop((chat, later));
+
+    // It lost its provider, and says so after a restart too.
+    let lost = Some(RecoveryKind::Disconnected.message().to_string());
+    let (rig, engine) = Rig::asked_over_pipes();
+    rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &failed(LOST), &Mutex::new(String::new()));
+    rig.timer().expect("it goes on by itself");
+    assert_eq!(waits_for(), lost);
+    let _ = engine.stop_session(SESSION, TAB);
+    idle_orphaned_tabs();
+    let later = Killed::runtime();
+    later.load_events_tail(SESSION, TAB, None, None, true).unwrap();
+    assert_eq!(waits_for(), lost, "after a restart");
+}
+
+/// Also where the runtime ended while its agent asked: opened, the chat says that the question has lapsed, and then that
+/// the restart cut it off, as its agent completed the turn without an answer.
+#[test]
+fn a_chat_that_asked_something_as_a_restart_cut_it_off_says_so_too() {
+    let mut chat = Killed::new("claude", PIPES, Some("conv-1"));
+    let seq = chat.sent("First task.");
+    writes_down("First task.", &index::now());
+    chat.logged(json!({ "type": "permission_requested", "requestId": "r1", "toolUseId": "call-1", "toolName": "Bash", "input": { "command": "make release" }, "options": [] }));
+    writes_line(json!({ "timestamp": index::now(), "type": "assistant", "uuid": "a-1", "isSidechain": false, "message": { "role": "assistant", "content": [{ "type": "text", "text": "It was not allowed." }], "stop_reason": "end_turn" } }));
+    assert_eq!(chat.recovery(&chat.manager), Some(RecoveryKind::PermissionExpired), "as somebody opens it");
+    assert!(!chat.tab().cut_off_by_restart());
+    assert_eq!(chat.starts(seq), (false, Some(RecoveryKind::Disconnected)));
+    assert!(chat.tab().cut_off_by_restart());
+}
+
+/// The window says it as soon as Home does: it is told with the tab's status, and told again when the warning is another
+/// one while the chat waits. Here the agent completed its turn without the runtime, so that no timer says anything.
+#[test]
+fn a_window_is_told_at_once_that_a_restart_cut_a_chat_off() {
+    let mut chat = Killed::new("claude", PIPES, Some("conv-1"));
+    let seq = chat.sent("First task.");
+    writes_down("First task.", &index::now());
+    writes_line(json!({ "timestamp": index::now(), "type": "assistant", "uuid": "a-1", "isSidechain": false, "message": { "role": "assistant", "content": [{ "type": "text", "text": "First done." }], "stop_reason": "end_turn" } }));
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let into = heard.clone();
+    chat.manager.sink.listen("tab_status", Box::new(move |payload| {
+        let told: serde_json::Value = serde_json::from_str(payload).unwrap();
+        let noted = index::get(SESSION).unwrap().tab(TAB).unwrap().cut_off_by_restart();
+        into.lock().unwrap().push((told["status"].clone(), told["cutOffByRestart"].clone(), noted));
+    }));
+    assert_eq!(chat.starts(seq), (false, Some(RecoveryKind::Disconnected)));
+    assert_eq!(heard.lock().unwrap().last(), Some(&(json!("waiting"), json!(true), true)));
+    let rt = chat.manager.runtime(SESSION, TAB).unwrap();
+    chat.manager.needs_recovery(&mut rt.lock().unwrap(), RecoveryKind::SignedOut, crate::recovery_log::Source::Connection);
+    assert_eq!(heard.lock().unwrap().last(), Some(&(json!("waiting"), json!(false), false)));
+    chat.manager.set_status(&mut rt.lock().unwrap(), TabStatus::InProgress);
+    assert_eq!(heard.lock().unwrap().last(), Some(&(json!("in_progress"), serde_json::Value::Null, false)));
+}
+
+/// An agent that keeps no file this app reads: what it said is the proof, and without it the person is asked.
+#[test]
+fn a_chat_of_an_agent_without_a_file_goes_on_once_it_has_said_something() {
+    for (said, starts) in [(false, (false, Some(RecoveryKind::DeliveryUnconfirmed))), (true, (true, Some(RecoveryKind::Disconnected)))] {
+        let mut chat = Killed::new("cursor", PIPES, None);
+        let seq = chat.sent("First task.");
+        if said { chat.logged(json!({ "type": "assistant_text", "text": "I am looking at it." })); }
+        assert_eq!(chat.starts(seq), starts, "said something: {said}");
+    }
+}
+
+/// A limit is the provider's answer to the message, so the chat goes on after it. Not where the agent ended at its start
+/// and its file shows that the message never came, or there is none: then there is nothing to go on with.
+#[test]
+fn a_limit_lets_a_chat_go_on_unless_its_message_certainly_never_came() {
+    for (harness, written, goes_on) in [("claude", true, true), ("claude", false, false), ("cursor", false, true)] {
+        let mut chat = Killed::new(harness, if harness == "cursor" { PIPES } else { TERMINAL }, (harness == "claude").then_some("conv-1"));
+        chat.sent("First task.");
+        if written { writes_down("First task.", &index::now()); }
+        chat.logged(json!({ "type": "rate_limited", "status": "rejected", "window": "five_hour" }));
+        // What the app notes itself is no answer.
+        chat.logged(json!({ "type": "held_queue", "queue": { "items": [], "paused": true } }));
+        chat.logged(json!({ "type": "turn_checkpoint", "seq": 1, "base": "a", "head": "b" }));
+        chat.logged(json!({ "type": "turn_completed", "status": "error", "finalText": "You've hit your session limit" }));
+        let events = chat.manager.load_events(SESSION, TAB).unwrap();
+        assert_eq!(chat.manager.agent_can_go_on(SESSION, TAB, &events, None, true).unwrap(), goes_on, "{harness}, written down: {written}");
+    }
+    // The file with the whole conversation is gone: nothing says that the message never came, and it is not offered again.
+    let mut chat = Killed::new("claude", TERMINAL, Some("conv-1"));
+    chat.did("First task.", "First done.");
+    let entry = index::get(SESSION).unwrap();
+    std::fs::remove_file(claude::transcript::transcript_in(&crate::agent_data::claude_projects_root().unwrap(), chat.tab().effective_cwd(&entry.cwd), "conv-1")).unwrap();
+    chat.sent("Second task.");
+    let events = chat.manager.load_events(SESSION, TAB).unwrap();
+    let instead = chat.manager.asks_instead(SESSION, TAB, &events, None, true).unwrap();
+    assert_eq!(instead.map(|instead| instead.kind), Some(RecoveryKind::Disconnected));
+}
+
+/// What the app sent to go on is about the message before it: with that one in the file the chat goes on again. Without
+/// it nobody is offered the app's own words to send again.
+#[test]
+fn a_chat_killed_while_it_was_told_to_go_on_goes_on_only_with_the_message_before() {
+    const GO_ON: &str = "TerminalX was restarted in the middle of your last turn, and sends this by itself. Continue where you left off.";
+    for (arrived, starts) in [(true, (true, Some(RecoveryKind::Disconnected))), (false, (false, Some(RecoveryKind::DeliveryUnconfirmed)))] {
+        let mut chat = Killed::new("codex", TERMINAL, Some("conv-1"));
+        chat.did("First task.", "First done.");
+        chat.sent("Second task.");
+        if arrived { writes_down("Second task.", &index::now()); }
+        chat.logged(json!({ "type": "recovery", "kind": "disconnected" }));
+        let seq = chat.sent(GO_ON);
+        assert_eq!(chat.starts(seq), starts, "the message before arrived: {arrived}");
+    }
+}
+
+/// What a tab was opened with is sent again by its next launch: nothing goes on beside that, and it is not offered too.
+#[test]
+fn a_chat_killed_before_it_had_its_brief_neither_goes_on_nor_offers_it() {
+    let mut chat = Killed::new("claude", TERMINAL, Some("conv-1"));
+    let seq = chat.sent("Continue work from the prior conversation.");
+    index::update_tab(SESSION, TAB, |tab| { tab.continuation = Some(seq); Ok(()) }).unwrap();
+    assert_eq!(chat.starts(seq), (false, Some(RecoveryKind::Disconnected)));
+}
+
+/// The connection was lost before the agent had the message, as when it could not be handed over: no timer here either.
+#[test]
+fn a_message_that_a_lost_connection_kept_from_its_agent_is_offered_again() {
+    let (rig, engine) = Rig::sent_over_pipes();
+    index::update_tab(SESSION, TAB, |tab| { tab.provider_session_id = Some("conv-1".into()); Ok(()) }).unwrap();
+    rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &failed("Broken pipe (os error 32)"), &Mutex::new(String::new()));
+    let until = Instant::now() + Duration::from_secs(10);
+    while rig.recovery() != Some(RecoveryKind::Unsent) { assert!(Instant::now() < until, "{:?}", rig.recovery()); std::thread::sleep(MOMENT); }
+    assert_eq!((rig.timer(), rig.status(), rig.banner()), (None, TabStatus::Waiting, Some(RecoveryKind::Unsent)));
+    assert_eq!(rig.manager.unsent_prompt(SESSION, TAB).unwrap().0, "Fix the check.");
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+/// The card has lapsed, but nobody has to do anything: the chat says that it goes on, as one cut off without a card
+/// does, whoever opened it before. Put off by the person, it waits for them with Continue, and stays so when it is opened
+/// anew.
+#[test]
+fn a_chat_killed_over_an_open_card_says_that_it_goes_on_and_not_that_the_card_expired() {
+    for opened_first in [false, true] {
+        let (rig, _engine) = Rig::killed_over_an_open_card();
+        if opened_first {
+            rig.open_the_chat();
+            assert_eq!(rig.recovery(), Some(RecoveryKind::PermissionExpired), "until it is known that it goes on");
+        }
+        rig.manager.continue_cut_off_turns(&HashSet::new(), &HashSet::new());
+        let armed = rig.timer().expect("it goes on by itself");
+        assert_eq!(armed.cut_off.map(|cut_off| cut_off.unfinished), Some(Vec::new()), "the command never ran, opened first: {opened_first}");
+        assert_eq!((rig.recovery(), rig.banner(), rig.status()), (Some(RecoveryKind::Disconnected), Some(RecoveryKind::Disconnected), TabStatus::Waiting), "opened first: {opened_first}");
+        rig.manager.auto_resume().cancel(SESSION, TAB, "user_cancelled").unwrap();
+        assert_eq!(rig.recovery(), Some(RecoveryKind::Disconnected), "put off");
+        rig.next_runtime();
+        rig.open_the_chat();
+        assert_eq!(rig.recovery(), Some(RecoveryKind::Disconnected), "after another restart, opened first: {opened_first}");
+    }
+}
+
+/// Where nobody goes on with the turn, a card that lapsed is what the chat waits for.
+#[test]
+fn a_chat_that_does_not_go_on_by_itself_still_says_that_its_card_expired() {
+    let (rig, _engine) = Rig::killed_over_an_open_card();
+    // Its turn is nobody's to go on with, as an automation's or a run's is not.
+    rig.manager.auto_resume().on_turn_over(SESSION, TAB);
+    rig.open_the_chat();
+    rig.manager.continue_cut_off_turns(&HashSet::new(), &HashSet::new());
+    assert_eq!((rig.timer(), rig.recovery()), (None, Some(RecoveryKind::PermissionExpired)));
+}
+
 #[test]
 fn a_claude_chat_resumes_only_a_conversation_that_was_written_down() {
     let (rig, engine) = Rig::chatting("opus");
@@ -8323,6 +9500,35 @@ fn a_claude_in_a_terminal_set_to_bypass_starts_in_auto_as_root() {
         assert_eq!(given.windows(2).any(|pair| pair == ["--permission-mode", "auto"]), !sandbox, "{given:?}");
         assert_eq!(rig.mode(), now_in(mode));
         assert_eq!(rig.notices().iter().any(|text| text == claude::root::NOTICE), !sandbox);
+    }
+}
+
+/// A cold open reads the log with a scan that skips what an agent said and did.
+/// It has to reach what the whole log says of a lost connection.
+#[test]
+fn the_quick_scan_and_the_whole_log_agree_on_a_lost_connection_that_was_taken_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = serde_json::json!({ "type": "user_message", "text": "p", "images": [], "queued": false });
+    let lost = serde_json::json!({ "type": "recovery", "kind": "disconnected" });
+    let taken_down = serde_json::json!({ "type": "recovery", "kind": null });
+    let said = serde_json::json!({ "type": "assistant_text", "text": "on it" });
+    let ended = serde_json::json!({ "type": "turn_completed", "status": "aborted" });
+    for (at, (payloads, expected)) in [
+        (vec![&asked, &lost], Some(RecoveryKind::Disconnected)),
+        (vec![&asked, &lost, &taken_down], None),
+        (vec![&asked, &lost, &taken_down, &said], Some(RecoveryKind::Disconnected)),
+        (vec![&asked, &lost, &taken_down, &said, &ended], None),
+        (vec![&asked, &lost, &taken_down, &ended, &said], None),
+    ].into_iter().enumerate() {
+        let path = dir.path().join(format!("{at}.jsonl"));
+        for (seq, payload) in payloads.iter().enumerate() {
+            let line = serde_json::json!({ "id": format!("e{seq}"), "sessionId": "s", "tabId": "t", "harness": "claude", "seq": seq + 1, "ts": "2026-11-07T10:56:21.941Z", "payload": payload });
+            crate::store::append_line(&path, &line.to_string()).unwrap();
+        }
+        let whole = crate::store::read_lines::<AgentEvent>(&path).unwrap();
+        assert_eq!(whole.len(), payloads.len(), "case {at}: every line is an event the app reads");
+        assert_eq!(recovery::from_history(&whole), expected, "case {at}, the whole log");
+        assert_eq!(recovery::from_history(&super::scan_reconciliation_events(&path).unwrap().1), expected, "case {at}, the scan");
     }
 }
 

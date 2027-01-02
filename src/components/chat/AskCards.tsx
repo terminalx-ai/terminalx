@@ -214,6 +214,8 @@ export function PermissionCard({
   // What the agent says of the call: what the command does, or why it wants it. Labelled as the agent's, so it is not read as why the card is up.
   const agentNote = showDetail ? askAgentNote(ask) : null;
   const note = showDetail && !agentNote ? ask.description?.trim() || null : null;
+  // What is allowed beside the command, such as the network. Said on every card, as it is part of the yes.
+  const more = ask.more ? JSON.stringify(ask.more, null, 2) : null;
   const blocked = !!blockedReason;
   const ordered = useMemo(() => barOrder(ask.options ?? []), [ask.options]);
   const primaryOption = ordered.find((t) => t.primary)?.option ?? null;
@@ -269,7 +271,7 @@ export function PermissionCard({
   }, [takesKeys, busy, blocked, deny, secondOption, onAnswer, meantForCard]);
 
   const verb = verbFor(ask.toolName ?? "", files?.length);
-  const subagentLabel = ask.agentType?.trim() || ask.agentId?.trim() || null;
+  const subagentName = ask.agentType?.trim() || null;
 
   if (isCloudBrowserAsk(ask)) return <CloudBrowserCard ask={ask} onAnswer={onAnswer} busy={busy} blockedReason={blockedReason} expiredNote={expiredNote} aside={aside} cardRef={ref} takesKeys={takesKeys} escKeys={escKeys} />;
   return (
@@ -285,14 +287,15 @@ export function PermissionCard({
         </>
       }
       badge={
-        subagentLabel ? (
+        subagentName || ask.agentId?.trim() ? (
           <span
             className="inline-flex shrink-0 items-center gap-1 rounded-md bg-veil-strong px-1.5 py-0.5 text-support text-muted-foreground"
             data-testid="permission-subagent-badge"
           >
             <Users className="size-3 text-thinking" />
             <span className="font-medium text-foreground/80">Subagent</span>
-            <span className="text-faint">from {subagentLabel}</span>
+            {/* Without a name there is only an id, and that tells the reader nothing. */}
+            {subagentName && <span className="text-faint">from {subagentName}</span>}
           </span>
         ) : null
       }
@@ -337,10 +340,16 @@ export function PermissionCard({
     >
       {why && <p className="whitespace-pre-wrap break-words px-4 py-2.5 text-body leading-relaxed text-foreground/80" data-testid="permission-reason">{why}</p>}
       {files && <ApprovalDiff files={files} cwd={workdir ?? ask.cwd ?? undefined} />}
-      {(detail || workdir || agentNote || note) && (
+      {(detail || more || workdir || agentNote || note) && (
         <div className="space-y-2 px-4 py-2.5">
           {detail && (
             <pre className="max-h-60 max-w-full overflow-auto scrollbar-thin whitespace-pre-wrap rounded-lg bg-well px-3 py-2.5 font-mono text-code leading-relaxed text-foreground [overflow-wrap:anywhere]" data-testid="permission-detail"><code>{detail}</code></pre>
+          )}
+          {more && (
+            <div className="space-y-1" data-testid="permission-more">
+              <p className="text-support font-medium text-foreground/80">It also asks for:</p>
+              <pre className="max-h-60 max-w-full overflow-auto scrollbar-thin whitespace-pre-wrap rounded-lg bg-well px-3 py-2 font-mono text-code leading-relaxed text-foreground [overflow-wrap:anywhere]"><code>{more}</code></pre>
+            </div>
           )}
           {workdir && <p className="break-words text-support text-muted-foreground">Working directory: <code>{workdir}</code></p>}
           {agentNote && (

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use serde_json::json;
 
 use super::cut_off::*;
+use super::owner::TurnOwner;
 use super::tests::{temp_store_path, MockDispatcher, RecordingSink};
 use super::*;
 use crate::events::AgentEvent;
@@ -21,6 +22,8 @@ fn started(seq: u64, call: &str, title: &str) -> AgentEvent {
 fn asked() -> Vec<AgentEvent> {
     vec![event(5, json!({ "type": "user_message", "text": "Release it" })), event(6, json!({ "type": "turn_started" }))]
 }
+
+fn left_open(events: &[AgentEvent], since: u64, now_ms: i64) -> Option<Vec<String>> { super::cut_off::left_open(events, since, now_ms, &Default::default()) }
 
 fn request() -> ArmAutoResumeRequest {
     ArmAutoResumeRequest { session_id: "s".into(), tab_id: "t".into(), resets_at_ms: 0, window: None, is_swarm_worker: false, swarm_id: None, worker_name: None }
@@ -80,6 +83,92 @@ fn a_turn_is_open_only_while_its_transcript_shows_no_end() {
     assert_eq!(left_open(&with(vec![event(7, question.clone())]), 5, NOW), None);
     assert_eq!(left_open(&with(vec![event(7, question.clone()), event(8, lapsed)]), 5, NOW), None);
     assert_eq!(left_open(&with(vec![event(7, question), event(8, answered)]), 5, NOW), Some(vec![]));
+}
+
+/// As the agents report them: a chat in the window tells one call three times, not always with its command.
+#[test]
+fn each_call_that_may_have_run_is_named_once_and_none_that_was_not_allowed() {
+    let call = |seq, id: &str, name: &str, input: serde_json::Value| event(seq, json!({ "type": "tool_call_started", "callId": id, "name": name, "toolType": "shell", "input": input }));
+    let card = |seq, request: &str, id: &str| event(seq, json!({ "type": "permission_requested", "requestId": request, "toolUseId": id, "toolName": "Bash", "input": {}, "options": [] }));
+    let decided = |seq, request: &str, allowed: bool, label: &str| event(seq, json!({ "type": "permission_decided", "requestId": request, "allowed": allowed, "label": label, "automatic": false }));
+    let push = json!({ "command": "git push", "description": "Push it" });
+    let told = |more: Vec<AgentEvent>| {
+        let calls = vec![call(7, "a", "Bash", json!({})), call(8, "a", "Bash", push.clone()), call(9, "a", "Bash", json!({})), call(10, "b", "commandExecution", json!({ "command": "make release", "cwd": "/w" })), card(11, "r", "a")];
+        let events = [asked(), calls, more].concat();
+        unfinished(&events, &asking(&events))
+    };
+    let (first, second) = ("Bash git push", "make release");
+    assert_eq!(told(vec![decided(12, "r", true, "Allow once")]), [first, second]);
+    assert_eq!(told(vec![]), [second], "its card still waited");
+    for label in ["Deny", "Cancelled"] { assert_eq!(told(vec![decided(12, "r", false, label)]), [second], "{label}"); }
+    // The agent's own terminal took the question over: it may have been allowed there.
+    assert_eq!(told(vec![decided(12, "r", false, "Lapsed")]), [first, second]);
+    let done = |seq, id: &str| event(seq, json!({ "type": "tool_call_completed", "callId": id, "result": { "text": "ok" } }));
+    assert_eq!(told(vec![decided(12, "r", true, "Allow once"), done(13, "a"), call(14, "a", "Bash", push.clone())]), [second], "told again after its end");
+    let next = event(14, json!({ "type": "user_message", "text": "Once more" }));
+    assert_eq!(told(vec![done(12, "a"), done(13, "b"), next, call(15, "b", "commandExecution", json!({ "command": "make release", "cwd": "/w" }))]), [second], "the same name in the next turn");
+}
+
+/// The chat may be opened before anybody asks what was cut off, by a window, a phone or a command: that writes the card
+/// down as lapsed, with its call. What the agent is told is the same then.
+#[test]
+fn a_command_whose_card_was_open_at_the_end_is_not_named_whoever_read_the_chat_first() {
+    let call = |seq, id: &str, input: serde_json::Value| event(seq, json!({ "type": "tool_call_started", "callId": id, "name": "commandExecution", "toolType": "other", "input": input }));
+    let card = |seq, id: &str| event(seq, json!({ "type": "permission_requested", "requestId": format!("r-{id}"), "toolUseId": id, "toolName": "item/commandExecution/requestApproval", "input": { "command": "make release" }, "options": [] }));
+    let lapsed = |seq, id: &str, call: Option<&str>| event(seq, json!({ "type": "permission_decided", "requestId": format!("r-{id}"), "toolUseId": call, "allowed": false, "label": "Lapsed", "automatic": true }));
+    let told = |more: Vec<AgentEvent>| {
+        let events = [asked(), vec![call(7, "a", json!("/bin/zsh -lc 'make release'")), card(8, "a")], more].concat();
+        unfinished(&events, &asking(&events))
+    };
+    assert!(told(vec![]).is_empty(), "nobody opened it");
+    assert!(told(vec![lapsed(9, "a", Some("a"))]).is_empty(), "opened first");
+    // The agent's own terminal took the question over: it may have been allowed there. Codex in a window gives a
+    // command as plain text.
+    assert_eq!(told(vec![lapsed(9, "a", None)]), ["/bin/zsh -lc 'make release'"]);
+    // An agent may count its calls anew: a card of an earlier turn says nothing of this one's command.
+    let next = event(10, json!({ "type": "user_message", "text": "Once more" }));
+    assert_eq!(told(vec![lapsed(9, "a", Some("a")), next.clone(), call(11, "a", json!({ "command": "make test" }))]), ["make test"]);
+    assert_eq!(told(vec![next, call(11, "a", json!({ "command": "make test" }))]), ["make test"]);
+}
+
+/// Native Codex has every message queued, and says with the turn's start which one it answers.
+#[test]
+fn a_call_of_an_earlier_turn_is_not_named_again() {
+    let message = |seq| event(seq, json!({ "type": "user_message", "text": "Go on", "queued": true }));
+    let begun = |seq, prompt: Option<u64>| event(seq, json!({ "type": "turn_started", "promptSeq": prompt }));
+    let call = |seq, id: &str| event(seq, json!({ "type": "tool_call_started", "callId": id, "name": "commandExecution", "toolType": "shell", "input": { "command": format!("make {id}") } }));
+    let aborted = event(9, json!({ "type": "turn_completed", "status": "aborted" }));
+    let earlier = vec![message(5), begun(6, Some(5)), call(7, "old"), aborted];
+    let told = |later: Vec<AgentEvent>| unfinished(&[earlier.clone(), later].concat(), &Default::default());
+    assert_eq!(told(vec![]), ["make old"], "it is the last turn");
+    assert!(told(vec![message(10), begun(11, Some(10))]).is_empty());
+    assert_eq!(told(vec![message(10), begun(11, Some(10)), call(12, "new")]), ["make new"]);
+    let lost = event(13, json!({ "type": "turn_completed", "status": "error", "detail": "Connection error." }));
+    assert_eq!(told(vec![message(10), begun(11, Some(10)), call(12, "new"), lost]), ["make new"], "over a lost connection");
+    // A message sent into the turn ends nothing, and neither does its start told twice, or work that nobody asked for.
+    assert_eq!(told(vec![message(10), begun(11, Some(10)), call(12, "new"), message(13), call(14, "more")]), ["make new", "make more"]);
+    assert_eq!(told(vec![message(10), begun(11, Some(10)), call(12, "new"), begun(13, Some(10))]), ["make new"]);
+    assert_eq!(told(vec![begun(11, None), call(12, "own")]), ["make old", "make own"]);
+}
+
+/// A command that its sandbox stopped has run already when Codex asks to run it without one.
+#[test]
+fn a_call_whose_card_came_while_it_ran_may_have_run() {
+    let told = |card: serde_json::Value, decided: Option<&str>| {
+        let mut events = asked();
+        events.push(event(7, json!({ "type": "tool_call_started", "callId": "a", "name": "commandExecution", "toolType": "shell", "input": { "command": "make" } })));
+        events.push(event(8, json!({ "type": "permission_requested", "requestId": "r", "toolUseId": "a", "toolName": "item/commandExecution/requestApproval", "input": card, "options": [] })));
+        if let Some(label) = decided { events.push(event(9, json!({ "type": "permission_decided", "requestId": "r", "allowed": false, "label": label, "automatic": true }))); }
+        unfinished(&events, &asking(&events))
+    };
+    for decided in [None, Some("Cancelled"), Some("Deny")] {
+        for before in [json!({ "command": "make" }), json!({ "command": "make", "reason": "It needs the network", "approvalId": null })] {
+            assert!(told(before.clone(), decided).is_empty(), "{before} {decided:?}");
+        }
+        for during in [json!({ "reason": "command failed; retry without sandbox?" }), json!({ "approvalId": "part" }), json!({ "networkApprovalContext": { "host": "example.com" } })] {
+            assert_eq!(told(during.clone(), decided), ["make"], "{during} {decided:?}");
+        }
+    }
 }
 
 #[test]
@@ -177,6 +266,31 @@ fn a_timer_that_ends_without_a_turn_is_told() {
     assert_eq!(sent.timers.lock().unwrap().len(), known);
 }
 
+/// After a try that did not help the next one waits longer, and after three it is a person's. All that was about one
+/// message: with the next one it begins anew.
+#[test]
+fn the_tries_for_one_message_do_not_count_for_the_next() {
+    let (worker, _) = worker(None);
+    let cut = |now: i64| worker.continue_cut_off(request(), cut_off(Cause::Disconnected), 0, worker.tab_revision("s", "t"), now).unwrap().unwrap();
+    worker.note_own_turn("s", "t", 5);
+    let (mut now, mut waits) = (NOW, Vec::new());
+    for _ in 0..4 {
+        let entry = cut(now);
+        waits.push((entry.resume_at_ms - now, entry.status));
+        now = entry.resume_at_ms;
+        worker.process_due(now);
+    }
+    assert_eq!(waits[..3], [(10_000, AutoResumeStatus::Armed), (60_000, AutoResumeStatus::Armed), (300_000, AutoResumeStatus::Armed)]);
+    assert_eq!(waits[3].1, AutoResumeStatus::Exhausted);
+    worker.note_own_turn("s", "t", 50);
+    assert!(worker.get("s", "t").is_none());
+    let entry = cut(now);
+    assert_eq!((entry.resume_at_ms - now, entry.status), (10_000, AutoResumeStatus::Armed));
+    // A timer that runs is nobody's to forget here: writing ends it elsewhere.
+    worker.note_own_turn("s", "t", 51);
+    assert!(worker.goes_on("s", "t"));
+}
+
 #[test]
 fn nothing_goes_on_after_a_person_stopped_all_agents() {
     // Ended by an update or a crash, each turn is taken up once.
@@ -185,10 +299,11 @@ fn nothing_goes_on_after_a_person_stopped_all_agents() {
     before.note_own_turn("s", "t", 5);
     before.runtime_ends();
     let (after, _) = worker(Some(path.clone()));
-    assert_eq!(after.take_cut_off_turns(|_, _| false), [("s".to_string(), "t".to_string(), 5)]);
+    assert_eq!(after.take_cut_off_turns(|_, _| false).into_iter().map(|(session, tab, seq, _)| (session, tab, seq)).collect::<Vec<_>>(), [("s".to_string(), "t".to_string(), 5)]);
 
     // Stopped by a person: one at work, one that waited to go on, and one that begins while all are being stopped.
     after.note_own_turn("s", "t", 6);
+    after.note_turn("s", "member", 8, &TurnOwner::Member { user: "member".into() });
     after.continue_cut_off(ArmAutoResumeRequest { tab_id: "waits".into(), ..request() }, cut_off(Cause::Disconnected), 0, after.tab_revision("s", "waits"), NOW).unwrap().unwrap();
     assert_eq!(after.all_stopped_by_a_person().into_iter().collect::<Vec<_>>(), ["s"]);
     after.note_own_turn("s", "late", 7);
@@ -199,7 +314,7 @@ fn nothing_goes_on_after_a_person_stopped_all_agents() {
     assert!(next.take_cut_off_turns(|_, _| false).is_empty());
     assert_eq!(next.process_due(NOW + MAX_WAIT_MS), 0);
     assert!(sent.sent.lock().unwrap().is_empty());
-    for tab in ["t", "waits"] {
+    for tab in ["t", "waits", "member"] {
         let entry = next.get("s", tab).unwrap();
         assert_eq!((entry.status, entry.cancel_reason.as_deref()), (AutoResumeStatus::Cancelled, Some(ALL_STOPPED)), "{tab}");
         assert!(entry.cut_off.is_some() && !next.goes_on("s", tab), "{tab}");
@@ -249,7 +364,11 @@ fn a_stop_a_message_and_a_turn_of_its_own_go_before_it() {
 #[test]
 fn the_mark_of_a_running_turn_outlives_the_runtime_and_nothing_else() {
     let path = temp_store_path("own-turns");
-    let reopened = || AutoResumeWorker::new(Some(path.clone())).take_cut_off_turns(|_, _| false);
+    let taken = |turns: Vec<(String, String, u64, TurnOwner)>| turns.into_iter().map(|(session, tab, seq, owner)| {
+        assert!(owner.is(&TurnOwner::Here));
+        (session, tab, seq)
+    }).collect::<Vec<_>>();
+    let reopened = || taken(AutoResumeWorker::new(Some(path.clone())).take_cut_off_turns(|_, _| false));
     let running = || {
         let (worker, _) = worker(Some(path.clone()));
         worker.note_own_turn("s", "t", 5);
@@ -282,9 +401,84 @@ fn the_mark_of_a_running_turn_outlives_the_runtime_and_nothing_else() {
     assert_eq!(reopened().len(), 1);
     // One the runtime handed over goes on by itself, and keeps its mark.
     drop(running());
-    assert_eq!(AutoResumeWorker::new(Some(path.clone())).take_cut_off_turns(|_, tab| tab == "t"), []);
+    assert_eq!(taken(AutoResumeWorker::new(Some(path.clone())).take_cut_off_turns(|_, tab| tab == "t")), []);
     assert_eq!(reopened().len(), 1);
     let _ = std::fs::remove_file(&path);
+}
+
+fn phone(device: &str) -> TurnOwner { TurnOwner::Phone { device: device.into(), mode: "default".into() } }
+fn member(user: &str) -> TurnOwner { TurnOwner::Member { user: user.into() } }
+fn guest(connection: &str) -> TurnOwner {
+    TurnOwner::Guest(Box::new(crate::local_sharing::WritePermit { privacy: Default::default(), share_generation: "share".into(), connection_id: connection.into(), revision: 1, tab_epoch: 0 }))
+}
+
+#[test]
+fn a_running_turn_is_marked_with_the_one_person_it_belongs_to() {
+    let path = temp_store_path("others-turns");
+    let marked = |owner: &TurnOwner| {
+        let (worker, _) = worker(Some(path.clone()));
+        worker.note_own_turn("s", "t", 4);
+        worker.note_turn("s", "t", 5, owner);
+        worker.save_marks();
+    };
+    let reopened = || AutoResumeWorker::new(Some(path.clone())).take_cut_off_turns(|_, _| false);
+    for owner in [phone("p1"), member("u1")] {
+        marked(&owner);
+        let turns = reopened();
+        assert_eq!((turns.len(), turns[0].2, turns[0].3.is(&owner)), (1, 5, true));
+        assert!(!turns[0].3.is(&TurnOwner::Here));
+        assert!(reopened().is_empty(), "taken once");
+    }
+    // A guest's right ends with the runtime, so nobody goes on in a guest's name after a restart,
+    // and least of all in the name of whoever asked before.
+    marked(&guest("c1"));
+    assert!(reopened().is_empty());
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_mark_that_names_nobody_is_left_to_a_person_and_costs_no_other_mark() {
+    let path = temp_store_path("unreadable-turns");
+    let state = |own: serde_json::Value, other: serde_json::Value| std::fs::write(&path, serde_json::json!({ "version": 1, "entries": [], "dispatchedIds": [], "ownTurns": own, "otherTurns": other }).to_string()).unwrap();
+    let reopened = || AutoResumeWorker::new(Some(path.clone())).take_cut_off_turns(|_, _| false).into_iter().map(|(session, ..)| session).collect::<Vec<_>>();
+    let phones = serde_json::json!({ "seq": 5, "owner": { "from": "phone", "device": "p1", "mode": "default" } });
+    state(serde_json::json!({ "here\0t": 3 }), serde_json::json!({
+        "phone\0t": phones, "unknown\0t": { "seq": 5, "owner": { "from": "somewhere" } }, "nobody\0t": { "seq": 5 }, "broken\0t": 7,
+    }));
+    assert_eq!(reopened(), ["here", "phone"]);
+    // Two marks for one turn say two different things.
+    state(serde_json::json!({ "both\0t": 3 }), serde_json::json!({ "both\0t": phones }));
+    assert!(reopened().is_empty());
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn only_the_same_person_in_the_same_place_leaves_a_turn_theirs() {
+    let people = [TurnOwner::Here, phone("p1"), phone("p2"), member("u1"), member("u2"), guest("c1"), guest("c2")];
+    for (a, one) in people.iter().enumerate() {
+        for (b, other) in people.iter().enumerate() { assert_eq!(one.is(other), a == b, "{a} and {b}"); }
+    }
+}
+
+#[test]
+fn a_phone_goes_on_only_while_it_is_paired_and_may_write_in_the_same_mode() {
+    let _home = crate::store::temp_home();
+    let paired = |scope: &str| crate::store::write_json(&crate::store::root().unwrap().join("devices.json"), &serde_json::json!({ "devices": [{
+        "id": "p1", "label": "Phone", "platform": "test", "token": "hash", "scope": scope, "bindingGeneration": 1, "createdAt": "2026-01-01T00:00:00Z",
+    }] })).unwrap();
+    let may = |device: &str, now: &str| super::owner::phone_may_go_on(device, "default", now).unwrap();
+    assert!(!may("p1", "default"), "never paired");
+    paired("driver");
+    assert!(may("p1", "default"));
+    assert!(!may("p2", "default"), "another phone");
+    assert!(!may("p1", "bypassPermissions"), "it asked under other permissions");
+    paired("viewer");
+    assert!(!may("p1", "default"), "it may only read now");
+    paired("driver");
+    crate::phone::registry::DeviceRegistry.revoke("p1").unwrap();
+    assert!(!may("p1", "default"), "removed");
+    std::fs::write(crate::store::root().unwrap().join("devices.json"), "{").unwrap();
+    assert!(super::owner::phone_may_go_on("p1", "default", "default").is_err(), "a list nobody can read lets nobody in");
 }
 
 /// What others wait for is still coming while a timer is set, or while it is not settled whether a turn that a restart
@@ -328,7 +522,7 @@ fn a_tab_goes_on_while_its_timer_is_set_or_its_cut_off_turn_is_not_settled() {
     next.settled("s", "t");
     assert!(!next.goes_on("s", "t"), "it was not taken up");
     let handed_over = restarted();
-    assert_eq!(handed_over.take_cut_off_turns(|_, _| true), []);
+    assert!(handed_over.take_cut_off_turns(|_, _| true).is_empty());
     assert!(!handed_over.goes_on("s", "t"), "handed over, it runs");
     let stopped = restarted();
     stopped.on_session_stopped("s", "t");

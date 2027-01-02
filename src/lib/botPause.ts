@@ -237,6 +237,8 @@ function workers(bot: Bot, held: PauseHeld | null): { stopped: number; finishing
   return { stopped, finishing: Math.min(stopped, inTurn) };
 }
 
+const STILL_WAITS = "Waits for your answer; it is used on resume";
+
 /**
  * The second line of a paused bot's row on the paused page: what is held for it, most telling first. "2 workers
  * stopped after their current step", "Your answer is kept and used on resume", "3 checks skipped so far".
@@ -253,7 +255,7 @@ export function heldLine(bot: Bot, held: PauseHeld | null): string {
   if (duties > 0) parts.push(`${plural(duties, "duty run", "duty runs")} stopped`);
   const answers = entries.filter((entry) => entry.source === "answer").length;
   if (answers > 0) parts.push(answers === 1 ? "Your answer is kept and used on resume" : `${answers} of your messages are kept and used on resume`);
-  else if ((held?.bots.find((value) => value.id === bot.id)?.needsYou ?? 0) > 0) parts.push("Waits for your answer; it is used on resume");
+  else if ((held?.bots.find((value) => value.id === bot.id)?.needsYou ?? 0) > 0) parts.push(STILL_WAITS);
   const skipped = skippedCount(entries);
   if (skipped > 0) parts.push(`${plural(skipped, "check", "checks")} skipped so far`);
   const handed = entries.filter((entry) => entry.source === "handoff").length;
@@ -287,6 +289,13 @@ export function pausedStatus(bot: Bot, held: PauseHeld | null): string {
 export function wasLine(bot: Bot): string {
   const was = bot.paused?.stopped?.was;
   return was ? `Paused · ${was}` : "Paused";
+}
+
+/** What the bot was at when it was paused, as a sentence before its `heldLine`. Empty where that line says the same. */
+export function wasSentence(bot: Bot, held: PauseHeld | null): string {
+  const was = bot.paused?.stopped?.was;
+  if (!was || was === "was quiet") return "";
+  return was === "was waiting for your answer" && heldLine(bot, held).includes(STILL_WAITS) ? "" : `It ${was}.`;
 }
 
 /** What an entry of "Held while paused" says, with its bots named: "Argus · Stalled sessions and runs". */

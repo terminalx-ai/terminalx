@@ -1,176 +1,20 @@
 import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
-import { CheckCircle2, Circle, CircleX } from "@/icons";
+import { CheckCircle2, Circle, CircleAlert, CircleX } from "@/icons";
 import { cn } from "@/lib/cn";
-import { isFocusToolName, isStepListToolName, type ToolCall, type WorkItem } from "@/lib/transcript";
-export { isFocusToolName, isStepListToolName };
-
-export type RunningStepStatus = "done" | "in_progress" | "pending" | "skipped" | "failed";
-
-export interface RunningStepItem {
-  title: string;
-  activeTitle?: string;
-  status: RunningStepStatus;
-}
-
-export interface TurnStepsState {
-  items: RunningStepItem[];
-  latestKey: string;
-  allKeys: Set<string>;
-}
-
-export interface TurnFocusState {
-  focus: string;
-  allKeys: Set<string>;
-}
-
-export interface TurnStepsSummary {
-  done: number;
-  failed: number;
-  total: number;
-  allDone: boolean;
-  label: string;
-}
-
-/** Compact step completion count for a completed turn's collapsed fold header (e.g. "4/4 steps"). */
-export function summarizeTurnSteps(steps: RunningStepItem[]): TurnStepsSummary | null {
-  if (!steps.length) return null;
-  const total = steps.length;
-  const done = steps.filter((step) => step.status === "done").length;
-  const failed = steps.filter((step) => step.status === "failed").length;
-  return {
-    done,
-    failed,
-    total,
-    allDone: done === total,
-    label: `${done}/${total} ${total === 1 ? "step" : "steps"}`,
-  };
-}
-
-function normalizeStepStatus(raw: unknown): RunningStepStatus {
-  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-  if (s === "done" || s === "completed" || s === "complete") return "done";
-  if (s === "inprogress" || s === "in_progress" || s === "in-progress" || s === "running" || s === "active") return "in_progress";
-  if (s === "failed" || s === "error") return "failed";
-  if (s === "skipped" || s === "cancelled" || s === "canceled") return "skipped";
-  return "pending";
-}
-
-/** Extract normalized checklist items from `update_steps`, `TodoWrite`, `update_plan`, or ACP `plan`. */
-export function extractStepsFromToolCall(call: ToolCall): RunningStepItem[] | null {
-  if (call.result?.isError || !isStepListToolName(call.name)) return null;
-  if (!call.input || typeof call.input !== "object") return null;
-  const input = call.input as Record<string, unknown>;
-  const rawList = Array.isArray(input.steps)
-    ? input.steps
-    : Array.isArray(input.todos)
-      ? input.todos
-      : Array.isArray(input.plan)
-        ? input.plan
-        : Array.isArray(input.entries)
-          ? input.entries
-          : null;
-  if (!rawList) return null;
-
-  const items: RunningStepItem[] = [];
-  for (const entry of rawList) {
-    if (!entry || typeof entry !== "object") continue;
-    const obj = entry as Record<string, unknown>;
-    const title =
-      typeof obj.title === "string" && obj.title.trim()
-        ? obj.title.trim()
-        : typeof obj.content === "string" && obj.content.trim()
-          ? obj.content.trim()
-          : typeof obj.step === "string" && obj.step.trim()
-            ? obj.step.trim()
-            : "";
-    if (!title) continue;
-    const activeTitle =
-      typeof obj.activeForm === "string" && obj.activeForm.trim()
-        ? obj.activeForm.trim()
-        : undefined;
-    items.push({
-      title,
-      activeTitle,
-      status: normalizeStepStatus(obj.status),
-    });
-  }
-  return items.length > 0 ? items : null;
-}
-
-// Claude creates tasks individually. Only join updates to a confirmed ID in
-// this turn, never to a position in the list or a background command's ID.
-function applyClaudeTask(tasks: Map<string, RunningStepItem>, call: ToolCall): boolean {
-  if (call.name !== "TaskCreate" && call.name !== "TaskUpdate") return false;
-  if (!call.result || call.result.isError || call.abandoned || !call.input || typeof call.input !== "object") return false;
-  const input = call.input as Record<string, unknown>;
-  const subject = typeof input.subject === "string" ? input.subject.trim() : "";
-  const activeTitle = typeof input.activeForm === "string" ? input.activeForm.trim() || undefined : undefined;
-  if (call.name === "TaskCreate") {
-    const result = call.result.structured as { task?: { id?: string | number } } | undefined;
-    const id = result?.task?.id ?? call.result.text.match(/^\s*(?:Task|Created(?: task)?)\s+#(\d+)\b/i)?.[1];
-    if (!id || !subject) return false;
-    tasks.set(String(id), { title: subject, activeTitle, status: "pending" });
-    return true;
-  }
-  const id = String(input.taskId ?? input.task_id ?? "");
-  const task = tasks.get(id);
-  if (!task) return false;
-  if (input.status === "deleted") return tasks.delete(id);
-  if (!subject && !activeTitle && !input.status) return false;
-  if (subject) task.title = subject;
-  if (activeTitle) task.activeTitle = activeTitle;
-  if (input.status) task.status = normalizeStepStatus(input.status);
-  return true;
-}
-
-/** Extract the latest live step checklist across all step/plan tools in a turn. */
-export function extractTurnSteps(work: WorkItem[]): TurnStepsState | null {
-  const allKeys = new Set<string>();
-  const tasks = new Map<string, RunningStepItem>();
-  let latestItems: RunningStepItem[] | null = null;
-  let latestKey: string | null = null;
-
-  for (const item of work) {
-    if (item.kind !== "tool") continue;
-    if (applyClaudeTask(tasks, item.call)) {
-      allKeys.add(item.key);
-      latestKey = item.key;
-      latestItems = null;
-      continue;
-    }
-    const extracted = extractStepsFromToolCall(item.call);
-    if (!extracted) continue;
-    allKeys.add(item.key);
-    latestItems = extracted;
-    latestKey = item.key;
-  }
-
-  if (!latestKey) return null;
-  latestItems ??= Array.from(tasks.values());
-  if (!latestItems.length) return null;
-  return { items: latestItems, latestKey, allKeys };
-}
-
-/** Extract the latest `update_focus` label in a turn so the live activity header shows it cleanly. */
-export function extractTurnFocus(work: WorkItem[]): TurnFocusState | null {
-  const allKeys = new Set<string>();
-  let latestFocus: string | null = null;
-
-  for (const item of work) {
-    if (item.kind !== "tool" || !isFocusToolName(item.call.name)) continue;
-    allKeys.add(item.key);
-    const input = item.call.input;
-    if (input && typeof input === "object") {
-      const raw = (input as Record<string, unknown>).focus;
-      if (typeof raw === "string" && raw.trim()) {
-        latestFocus = raw.trim();
-      }
-    }
-  }
-
-  if (!latestFocus && allKeys.size === 0) return null;
-  return { focus: latestFocus ?? "", allKeys };
-}
+import type { ProgressStep } from "@terminalx/portable/progress";
+import { summarizeTurnSteps, type RunningStepItem } from "@terminalx/portable/steps";
+export { isFocusToolName, isStepListToolName } from "@/lib/transcript";
+export {
+  extractStepsFromToolCall,
+  extractTurnFocus,
+  extractTurnSteps,
+  summarizeTurnSteps,
+  type RunningStepItem,
+  type RunningStepStatus,
+  type TurnFocusState,
+  type TurnStepsState,
+  type TurnStepsSummary,
+} from "@terminalx/portable/steps";
 
 /** The status mark for a step in progress: the working wave while the turn runs, still and set back once it is history. */
 export function RunningDotsIcon({ active = true, className }: { active?: boolean; className?: string }) {
@@ -182,6 +26,56 @@ export function RunningDotsIcon({ active = true, className }: { active?: boolean
       className={cn("size-4 text-faint", className)}
       data-testid="running-dots-icon"
     />
+  );
+}
+
+/** The steps themselves, one row each: an agent's own, a team's tasks or a run's pieces. */
+export function StepRows({ steps, active = true }: { steps: readonly ProgressStep[]; active?: boolean }) {
+  return (
+    <ul aria-label="Current steps" className="space-y-2">
+      {steps.map((step, idx) => (
+        <li
+          key={`${idx}:${step.title}`}
+          className="flex min-w-0 items-start gap-3 text-body leading-snug"
+          data-step-status={step.status}
+        >
+          <span className="mt-0.5 flex shrink-0">
+            {step.status === "done" ? (
+              <CheckCircle2 className="size-4 text-faint" aria-label="Done" />
+            ) : step.status === "in_progress" ? (
+              <RunningDotsIcon active={active} />
+            ) : step.status === "failed" ? (
+              <CircleX className="size-4 text-destructive/85" aria-label="Failed" />
+            ) : step.status === "needs_you" ? (
+              <CircleAlert className="size-4 text-warning" aria-label="Needs you" />
+            ) : step.status === "blocked" ? (
+              <CircleAlert className="size-4 text-faint" aria-label="Blocked" />
+            ) : step.status === "skipped" || step.status === "stopped" ? (
+              <Circle className="size-4 text-faint/50" aria-label={step.status === "skipped" ? "Skipped" : "Stopped"} />
+            ) : (
+              <Circle className="size-4 text-faint/80" aria-label="To do" />
+            )}
+          </span>
+          <span
+            className={cn(
+              "min-w-0 break-words [overflow-wrap:anywhere]",
+              step.status === "done" || step.status === "stopped"
+                ? "text-faint"
+                : step.status === "in_progress"
+                  ? "font-medium text-foreground"
+                  : step.status === "failed"
+                    ? "text-destructive"
+                    : step.status === "skipped"
+                      ? "text-faint line-through"
+                      : "text-foreground/90",
+            )}
+          >
+            {step.status === "in_progress" && step.activeTitle ? step.activeTitle : step.title}
+            {step.by && <span className="ml-2 text-support font-normal text-muted-foreground">{step.by}</span>}
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -224,43 +118,7 @@ export function RunningStepsBox({
           </span>
         </div>
       )}
-      <ul aria-label="Current steps" className="space-y-2">
-        {steps.map((step, idx) => (
-          <li
-            key={`${idx}:${step.title}`}
-            className="flex min-w-0 items-start gap-3 text-body leading-snug"
-            data-step-status={step.status}
-          >
-            {step.status === "done" ? (
-              <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-faint" aria-label="Done" />
-            ) : step.status === "in_progress" ? (
-              <RunningDotsIcon active={active} className="mt-0.5" />
-            ) : step.status === "failed" ? (
-              <CircleX className="mt-0.5 size-4 shrink-0 text-destructive/85" aria-label="Failed" />
-            ) : step.status === "skipped" ? (
-              <Circle className="mt-0.5 size-4 shrink-0 text-faint/50" aria-label="Skipped" />
-            ) : (
-              <Circle className="mt-0.5 size-4 shrink-0 text-faint/80" aria-label="To do" />
-            )}
-            <span
-              className={cn(
-                "min-w-0 break-words [overflow-wrap:anywhere]",
-                step.status === "done"
-                  ? "text-faint"
-                  : step.status === "in_progress"
-                    ? "font-medium text-foreground"
-                    : step.status === "failed"
-                      ? "text-destructive"
-                      : step.status === "skipped"
-                        ? "text-faint line-through"
-                        : "text-foreground/90",
-              )}
-            >
-              {step.status === "in_progress" && step.activeTitle ? step.activeTitle : step.title}
-            </span>
-          </li>
-        ))}
-      </ul>
+      <StepRows steps={steps} active={active} />
     </div>
   );
 }

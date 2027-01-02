@@ -593,6 +593,14 @@ impl ClaudeStreamParser {
         }
 
         let frame_type = v["type"].as_str().unwrap_or("");
+        // A sub-agent's messages come between the main agent's, under the id of the call that started it. Its failure
+        // is that call's result, not the turn's end.
+        if let Some(parent) = v["parent_tool_use_id"].as_str().filter(|id| !id.is_empty()) {
+            if matches!(frame_type, "assistant" | "user" | "stream_event") {
+                out.events = subagent_events(parent, v);
+                return out;
+            }
+        }
         match frame_type {
             "system" => {
                 let subtype = v["subtype"].as_str().unwrap_or("");
@@ -754,10 +762,10 @@ impl ClaudeStreamParser {
                     if std::mem::replace(&mut self.failure_reported, true) {
                         return out;
                     }
+                    // The CLI's words ("Not logged in · Please run /login") say
+                    // more than its error code does.
+                    let said = error_message_text(v);
                     if looks_like_auth_error(err) {
-                        // The CLI's words ("Not logged in · Please run /login") say
-                        // more than its error code does.
-                        let said = error_message_text(v);
                         out.events.push(StructuredEvent::AuthRequired {
                             provider: "claude".to_string(),
                             message: if said.is_empty() { err.to_string() } else { said },
@@ -766,7 +774,7 @@ impl ClaudeStreamParser {
                     } else {
                         out.events.push(StructuredEvent::TurnFailed {
                             turn_id: None,
-                            message: err.to_string(),
+                            message: failed_with(err, said),
                             recoverable: true,
                         });
                     }
@@ -781,17 +789,7 @@ impl ClaudeStreamParser {
                                 full_text.push_str(t);
                             }
                         }
-                        "tool_use" => {
-                            let call_id = block["id"].as_str().unwrap_or("").to_string();
-                            let name = block["name"].as_str().unwrap_or("Tool").to_string();
-                            let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
-                            out.events.push(StructuredEvent::ToolUse {
-                                call_id,
-                                name,
-                                input,
-                                status: ToolCallStatus::Running,
-                            });
-                        }
+                        "tool_use" => out.events.push(tool_use(block)),
                         _ => {}
                     }
                 }
@@ -812,26 +810,7 @@ impl ClaudeStreamParser {
             "user" => {
                 for block in v["message"]["content"].as_array().into_iter().flatten() {
                     if block["type"] == "tool_result" {
-                        let call_id = block["tool_use_id"].as_str().unwrap_or("").to_string();
-                        let output = block["content"]
-                            .as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| {
-                                block["content"]
-                                    .as_array()
-                                    .into_iter()
-                                    .flatten()
-                                    .filter_map(|b| b["text"].as_str())
-                                    .collect::<Vec<_>>()
-                                    .join("\n")
-                            });
-                        let is_error = block["is_error"] == true;
-                        out.events.push(StructuredEvent::ToolResult {
-                            call_id,
-                            output,
-                            is_error,
-                            exit_code: None,
-                        });
+                        out.events.push(tool_result(block));
                     }
                 }
             }
@@ -1005,6 +984,39 @@ impl ClaudeStreamParser {
     }
 }
 
+/// The call a `tool_use` block of a whole message makes.
+fn tool_use(block: &Value) -> StructuredEvent {
+    StructuredEvent::ToolUse {
+        call_id: block["id"].as_str().unwrap_or("").to_string(),
+        name: block["name"].as_str().unwrap_or("Tool").to_string(),
+        input: block.get("input").cloned().unwrap_or_else(|| json!({})),
+        status: ToolCallStatus::Running,
+    }
+}
+
+/// What a `tool_result` block says its call gave.
+fn tool_result(block: &Value) -> StructuredEvent {
+    let output = block["content"].as_str().map(str::to_owned).unwrap_or_else(|| {
+        block["content"].as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n")
+    });
+    StructuredEvent::ToolResult {
+        call_id: block["tool_use_id"].as_str().unwrap_or("").to_string(),
+        output,
+        is_error: block["is_error"] == true,
+        exit_code: None,
+    }
+}
+
+/// What a sub-agent's message holds for the chat: its calls and their results.
+/// Its words are for the main agent, which gets them as its call's result.
+fn subagent_events(parent: &str, v: &Value) -> Vec<StructuredEvent> {
+    v["message"]["content"].as_array().into_iter().flatten().filter_map(|block| match block["type"].as_str() {
+        Some("tool_use") => Some(tool_use(block)),
+        Some("tool_result") => Some(tool_result(block)),
+        _ => None,
+    }).map(|event| StructuredEvent::OfSubagent { parent: parent.to_owned(), event: Box::new(event) }).collect()
+}
+
 /// How loudly a stopped turn is logged: a stop the user asked for is routine; one
 /// the provider made on its own (`terminal_reason: "aborted_*"`) is a warning.
 fn stop_log_level(interrupt_requested: bool, aborted: bool) -> log::Level {
@@ -1027,6 +1039,16 @@ fn error_message_text(v: &Value) -> String {
         .join("\n")
         .trim()
         .to_owned()
+}
+
+/// Why a turn failed, in the CLI's own words: its code is "server_error" for a
+/// lost connection and "unknown" for a refused request. The code is said too
+/// where only it names a cause that is known here.
+fn failed_with(code: &str, said: String) -> String {
+    use crate::recovery::RecoveryKind;
+    if said.is_empty() { return code.to_string(); }
+    let only_the_code = RecoveryKind::classify(&said) == RecoveryKind::Failed && RecoveryKind::classify(code) != RecoveryKind::Failed;
+    if only_the_code { format!("{said} ({code})") } else { said }
 }
 
 /// What an error result says, as text a reader can follow: its `result`, or its
@@ -2159,6 +2181,28 @@ mod tests {
             .any(|e| matches!(e, StructuredEvent::TurnFailed { .. })));
         // The flag is consumed by the result and does not leak into the next turn.
         assert!(!parser.interrupt_requested());
+    }
+
+    /// Lines of the CLI, 2.1.358, over pipes: the code beside the words, then the same words as the result.
+    #[test]
+    fn a_failed_turn_says_why_in_the_clis_words_and_once() {
+        use crate::recovery::RecoveryKind;
+        for (code, words, message, kind) in [
+            ("unknown", "API Error: 400 The request was refused.", "API Error: 400 The request was refused.", RecoveryKind::Failed),
+            ("server_error", "API Error: Connection dropped (ECONNRESET). Check the gateway set in ANTHROPIC_BASE_URL, then try again.", "API Error: Connection dropped (ECONNRESET). Check the gateway set in ANTHROPIC_BASE_URL, then try again.", RecoveryKind::Disconnected),
+            ("rate_limit", "You've hit your session limit · resets 8pm", "You've hit your session limit · resets 8pm", RecoveryKind::UsageLimit),
+            ("rate_limit", "API Error: Request rejected (429) · Please try again later.", "API Error: Request rejected (429) · Please try again later.", RecoveryKind::Capacity),
+            ("rate_limit", "Please try again later.", "Please try again later. (rate_limit)", RecoveryKind::Capacity),
+            ("rate_limit", "", "rate_limit", RecoveryKind::Capacity),
+        ] {
+            let mut parser = ClaudeStreamParser::new("s1:t1");
+            parser.begin_prompt();
+            let said = json!({"type": "assistant", "error": code, "message": {"role": "assistant", "content": [{"type": "text", "text": words}]}});
+            let end = json!({"type": "result", "subtype": "success", "is_error": true, "terminal_reason": "api_error", "num_turns": 1, "result": words});
+            let events: Vec<StructuredEvent> = [said, end].iter().flat_map(|line| parser.parse_line(&line.to_string(), 1).events).collect();
+            assert_eq!(failures(&events), [format!("failed: {message}")], "{code}: {words}");
+            assert_eq!(RecoveryKind::classify(message), kind, "{message}");
+        }
     }
 
     #[test]

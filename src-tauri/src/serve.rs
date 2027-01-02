@@ -131,6 +131,11 @@ impl Options {
     fn runs_local_work(&self) -> bool {
         self.runtime_kind == RuntimeKind::Local && !self.self_test && (self.relay_link.is_none() || self.serves_machine())
     }
+
+    /// Whether this runtime finds out after its start which cut-off turns go on by themselves.
+    fn takes_up_cut_off_turns(&self, guest_mode: bool) -> bool {
+        !guest_mode && !self.self_test && (self.runs_local_work() || self.runtime_kind == RuntimeKind::CloudWorkspace)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -572,7 +577,10 @@ fn run(options: Options) -> Result<()> {
     if let (Some(link), true, false) = (link, runtime.project_root.is_some() || options.serves_machine(), options.self_test) {
         let root = runtime.project_root.as_deref();
         agents = match start_cloud_agents(&runtime, root, &data_dir, cloud.as_ref(), options.relay_link.as_deref()) {
-            Ok(agents) => Some(agents),
+            Ok(agents) => {
+                if options.runtime_kind == RuntimeKind::CloudWorkspace { runtime.manager.set_members(Arc::new(crate::cloud_agents::Members(Arc::downgrade(&agents)))); }
+                Some(agents)
+            }
             Err(error) => {
                 log::error!("cloud agent tabs: {error:#}");
                 None
@@ -846,6 +854,9 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
     #[cfg(not(unix))]
     let going_on: std::collections::HashSet<String> = std::collections::HashSet::new();
     let handed_over = adopted_any(&adopted);
+    // Before anything here reads what the chats were doing: an agent that outlived the last runtime still writes.
+    #[cfg(unix)]
+    crate::agents_left::begin(&crate::store::root()?);
     // Before anything here can begin a turn: what is open from before is not this runtime's.
     let started = crate::checkpoints::runtime_starts(kept_tabs.clone());
     let lifetime = (options.runtime_kind == RuntimeKind::Local && !guest_mode).then(|| {
@@ -877,7 +888,7 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
         true => crate::automations::taken_up::after_restart(),
         false => Vec::new(),
     };
-    crate::session::idle_orphaned_tabs_except(&kept_tabs, &kept_panes);
+    let mut left_waiting = crate::session::idle_orphaned_tabs_except(&kept_tabs, &kept_panes);
     // The runtime is the one writer of activity history (#767). Recover
     // local history before hooks can publish live activity.
     crate::store::activity::claim();
@@ -937,7 +948,7 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
     crate::workspace_setup::recover(&manager);
     // Dropped once it is known which turns go on by themselves; at once where none is looked at.
     let (turns_taken_up, taken_up_by) = std::sync::mpsc::channel::<()>();
-    let turns_taken_up = (options.runs_local_work() && !guest_mode).then_some(turns_taken_up);
+    let mut turns_taken_up = options.takes_up_cut_off_turns(guest_mode).then_some(turns_taken_up);
     if !options.self_test {
         manager.swarm_host().settle_after_restart_soon(taken_up_by);
     }
@@ -983,6 +994,10 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
     let served = crate::hooks::serve(control_endpoint, on_hook, on_control);
     let (socket, bridge) = served.context("listen on the hook and control socket")?;
     log::info!("hook socket at {}", socket.display());
+    if !options.self_test {
+        // Before the first launch, which does not wait for it.
+        crate::harness::claude::pty::ask_version();
+    }
     // The decisions the handed-over hooks were waiting for are waited for here.
     #[cfg(unix)]
     {
@@ -996,6 +1011,21 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
         if !parked.is_empty() {
             log::warn!("{} handed-over hook(s) waited on a card no tab holds; they are answered as refused", parked.len());
         }
+    }
+    if options.runtime_kind == RuntimeKind::CloudWorkspace && !options.self_test {
+        manager.enable_cloud_auto_resume();
+        let (manager, kept) = (manager.clone(), kept_tabs.clone());
+        let turns_taken_up = turns_taken_up.take();
+        let left_waiting = std::mem::take(&mut left_waiting);
+        // Whose turns they were may only be judged once the workspace has said who may write.
+        let spawned = std::thread::Builder::new().name("continue-cut-off-turns".into()).spawn(move || {
+            let until = std::time::Instant::now() + crate::swarm_host::MEMBERS_KNOWN_WITHIN;
+            while !manager.members_known() && std::time::Instant::now() < until { std::thread::sleep(Duration::from_millis(500)); }
+            manager.continue_cut_off_turns(&kept, &Default::default());
+            drop(turns_taken_up);
+            manager.settle_left_waiting(&left_waiting);
+        });
+        if let Err(error) = spawned { log::error!("continue the turns that were cut off: {error}"); }
     }
     // A guest runtime runs only its guest work (PRO-114).
     if options.runs_local_work() && !guest_mode {
@@ -1013,9 +1043,12 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
         if options.runtime_kind == RuntimeKind::Local && !options.self_test {
             // Their transcripts are read for it, which nothing here waits for.
             let (manager, kept) = (manager.clone(), kept_tabs.clone());
+            let turns_taken_up = turns_taken_up.take();
+            let left_waiting = std::mem::take(&mut left_waiting);
             let spawned = std::thread::Builder::new().name("continue-cut-off-turns".into()).spawn(move || {
                 manager.continue_cut_off_turns(&kept, &automated);
                 drop(turns_taken_up);
+                manager.settle_left_waiting(&left_waiting);
                 // Last, once it is known who goes on.
                 manager.close_orphaned_turns(started, &kept, &automated);
             });
@@ -1045,6 +1078,12 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
                 }
             });
 
+    }
+    // Where no cut-off turn is taken up.
+    if !left_waiting.is_empty() {
+        let manager = manager.clone();
+        let spawned = std::thread::Builder::new().name("settle-left-waiting".into()).spawn(move || manager.settle_left_waiting(&left_waiting));
+        if let Err(error) = spawned { log::error!("look at the chats that waited for a person: {error}"); }
     }
     if let Some(lifetime) = &lifetime {
         #[cfg(all(target_os = "macos", feature = "local-ui"))]
@@ -1751,6 +1790,21 @@ mod tests {
         assert!(parse(&args(&["--runtime-kind", "cloud-workspace", "--relay-link", "/run/link.json"])).is_err(), "a cloud workspace still needs its root");
         let Command::Serve(plain) = parse(&args(&["--data-dir", "/home"])).unwrap() else { panic!("expected serve") };
         assert!(!plain.serves_machine() && plain.runs_local_work());
+    }
+
+    #[test]
+    fn teams_are_settled_only_once_it_is_known_whose_turns_go_on() {
+        let options = |list: &[&str]| match parse(&args(list)).unwrap() {
+            Command::Serve(options) => options,
+            _ => panic!("expected serve"),
+        };
+        let cloud = options(&["--runtime-kind", "cloud-workspace", "--project-root", "/w"]);
+        assert!(cloud.takes_up_cut_off_turns(false), "it looks at them once its members are known");
+        let local = options(&["--data-dir", "/home"]);
+        assert!(local.takes_up_cut_off_turns(false));
+        assert!(!local.takes_up_cut_off_turns(true), "a guest runtime looks at none");
+        let one_root = options(&["--data-dir", "/home", "--relay-link", "/run/link.json", "--project-root", "/w"]);
+        assert!(!one_root.takes_up_cut_off_turns(false));
     }
 
     #[test]

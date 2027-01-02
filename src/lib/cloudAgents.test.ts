@@ -1565,6 +1565,16 @@ describe("account read markers and local unread", () => {
     expect(send).toHaveBeenCalledWith(scope.organizationId, scope.workspaceId, "2026-11-14T10:00:00.000Z", "s-1");
     expect(getCloudAgents(scope).tabs[0].unread).toBe(false);
   });
+  it("tells the runtime that a failed turn was looked at, though its warning keeps the tab waiting, and never of one that asks", async () => {
+    const markAgentTabRead = vi.fn(async () => undefined);
+    const client = { connection: { state: "connected" }, markAgentTabRead } as unknown as Parameters<typeof markCloudAgentRead>[2];
+    applyLiveTabs(scope, [tabInfo({ status: "waiting", pendingPermissions: [{}] as never })]);
+    await markCloudAgentRead(scope, "t-1", client);
+    expect(markAgentTabRead).not.toHaveBeenCalled();
+    applyLiveTabs(scope, [tabInfo({ status: "waiting", pendingPermissions: [] })]);
+    await markCloudAgentRead(scope, "t-1", client);
+    expect(markAgentTabRead).toHaveBeenCalledWith("s-1", "t-1");
+  });
 });
 
 
@@ -2063,6 +2073,29 @@ describe("pending local reads on offline/reconnect and viewed live updates", () 
       expect(getCloudAgents(targetScope).tabs[0]!.unread).toBe(true);
       expect(getCloudAgents(targetScope).tabs[0]!.info.status).toBe("completed");
     }
+  });
+
+  it("tells the runtime on reconnect that a failed turn was read offline, though its warning keeps the tab waiting", async () => {
+    const failed = tabInfo({ status: "waiting", lastSeq: 5 });
+    applyLiveTabs(scope, [failed]);
+    await markCloudAgentRead(scope, "t-1", null);
+    const client = fakeClient(true);
+    client.listAgentTabs.mockResolvedValue([failed]);
+    await reconcileCloudAgents(scope, client);
+    expect(client.markAgentTabRead).toHaveBeenCalledWith("s-1", "t-1");
+  });
+
+  it.each([
+    ["asks a question", { pendingPermissions: [{ requestId: "q", toolName: "AskUserQuestion", input: {}, options: [] }] }],
+    ["waits for another reason than the failure that was read", { lastSeq: 6 }],
+  ])("does not pass on an old read of a chat that since %s", async (_what, since) => {
+    const failed = tabInfo({ status: "waiting", lastSeq: 5 });
+    applyLiveTabs(scope, [failed]);
+    await markCloudAgentRead(scope, "t-1", null);
+    const client = fakeClient(true);
+    client.listAgentTabs.mockResolvedValue([{ ...failed, ...since }]);
+    await reconcileCloudAgents(scope, client);
+    expect(client.markAgentTabRead).not.toHaveBeenCalled();
   });
 
   it("retries a failed markAgentTabRead on the next live tabs sync without flipping unread back to true", async () => {

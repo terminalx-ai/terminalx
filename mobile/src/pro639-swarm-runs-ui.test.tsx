@@ -204,6 +204,7 @@ vi.mock("react-native", () => {
 
 import SessionScreen from "../app/session/[sessionId]";
 import SwarmScreen from "../app/swarm/[sessionId]";
+import { SwarmMembersTab } from "./components/swarm/SwarmMembersTab";
 import OrchestratorRunScreen from "../app/run/[runId]";
 import {
   deriveArtifactTimeline,
@@ -913,18 +914,37 @@ it("says on an agent's row that its chat waits for the person, and only on that 
     makeMember("p2-works", "working"),
     makeMember("p3-gone", "killed"),
     makeMember("p4-studio", "working", { machineTarget: { kind: "machine", hostId: "mach-7f3a" } }),
+    makeMember("p5-goes-on", "working"),
   ] });
   // An agent on another machine makes the screen look up that machine's name.
   Object.assign(api, { hasMultiMachineTransfer: vi.fn(async () => false) });
   const chat = (name: string, status: string) => ({ id: `sess-${name}`, title: name, project: "raccoon", worktree: name, modified: "today", tabs: [{ id: `tab-${name}`, harness: "claude", status }] });
-  mocks.app.sessions = [...mocks.app.sessions, chat("p1-asks", "waiting"), chat("p2-works", "in_progress"), chat("p3-gone", "waiting"), chat("p4-studio", "waiting")];
+  // Cut off, and about to go on by itself: it asks nobody.
+  const goesOn = chat("p5-goes-on", "waiting");
+  Object.assign(goesOn.tabs[0], { goesOnAt: Date.now() + 60_000 });
+  mocks.app.sessions = [...mocks.app.sessions, chat("p1-asks", "waiting"), chat("p2-works", "in_progress"), chat("p3-gone", "waiting"), chat("p4-studio", "waiting"), goesOn];
   mocks.params = { sessionId: "sess-main", swarmId: "swarm-1", tab: "members" };
   await render(<SwarmScreen />);
   await waitFor(() => { expect(container.querySelector('[data-testid="swarm-members-tab"]')).not.toBeNull(); });
   const row = (name: string) => container.querySelector(`[data-testid="swarm-member-${name}"]`)!;
   expect(row("p1-asks").textContent).toContain("Needs you");
   expect(row("p1-asks").querySelector("button")!.getAttribute("aria-label")).toContain("Needs you");
-  for (const other of ["p2-works", "p3-gone", "p4-studio"]) expect(row(other).textContent).not.toContain("Needs you");
+  for (const other of ["p2-works", "p3-gone", "p4-studio", "p5-goes-on"]) expect(row(other).textContent).not.toContain("Needs you");
+});
+
+it("says that an agent waits for the person once its time to go on has run out, with no word from the computer", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    setupAppMock({});
+    mocks.app.sessions = [...mocks.app.sessions, { id: "sess-p1-goes-on", title: "p1", project: "raccoon", worktree: "p1", modified: "today", tabs: [{ id: "tab-p1-goes-on", harness: "claude", status: "waiting", goesOnAt: Date.now() + 60_000 }] }];
+    const members = [makeMember("coordinator", "working"), makeMember("p1-goes-on", "working")];
+    await render(<SwarmMembersTab members={members} models={[]} canDrive={false} mutating={false} addSheetOpen={false} onOpenAddSheet={vi.fn()} onCloseAddSheet={vi.fn()} onInspectMember={vi.fn()} onSwitchModel={vi.fn()} onAddWorker={vi.fn()} onKillWorker={vi.fn()} />);
+    const row = () => container.querySelector('[data-testid="swarm-member-p1-goes-on"]')!.textContent;
+    await act(async () => { await vi.advanceTimersByTimeAsync(80_000); });
+    expect(row()).not.toContain("Needs you");
+    await act(async () => { await vi.advanceTimersByTimeAsync(11_000); });
+    expect(row()).toContain("Needs you");
+  } finally { vi.useRealTimers(); }
 });
 
 describe("team members on another machine", () => {

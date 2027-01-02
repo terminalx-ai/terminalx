@@ -842,7 +842,8 @@ function mergeLiveTab(s: Store, reported: AgentTabInfo) {
   if (pending) {
     if (
       info.status === "in_progress" ||
-      info.status === "waiting" ||
+      // A failed turn waits with its warning, and was read all the same: only a request is news.
+      (info.status === "waiting" && info.pendingPermissions.length > 0) ||
       info.status === "idle" ||
       isNewerThanPendingRead(info, pending)
     ) {
@@ -1543,7 +1544,10 @@ export async function markCloudAgentRead(scope: CloudAgentScope, tabId: string, 
   const tab = s.tabs.get(tabId);
   // A mention's @ goes once its session is read here, whether or not the tab was unread (PRO-141).
   if (tab?.info.sessionId && !isDevScope(scope)) markMentionsRead(scope.organizationId, scope.workspaceId, tab.info.sessionId);
-  if (!tab || (!tab.unread && tab.info.status !== "completed" && !s.pendingReads.has(tabId))) return;
+  if (!tab) return;
+  // A failed turn is unread to its runtime, though its warning keeps the tab waiting: only this takes "Failed" off its row.
+  const warns = tab.info.status === "waiting" && !tab.info.pendingPermissions.length;
+  if (!tab.unread && tab.info.status !== "completed" && !warns && !s.pendingReads.has(tabId)) return;
   tab.unread = false;
   // Use the runtime session row ID and the message actually rendered, never the desktop tab ID or wall clock.
   if (!isDevScope(scope)) void writeCloudReadMarker(scope.organizationId, scope.workspaceId, tab.info.sessionId, tab.info.lastMessageAt);

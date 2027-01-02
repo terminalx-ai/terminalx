@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { agent, api, type EventsTailPage, type HeldSnapshot } from "@/lib/api";
 import * as sessionStore from "@/lib/sessions";
 import { noteStatusChange } from "@/lib/notify";
+import { recoveryFromEvents } from "@terminalx/portable/recovery";
 import { noteLocalComposerProgress } from "./composerSends";
 import { refreshSessionRowSoon, syncSessionTabStatus } from "./sessionRowStatus";
 import { onAppResume } from "@/lib/appResume";
@@ -30,6 +31,8 @@ export interface StreamBlock {
   startedAt?: number;
   toolName?: string;
   toolId?: string;
+  /** Its turn was cut off here: it can be read until the chat goes on, and is no part of what follows. */
+  cut?: boolean;
 }
 
 export interface FirstMessagePreview {
@@ -441,7 +444,9 @@ function sameBlock(a: BlockRef, b: BlockRef) {
  * block, so the memoised turn drawing it (and anything memoised under it)
  * sees new props and draws the new text at the next frame.
  */
-function setStreamBlock(log: TabLog, old: StreamBlock | undefined, next: StreamBlock) {
+function setStreamBlock(log: TabLog, old: StreamBlock | undefined, block: StreamBlock) {
+  // One that still grows was not cut off after all.
+  const next = block.cut ? { ...block, cut: false } : block;
   log.stream = old ? log.stream.map((s) => (s === old ? next : s)) : [...log.stream, next];
 }
 
@@ -489,6 +494,11 @@ function retirePreviews(log: TabLog, p: AgentEvent["payload"], late = false) {
   }
   if (!late && p.type === "recovery" && p.kind != null) {
     closeOpenActivityStreams(log);
+    if (p.kind === "disconnected") log.stream = log.stream.map((s) => ({ ...s, cut: true }));
+  }
+  // The next message does not say this for every agent: native Codex records each one as queued.
+  if (!late && p.type === "recovery" && p.kind === null && log.stream.some((s) => s.cut)) {
+    log.stream = log.stream.filter((s) => !s.cut);
   }
   if (!late && (p.type === "turn_completed" || (p.type === "user_message" && !p.queued))) {
     log.stream = [];
@@ -1329,7 +1339,27 @@ export function tabStatusReports(sessionId: string, tabId: string): number {
   return logs.get(key(sessionId, tabId))?.statusReports ?? 0;
 }
 
-export function setTabStatus(sessionId: string, tabId: string, status: TabStatus) {
+/**
+ * Whether a tab that waits may go on by itself: not with a question or an
+ * approval open, nor after an error that asking again does not mend. Where
+ * the log does not say (events missed while the runtime was away), it may.
+ */
+function mayGoOn(events: readonly AgentEvent[]): boolean {
+  const open = new Set<string>();
+  for (const { payload: p } of events) {
+    if (p.type === "permission_requested" || p.type === "questions_asked") open.add(p.requestId);
+    else if (p.type === "permission_decided") open.delete(p.requestId);
+    else if (p.type === "turn_completed" || (p.type === "user_message" && !p.queued)) open.clear();
+  }
+  const last = recoveryFromEvents([...events]);
+  return !open.size && (last === null || last === "disconnected" || last === "failed");
+}
+
+/**
+ * `turnFailed`: its turn ended in an error. `goesOnAt`: it goes on by itself then. `cutOffByRestart`: a restart ended its
+ * turn. Left out, they stay as they are. A change of status ends the one before, so they are gone unless this one brings them.
+ */
+export function setTabStatus(sessionId: string, tabId: string, status: TabStatus, failed?: boolean, goesOnAt?: number | null, cutOffByRestart?: boolean) {
   const k = key(sessionId, tabId);
   const log = getLog(k);
   log.status = status;
@@ -1338,19 +1368,23 @@ export function setTabStatus(sessionId: string, tabId: string, status: TabStatus
   const session = lookupSession(sessionId);
   const tab = session?.tabs.find((t) => t.id === tabId);
   const prev = tab?.status ?? "idle";
-  sessionStore.patchTab(sessionId, tabId, { status });
+  const turnFailed = failed ?? (prev === status && tab?.turnFailed === true);
+  const goesOn = prev !== status || goesOnAt !== undefined ? goesOnAt ?? undefined : tab?.goesOnAt;
+  const byRestart = cutOffByRestart ?? (prev === status && tab?.cutOffByRestart === true);
+  const rowChanged = prev !== status || goesOn !== (tab?.goesOnAt ?? undefined) || turnFailed !== (tab?.turnFailed === true);
+  sessionStore.patchTab(sessionId, tabId, { status, turnFailed, goesOnAt: goesOn, cutOffByRestart: byRestart || undefined });
   touch(k, true);
-  if (prev !== status) {
+  if (rowChanged) {
     if (session) {
       syncSessionTabStatus(
         sessionId,
-        session.tabs.map((t) => (t.id === tabId ? { status } : { status: t.status })),
+        session.tabs.map((t) => (t.id === tabId ? { status, turnFailed, goesOnAt: goesOn } : { status: t.status, turnFailed: t.turnFailed, goesOnAt: t.goesOnAt })),
       );
     } else {
       refreshSessionRowSoon(sessionId);
     }
   }
-  if (session && tab && prev !== status) noteStatusChange(session, { ...tab, status }, prev, status);
+  if (session && tab && prev !== status) noteStatusChange(session, { ...tab, status, turnFailed }, prev, status, !mayGoOn(log.events));
   // Once a turn ends the agent may have titled the conversation: it takes that name while it has a made-up one.
   if (session && prev === "in_progress" && status !== "in_progress") void Promise.resolve().then(() => api.adoptAgentTitle(session.id)).catch(() => {});
   // A turn may have switched branches or committed: its checkout is read again once it ends.
@@ -1512,8 +1546,8 @@ export async function reconcileAgentEvents(options?: { runtimeRestarted?: boolea
             currentSessionsRef = null;
             currentSession = lookupCurrent(session.id);
           }
-          if (old && old === current && old.status !== tab.status) {
-            setTabStatus(session.id, tab.id, tab.status);
+          if (old && old === current && (old.status !== tab.status || (old.goesOnAt ?? null) !== (tab.goesOnAt ?? null) || !!old.cutOffByRestart !== !!tab.cutOffByRestart)) {
+            setTabStatus(session.id, tab.id, tab.status, tab.turnFailed === true, tab.goesOnAt ?? null, tab.cutOffByRestart === true);
             currentSession = lookupCurrent(session.id);
           }
         }
@@ -1595,8 +1629,10 @@ export async function subscribeAgentEvents() {
       listen<AgentEvent>("agent_event", ({ payload }) => {
         if (liveTab(payload.sessionId, payload.tabId)) applyEvent(payload);
       }),
-      listen<{ sessionId: string; tabId: string; status: TabStatus }>("tab_status", ({ payload }) => {
-        if (liveTab(payload.sessionId, payload.tabId)) setTabStatus(payload.sessionId, payload.tabId, payload.status);
+      listen<{ sessionId: string; tabId: string; status: TabStatus; turnFailed?: boolean; goesOnAt?: number; cutOffByRestart?: boolean }>("tab_status", ({ payload }) => {
+        if (liveTab(payload.sessionId, payload.tabId)) setTabStatus(payload.sessionId, payload.tabId, payload.status, payload.turnFailed === true, payload.goesOnAt, payload.cutOffByRestart);
+        // No tab is known before the first list. It takes this up, as it may be older.
+        else if (!sessionStore.getSessions().loaded) sessionStore.patchTab(payload.sessionId, payload.tabId, { status: payload.status, turnFailed: payload.turnFailed === true, goesOnAt: payload.goesOnAt, cutOffByRestart: payload.cutOffByRestart || undefined });
       }),
       listen<{ sessionId: string; tabId: string; generation: string }>("tab_history_reset", ({ payload }) => {
         if (liveTab(payload.sessionId, payload.tabId)) void reloadTabHistory(payload.sessionId, payload.tabId, payload.generation).catch(() => undefined);

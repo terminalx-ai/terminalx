@@ -138,6 +138,36 @@ fn a_bots_home_has_its_list_chats_duties_and_role_and_makes_nothing() {
     assert_eq!(call(&manager, "items", &json!({"id": bot.id})).unwrap()["items"][0]["number"], 1);
 }
 
+/// A bot's page said "Working" for as long as the agents of its chats had a program, long after their turns were over.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_bots_chat_is_running_only_while_its_turn_is_or_goes_on_by_itself() {
+    let _home = bots_on();
+    let (manager, sink) = manager();
+    let (bot, _) = asking(&sink);
+    let chat = crate::bots::chat::new_chat(&*sink, &bot.id, None).unwrap();
+    let tab = chat.tabs[0].id.clone();
+    manager.pretend_running_for_tests(&chat.id, &tab);
+    let soon = chrono::Utc::now().timestamp_millis() + 60_000;
+    for (status, goes_on_at, running) in [
+        (index::TabStatus::Idle, None, false),
+        (index::TabStatus::Completed, None, false),
+        (index::TabStatus::InProgress, None, true),
+        (index::TabStatus::Waiting, None, false),
+        (index::TabStatus::Waiting, Some(soon), true),
+    ] {
+        index::update_tab(&chat.id, &tab, |tab| {
+            tab.status = status;
+            tab.set_goes_on_at(goes_on_at);
+            Ok(())
+        })
+        .unwrap();
+        let home = call(&manager, "home", &json!({"id": bot.id})).unwrap();
+        let shown = home["chats"].as_array().unwrap().iter().find(|row| row["sessionId"] == chat.id.as_str()).unwrap()["running"].clone();
+        assert_eq!(shown, running, "{status:?}, goes on at {goes_on_at:?}");
+    }
+}
+
 #[test]
 #[cfg_attr(windows, ignore = "Bots are off on Windows")]
 fn with_bots_off_the_phone_is_refused_everything() {
@@ -229,6 +259,30 @@ fn a_bot_whose_session_is_in_a_turn_is_listed_as_working_and_as_nothing_once_it_
     })
     .unwrap();
     assert!(line(&atlas.id)["working"].is_null());
+}
+
+#[test]
+fn a_bot_whose_agent_stopped_at_a_usage_limit_is_listed_with_the_time_it_resets() {
+    use crate::store::index::{TabStatus, UsageLimit};
+    let _home = bots_on();
+    let (manager, sink) = manager();
+    let bot = crate::bots::chat::hire(sink.as_ref(), "cto", "Kestrel").unwrap();
+    let chat = crate::bots::chat::home_chat(sink.as_ref(), &bot.id).unwrap();
+    let limit = |status: TabStatus, limit: Option<UsageLimit>| {
+        index::update_tab(&chat.id, &chat.tabs[0].id, |tab| {
+            tab.status = status;
+            tab.set_usage_limit(limit);
+            Ok(())
+        })
+        .unwrap();
+        call(&manager, "list", &json!({})).unwrap()["team"][0]["usageLimit"].clone()
+    };
+    let resets = chrono::Utc::now().timestamp_millis() + 3_600_000;
+    assert_eq!(limit(TabStatus::Idle, None), json!(null));
+    assert_eq!(limit(TabStatus::Idle, Some(UsageLimit { resets_at_ms: Some(resets) })), json!({"resetsAtMs": resets}));
+    assert_eq!(limit(TabStatus::Idle, Some(UsageLimit { resets_at_ms: None })), json!({}), "a limit with no time named");
+    assert_eq!(limit(TabStatus::Idle, Some(UsageLimit { resets_at_ms: Some(1) })), json!(null), "it has reset");
+    assert_eq!(limit(TabStatus::InProgress, Some(UsageLimit { resets_at_ms: Some(resets) })), json!(null), "at work, it has room");
 }
 
 #[test]
@@ -339,6 +393,29 @@ fn a_member_of_a_workspace_sees_nothing_of_another_members_bots() {
     }
     let nobody = workspace_call(&manager, "list", &json!({}), None).unwrap().to_string();
     assert!(!nobody.contains("Atlas") && !nobody.contains("Iris"), "{nobody}");
+}
+
+/// A chat from before it was titled is still called "Chat with …": the phone lists it by what its tab is about, as
+/// the window does, and one with a name of its own by that.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_chat_nobody_named_is_listed_by_what_its_tab_is_about() {
+    let _home = bots_on();
+    let (manager, sink) = manager();
+    let bot = crate::bots::chat::hire(sink.as_ref(), "cto", "Atlas").unwrap();
+    let old = crate::bots::chat::new_chat(sink.as_ref(), &bot.id, None).unwrap();
+    let named = crate::bots::chat::work_chat(sink.as_ref(), &bot, "Hand-off from Iris: Check the runner".into(), "personal").unwrap();
+    for entry in [&old, &named] {
+        index::update_tab(&entry.id, &entry.tabs[0].id, |tab| {
+            tab.title = Some("Check why the build is slow".into());
+            Ok(())
+        })
+        .unwrap();
+    }
+    let chats = call(&manager, "home", &json!({"id": bot.id})).unwrap()["chats"].clone();
+    let title = |id: &str| chats.as_array().unwrap().iter().find(|chat| chat["sessionId"] == id).unwrap()["title"].clone();
+    assert_eq!(title(&old.id), "Check why the build is slow");
+    assert_eq!(title(&named.id), "Hand-off from Iris: Check the runner");
 }
 
 #[test]

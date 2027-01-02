@@ -80,6 +80,11 @@ impl WritePermit {
         Ok(WriteGuard { _grant:grant,_revision:revision })
     }
     pub fn valid(&self) -> bool { self.enter().is_ok() }
+    /// Whose turn a message under this permit begins: the phone's, by what is
+    /// still there to look up when its connection is gone.
+    pub(crate) fn turn_owner(&self) -> crate::session_recovery::owner::TurnOwner {
+        crate::session_recovery::owner::TurnOwner::Phone { device: self.grant.device.id.clone(), mode: self.mode.clone() }
+    }
     pub fn check_mode(&self, session: &str, tab: &str) -> Result<()> {
         let entry = crate::store::index::get(session)?;
         if entry.tab(tab).is_none_or(|tab| tab.permission_mode != self.mode) {
@@ -1047,7 +1052,7 @@ pub fn execute(manager: &crate::session::SessionManager, lifetime: &Lifetime, me
             if !*active { bail!("The mobile driver lease was released."); }
             permit.check_mode(session,tab)?;
             if manager.pane_of(session,tab).is_none_or(|current| current.pane_id != pane) { bail!("The terminal instance changed."); }
-            manager.with_raw_terminal_input(&pane, || manager.terminals().write_for_process(&pane,pid,text.as_bytes()))
+            manager.with_raw_terminal_input(&pane, text.as_bytes(), || manager.terminals().write_for_process(&pane,pid,text.as_bytes()))
         })();
         if result.is_err() { *driver.active.lock().unwrap() = false; }
         manager.mobile.publish_drivers(manager);
@@ -1491,7 +1496,7 @@ fn lifecycle_and_tools(
                     }
                     Some(_) => bail!("title must be a string or null"),
                 };
-                crate::session_ops::rename_tab_entry(session, tab, title).map_err(anyhow::Error::msg)?;
+                crate::session_ops::name_tab_by_person(session, tab, title).map_err(anyhow::Error::msg)?;
                 let updated = crate::store::index::get(session)?;
                 let resolved_title = updated.tab(tab).and_then(|t| t.title.clone());
                 manager.sink().emit("session_updated", &updated);

@@ -1,3 +1,4 @@
+import { GOES_ON_GRACE_MS, goesOnSoon } from "@terminalx/portable/goesOn";
 import { compareMessageActivity, newestMessageTime, keepMessageTime } from "@/lib/messageActivity";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { RuntimeSession, RuntimeSessionPatch, WorkspaceRpcClient } from "@terminalx/portable/workspace";
@@ -49,6 +50,8 @@ export interface CloudSessionTab {
   lastMessageAt?: string | null;
   /** Streaming live now. */
   live: boolean;
+  /** Its last turn failed and nobody has looked since: an end, which calls nobody (`goesOn.ts`). */
+  turnFailed?: boolean;
 }
 
 export interface CloudSessionRow {
@@ -101,14 +104,56 @@ const locked = new Set<string>();
 /** The connection of each connected workspace, to read its list again when access comes back. */
 const connected = new Map<string, { target: CloudTarget; client: WorkspaceRpcClient }>();
 
+const ranOut = (tab: RuntimeSession["tabs"][number]) => typeof tab.goesOnAt === "number" && !goesOnSoon(tab.goesOnAt);
+
+/**
+ * The sessions without the times to go on that have passed, and without the row state that was told with such a time:
+ * those chats wait for the person now. The runtime may have ended, so that nothing else would say it.
+ */
+function withoutRunOut(sessions: RuntimeSession[]): RuntimeSession[] {
+  if (!sessions.some((session) => session.tabs.some(ranOut))) return sessions;
+  return sessions.map((session) => {
+    if (!session.tabs.some(ranOut)) return session;
+    const goingOn = session.rowStatus?.tabs.some((tab) => tab.activity === "going_on");
+    return { ...session, ...(goingOn ? { rowStatus: undefined } : {}), tabs: session.tabs.map((tab) => (ranOut(tab) ? { ...tab, goesOnAt: undefined } : tab)) };
+  });
+}
+
+let goesOnTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** One timer, for the first time to go on that runs out, as `sessions.ts` keeps one for this computer's chats. */
+function watchGoesOn() {
+  clearTimeout(goesOnTimer);
+  let due = Infinity;
+  for (const { sessions } of live.values()) for (const session of sessions) for (const tab of session.tabs) if (typeof tab.goesOnAt === "number") due = Math.min(due, tab.goesOnAt + GOES_ON_GRACE_MS);
+  if (due === Infinity) return;
+  goesOnTimer = setTimeout(() => {
+    let changed = false;
+    for (const [key, list] of live) {
+      const sessions = withoutRunOut(list.sessions);
+      if (sessions === list.sessions) continue;
+      live.set(key, { ...list, sessions });
+      changed = true;
+    }
+    watchGoesOn();
+    if (changed) publish();
+  }, Math.min(Math.max(0, due - Date.now()), 2 ** 31 - 1));
+}
+
 function takeLive(target: CloudTarget, sessions: RuntimeSession[], capabilities: string[], manage: boolean) {
   if (locked.has(cloudWorkspaceKey(target.orgId, target.workspaceId))) return;
   const previous = live.get(cloudWorkspaceKey(target.orgId, target.workspaceId))?.sessions
     ?? getCloudCatalog().orgs[target.orgId]?.sessions[target.workspaceId]?.sessions ?? [];
-  sessions = sessions.map((session) => keepMessageTime(session, previous.find((old) => old.id === session.id)));
+  sessions = withoutRunOut(sessions).map((session) => keepMessageTime(session, previous.find((old) => old.id === session.id)));
   live.set(cloudWorkspaceKey(target.orgId, target.workspaceId), { sessions, capabilities, manage });
+  watchGoesOn();
   cacheCloudSessions(target.orgId, target.workspaceId, sessions, capabilities);
   publish();
+}
+
+/** When a tab goes on by itself, by the list its runtime sends while connected; null for none, and where no list is held. */
+export function liveGoesOnAt(orgId: string, workspaceId: string, tabId: string): number | null {
+  return live.get(cloudWorkspaceKey(orgId, workspaceId))?.sessions.flatMap((session) => session.tabs).find((tab) => tab.id === tabId)?.goesOnAt ?? null;
 }
 
 function capabilitiesOf(client: WorkspaceRpcClient): string[] {
@@ -220,7 +265,9 @@ export function sameRuntimeSessionList(
         ta.status !== tb.status ||
         ta.created !== tb.created ||
         ta.lastMessageAt !== tb.lastMessageAt ||
-        ta.hasMessages !== tb.hasMessages
+        ta.hasMessages !== tb.hasMessages ||
+        (ta.goesOnAt ?? null) !== (tb.goesOnAt ?? null) ||
+        !!ta.turnFailed !== !!tb.turnFailed
       ) {
         return false;
       }
@@ -262,7 +309,7 @@ function onConnected(target: CloudTarget, client: WorkspaceRpcClient): () => voi
     if (readingStatus || document.hidden) return;
     readingStatus = true;
     void client.listSessions().then((sessions) => {
-      if (open && !sameRuntimeSessionList(sessions, live.get(key)?.sessions)) takeLive(target, sessions, capabilities, manage);
+      if (open && !sameRuntimeSessionList(withoutRunOut(sessions), live.get(key)?.sessions)) takeLive(target, sessions, capabilities, manage);
     }).catch(() => {
       const known = live.get(key);
       if (open && known?.sessions.some((session) => session.rowStatus)) takeLive(target, known.sessions.map((session) => ({ ...session, rowStatus: undefined })), capabilities, manage);
@@ -303,6 +350,7 @@ export function resetCloudSessions() {
   booted?.();
   booted = null;
   live.clear();
+  watchGoesOn();
   locked.clear();
   connected.clear();
   publish();
@@ -367,19 +415,25 @@ export function buildCloudSessions(input: {
   const source: CloudSessionRow["source"] = input.live ? "live" : "cache";
   const listed = input.live ?? input.cached?.sessions ?? [];
 
-  const tabOf = (tabId: string, fallback: { harness: string; title?: string | null; status: TabStatus; created?: string; lastMessageAt?: string | null }, session?: { title: string | null | undefined; first: boolean }): CloudSessionTab => {
+  const tabOf = (tabId: string, fallback: { harness: string; title?: string | null; status: TabStatus; created?: string; lastMessageAt?: string | null; goesOnAt?: number | null; turnFailed?: boolean }, session?: { title: string | null | undefined; first: boolean }): CloudSessionTab => {
     const known = agentTabs.get(tabId);
     const status = known ? known.info.status : fallback.status;
     const title = known?.info.title ?? fallback.title ?? null;
+    // Decided here once, for every row, count and notice: a chat that goes on by itself is at work, and one whose turn
+    // failed has ended, though both wait. What the agent asks comes first; only a live list says that a chat goes on.
+    const waits = status === "waiting" && !known?.info.pendingPermissions.length;
+    const goesOn = waits && !!input.live && goesOnSoon(fallback.goesOnAt);
+    const failed = !goesOn && !!fallback.turnFailed && (waits || status === "completed");
     return {
       tabId,
       harness: known?.info.harness || fallback.harness,
       // A tab added to a session has no title of its own until its first message.
       title: session ? cloudTabTitle(title, session.title, session.first) : title,
-      status: tabStatus(status, stopped),
-      unread: known ? known.unread : status === "completed",
+      status: tabStatus(goesOn ? "in_progress" : failed ? "completed" : status, stopped),
+      unread: failed && waits ? true : known ? known.unread : status === "completed",
       pendingApprovals: known?.info.pendingPermissions.length ?? 0,
       live: known?.live ?? false,
+      ...(failed ? { turnFailed: true } : {}),
       created: known?.info.created ?? fallback.created,
       lastMessageAt: newestMessageTime(known?.info.lastMessageAt, fallback.lastMessageAt),
     };
@@ -403,7 +457,7 @@ export function buildCloudSessions(input: {
       manualStatus: session.manualStatus,
       archived: session.archived,
       automation: session.automation,
-      tabs: session.tabs.map((tab, index) => tabOf(tab.id, { harness: tab.harness, title: tab.title, status: tab.status, created: tab.created, lastMessageAt: tab.lastMessageAt }, { title: session.title, first: index === 0 })),
+      tabs: session.tabs.map((tab, index) => tabOf(tab.id, { harness: tab.harness, title: tab.title, status: tab.status, created: tab.created, lastMessageAt: tab.lastMessageAt, goesOnAt: tab.goesOnAt, turnFailed: tab.turnFailed }, { title: session.title, first: index === 0 })),
       activeTab: session.activeTab ?? null,
       source,
     });

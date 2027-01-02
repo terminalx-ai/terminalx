@@ -31,7 +31,7 @@ pub fn is_context_limit(message: &str) -> bool {
     {
         return true;
     }
-    if text.contains("context window") && ["full", "exceeded", "limit"].iter().any(|w| text.contains(w)) {
+    if text.contains("context window") && ["full", "exceeded", "limit", "out of room"].iter().any(|w| text.contains(w)) {
         return true;
     }
     text.contains("exceeds") && text.contains("context")
@@ -64,7 +64,9 @@ impl RecoveryKind {
             Self::Capacity
         } else if ["timeout", "timed out", "no progress"].iter().any(|s| text.contains(s)) {
             Self::Timeout
-        } else if ["network", "disconnect", "connection", "broken pipe", "closed", "eof"].iter().any(|s| text.contains(s)) {
+        } else if ["network", "disconnect", "connection", "broken pipe", "closed", "eof",
+            // As the agents name it without the word: "Unable to connect to API (ECONNRESET)". Twin of `classifyRecovery` in recovery.ts.
+            "econnreset", "econnrefused", "enotfound", "enetunreach", "unable to connect", "could not connect", "fetch failed", "socket hang up", "error sending request"].iter().any(|s| text.contains(s)) {
             Self::Disconnected
         } else { Self::Failed }
     }
@@ -76,7 +78,7 @@ impl RecoveryKind {
             Self::Tool => "A tool or command failed. Review its outcome before continuing.",
             Self::Timeout => "No progress was confirmed before the timeout. The process outcome is unknown.",
             Self::DeliveryUnconfirmed => "Prompt delivery could not be confirmed. Check the terminal: if your message is still in the agent's input, press Enter there to send it. To resend instead, stop the session, then press Up in the composer to recall your message.",
-            Self::Unsent => "The agent never received your last prompt, so its conversation starts without it. Resend it, or send something new.",
+            Self::Unsent => "The agent never received your last prompt. Resend it, or send something new.",
             Self::Disconnected => "The connection was lost. The process outcome is unknown.",
             Self::PermissionExpired => "The permission request expired. Check the terminal for a new request or stop the session.",
             Self::SignedOut => "The agent is signed out, or its sign-in expired. Sign in again, then retry.",
@@ -534,37 +536,60 @@ pub fn is_stale(working: bool, quiet: std::time::Duration, limit: Option<std::ti
     working && limit.is_some_and(|limit| quiet >= limit)
 }
 
+/// What a chat waits for that a restart cut off, in the words of its notice (`CutOffTurnNotice`), in place of those of
+/// a lost connection, whose warning it leaves.
+pub const CUT_OFF_BY_RESTART: &str = "A restart cut this answer off.";
+
 /// Restore attention after a restart without resurrecting a running claim.
 pub const SESSION_CLOSED_MESSAGE: &str = "Session closed. Untracked or remote commands may still be running; verify their outcome before continuing.";
 
 pub fn from_history(events: &[crate::events::AgentEvent]) -> Option<RecoveryKind> {
+    let (recovery, open) = replay(events);
+    recovery.or(open.then_some(RecoveryKind::Disconnected))
+}
+
+/// Whether the log's last turn never ended, as far as the log says.
+pub fn turn_left_open(events: &[crate::events::AgentEvent]) -> bool { replay(events).1 }
+
+fn replay(events: &[crate::events::AgentEvent]) -> (Option<RecoveryKind>, bool) {
     let mut recovery = None;
     let mut open = false;
-    let mut unconfirmed = false;
+    // The messages of which it is not known whether they arrived.
+    let mut unconfirmed = std::collections::HashSet::new();
+    // A lost connection was taken down, so the turn it was about is over,
+    // though nothing in the log ended it. Only the agent's own work after it,
+    // or a wait for it, says that the turn went on.
+    let mut let_go = false;
     for event in events.iter().filter(|event| event.subagent.is_none()) {
+        let ran = is_timeout_clearing_progress(&event.payload) || matches!(event.payload, Payload::Recovery { kind: Some(RecoveryKind::Timeout) });
+        if let_go && ran { open = true; let_go = false; }
         match &event.payload {
+            Payload::Recovery { kind: None } if recovery == Some(RecoveryKind::Disconnected) => { open = false; recovery = None; let_go = true; }
             // Older logs raised one for every failed tool, mid-turn (#400).
             Payload::Recovery { kind } => recovery = kind.filter(|kind| *kind != RecoveryKind::Tool)
-                .map(|kind| if kind == RecoveryKind::Unsent && unconfirmed { RecoveryKind::DeliveryUnconfirmed } else { kind }),
-            Payload::UserMessage { queued: false, .. } => { open = true; recovery = None; unconfirmed = false; }
-            Payload::TurnStarted { .. } => { open = true; recovery = None; unconfirmed = false; }
+                .map(|kind| if kind == RecoveryKind::Unsent && !unconfirmed.is_empty() { RecoveryKind::DeliveryUnconfirmed } else { kind }),
+            Payload::UserMessage { queued: false, .. } => { open = true; recovery = None; unconfirmed.clear(); }
+            Payload::TurnStarted { .. } => { open = true; recovery = None; unconfirmed.clear(); }
             // Native submission is acknowledged before turn/started. That
             // interval is already an accepted turn, even after a crash.
-            Payload::PromptAbsorbed { .. } if !open => { open = true; recovery = None; unconfirmed = false; }
-            Payload::PromptWithdrawn { unconfirmed: true, .. } => {
-                unconfirmed = true;
+            Payload::PromptAbsorbed { .. } if !open => { open = true; recovery = None; unconfirmed.clear(); }
+            // Looked at since: it certainly never arrived.
+            Payload::PromptWithdrawn { prompt_seq, unconfirmed: false } => { unconfirmed.remove(prompt_seq); }
+            Payload::PromptWithdrawn { prompt_seq, unconfirmed: true } => {
+                unconfirmed.insert(*prompt_seq);
                 if !open && recovery.is_none() { recovery = Some(RecoveryKind::DeliveryUnconfirmed); }
             }
             Payload::TurnCompleted { status, auth_failed, .. } => {
                 open = false;
+                let_go = false;
                 if *status == TurnStatus::Ok && !*auth_failed {
                     recovery = None;
                 }
             }
-            Payload::Status { text, .. } if text == SESSION_CLOSED_MESSAGE => { open = false; recovery = None; unconfirmed = false; }
+            Payload::Status { text, .. } if text == SESSION_CLOSED_MESSAGE => { open = false; recovery = None; unconfirmed.clear(); let_go = false; }
             // Another conversation took the tab's terminal (#437): whatever
             // was owed to the one before is not owed by this one.
-            Payload::Conversation { .. } => { open = false; recovery = None; unconfirmed = false; }
+            Payload::Conversation { .. } => { open = false; recovery = None; unconfirmed.clear(); let_go = false; }
             Payload::PermissionDecided { label, .. } if label == "Lapsed" => recovery = Some(RecoveryKind::PermissionExpired),
             payload if recovery == Some(RecoveryKind::Timeout) && is_timeout_clearing_progress(payload) => {
                 recovery = None;
@@ -572,7 +597,7 @@ pub fn from_history(events: &[crate::events::AgentEvent]) -> Option<RecoveryKind
             _ => {}
         }
     }
-    recovery.or(open.then_some(RecoveryKind::Disconnected))
+    (recovery, open)
 }
 
 /// Real agent progress that disproves a prior silence/timeout warning when
@@ -605,6 +630,12 @@ pub fn is_auth_retry_loop(attempt: u32, reason: Option<&str>) -> bool {
     attempt >= AUTH_RETRY_LOOP_THRESHOLD && reason.is_some_and(sign_in_refused)
 }
 
+/// What a turn that ended in an error ended on: by the agent's own last words, or where it has none by the reason
+/// that came with the end.
+fn ended_on(final_text: Option<&str>, detail: Option<&str>) -> RecoveryKind {
+    RecoveryKind::classify([final_text, detail].into_iter().flatten().find(|said| !said.trim().is_empty()).unwrap_or_default())
+}
+
 /// What ends a turn or stops the agent getting any further. A tool or command
 /// that failed is neither: the agent reads the result and carries on, and a
 /// turn that ends badly says so itself.
@@ -613,7 +644,7 @@ pub fn failure(payload: &Payload) -> Option<RecoveryKind> {
         Payload::Error { message, .. } => Some(RecoveryKind::classify(message)),
         // The agent said its provider refused its sign-in, in whatever words (#667).
         Payload::TurnCompleted { auth_failed: true, .. } => Some(RecoveryKind::SignedOut),
-        Payload::TurnCompleted { status: TurnStatus::Error, final_text, .. } => Some(RecoveryKind::classify(final_text.as_deref().unwrap_or(""))),
+        Payload::TurnCompleted { status: TurnStatus::Error, final_text, detail, .. } => Some(ended_on(final_text.as_deref(), detail.as_deref())),
         // Some providers emit rate-limit warnings while requests still succeed.
         Payload::RateLimited { status, .. } if status.as_deref() == Some("rejected") => Some(RecoveryKind::UsageLimit),
         // Break Claude's blind 401/auth retry loop at attempt >= 3 instead of
@@ -729,7 +760,7 @@ pub fn sanitize(payload: &mut Payload) {
             *detail = detail.as_deref().and_then(self::detail);
         }
         Payload::TurnCompleted { status: TurnStatus::Error, final_text, auth_failed, detail, .. } => {
-            let kind = if *auth_failed { RecoveryKind::SignedOut } else { RecoveryKind::classify(final_text.as_deref().unwrap_or("")) };
+            let kind = if *auth_failed { RecoveryKind::SignedOut } else { ended_on(final_text.as_deref(), detail.as_deref()) };
             *final_text = Some(kind.message().into());
             *detail = detail.as_deref().and_then(self::detail);
         }
@@ -786,6 +817,11 @@ mod tests {
             ("at capacity token=secret /Users/private", RecoveryKind::Capacity),
             ("request timed out API_KEY=secret", RecoveryKind::Timeout),
             ("connection closed https://secret", RecoveryKind::Disconnected),
+            ("API Error: Unable to connect to API (ECONNRESET)", RecoveryKind::Disconnected),
+            ("getaddrinfo ENOTFOUND api.example.com", RecoveryKind::Disconnected),
+            ("TypeError: fetch failed", RecoveryKind::Disconnected),
+            ("socket hang up", RecoveryKind::Disconnected),
+            ("Unable to connect: 429 too many requests", RecoveryKind::Capacity),
             ("failed /home/private", RecoveryKind::Failed),
         ] {
             assert_eq!(RecoveryKind::classify(raw), expected);
@@ -849,6 +885,10 @@ mod lifecycle_tests {
             event(Payload::Recovery { kind: Some(RecoveryKind::Unsent) }),
         ];
         assert_eq!(from_history(&events), Some(RecoveryKind::DeliveryUnconfirmed));
+        // Looked at since: this very message certainly never arrived.
+        let settled = |prompt_seq| [&events[..2], &[event(Payload::PromptWithdrawn { prompt_seq, unconfirmed: false }), event(Payload::Recovery { kind: Some(RecoveryKind::Unsent) })]].concat();
+        assert_eq!(from_history(&settled(1)), Some(RecoveryKind::Unsent));
+        assert_eq!(from_history(&settled(2)), Some(RecoveryKind::DeliveryUnconfirmed), "another message says nothing about this one");
     }
 
     fn restore_failure_stop_and_unknown_delivery() {
@@ -862,6 +902,19 @@ mod lifecycle_tests {
         assert_eq!(from_history(&events), None);
         events.push(event(Payload::TurnCompleted { status: TurnStatus::Ok, final_text: None, usage: None, duration_ms: None, head: None, auth_failed: false, detail: None }));
         assert_eq!(from_history(&events), None);
+    }
+    #[test]
+    fn a_lost_connection_that_was_taken_down_does_not_come_back_at_the_next_opening() {
+        let asked = || event(Payload::UserMessage { author: None, bot: None, text: "p".into(), images: vec![], files: Vec::new(), baseline: None, queued: false, cwd: None });
+        let warned = |kind| event(Payload::Recovery { kind });
+        let said = || event(Payload::AssistantText { text: "on it".into(), block: None });
+        let lost = [asked(), warned(Some(RecoveryKind::Disconnected)), warned(None)];
+        assert_eq!(from_history(&lost), None);
+        // The agent went on after all, and then the runtime ended under it.
+        assert_eq!(from_history(&[&lost[..], &[said()]].concat()), Some(RecoveryKind::Disconnected));
+        assert_eq!(from_history(&[&lost[..], &[warned(Some(RecoveryKind::Timeout)), said(), warned(None)]].concat()), Some(RecoveryKind::Disconnected));
+        // A guess that was taken back says nothing about the turn, which still ran.
+        assert_eq!(from_history(&[asked(), warned(Some(RecoveryKind::Timeout)), warned(None)]), Some(RecoveryKind::Disconnected));
     }
     /// A tab follows its terminal (#437): what was owed to the conversation
     /// it held before is not owed by the one that took its place.
@@ -927,6 +980,24 @@ mod lifecycle_tests {
         assert_eq!(failure(&end(TurnStatus::Aborted, None)), None);
         assert_eq!(failure(&end(TurnStatus::Error, Some("exited"))), Some(RecoveryKind::Failed));
         assert_eq!(failure(&end(TurnStatus::Error, Some("connection closed"))), Some(RecoveryKind::Disconnected));
+    }
+    /// A chat over pipes reports a failed turn twice, as an error and as the turn's end. The end has no last words, only
+    /// the reason, and says no other thing than the error did.
+    #[test]
+    fn a_turn_that_ends_without_last_words_failed_for_the_reason_it_gives() {
+        use crate::structured_chat::{provider::StructuredEvent, structured_event_to_payloads};
+        for (reason, kind) in [
+            ("API Error: Connection error.", RecoveryKind::Disconnected),
+            ("You've hit your usage limit.", RecoveryKind::UsageLimit),
+            ("Prompt is too long", RecoveryKind::ContextLimit),
+            ("Overloaded", RecoveryKind::Capacity),
+            ("exited", RecoveryKind::Failed),
+        ] {
+            let mut payloads = structured_event_to_payloads(&StructuredEvent::TurnFailed { turn_id: None, message: reason.into(), recoverable: true });
+            assert_eq!(payloads.iter().filter_map(failure).collect::<Vec<_>>(), [kind, kind], "{reason}");
+            payloads.iter_mut().for_each(sanitize);
+            assert_eq!(payloads.iter().filter_map(failure).collect::<Vec<_>>(), [kind, kind], "{reason}, as it is kept");
+        }
     }
     fn a_retry_with_attempts_left_is_not_a_failure() {
         assert_eq!(failure(&Payload::ApiRetry { attempt: 2, max_retries: 10, reason: Some("overloaded".into()) }), None);
@@ -1240,6 +1311,8 @@ mod lifecycle_tests {
             "Prompt is too long",
             "context_length_exceeded: max 200000 tokens",
             "Your context window limit reached",
+            // Codex 0.180.
+            "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.",
             "This conversation is too long; please compact",
             "Input exceeds the model's context window",
         ] {

@@ -4,6 +4,7 @@ import { sessionStatus, type SessionStatusInput, type StatusDescription } from "
 import type { CloudWorkspace, CloudWorkspaceItem } from "../cloud/api";
 import { deleteState } from "../cloud/launch";
 import { workspaceTitle, type CatalogSnapshot } from "../cloud/catalog";
+import { tabAsks } from "../data/goes-on";
 import type { SessionSummary } from "../data/host-api";
 import { chatRows, QUICK_CHATS, type ChatRow, type RowMark, type RowStatus } from "../data/session-list";
 import { hostDisplayName } from "../store/host-name";
@@ -173,6 +174,7 @@ const NEEDS_YOU_STATUS_IDS = new Set([
 /** Status IDs from `sessionStatusRules.json` that represent active agent execution. */
 const WORKING_STATUS_IDS = new Set([
   "working",
+  "going_on",
   "setting_up",
   "stopping",
   "background",
@@ -238,10 +240,16 @@ export function classifyHostSessionLane(
   const status = precomputedStatus ?? sessionStatus(input);
   const manual = session.manualStatus != null ? normalizeManualStatus(session.manualStatus) : null;
 
+  // A failed turn is told on the card; the lane stays the one its branch and workspace put it in, never "Done" for it.
+  if (status.id === "turn_failed") {
+    const rest = sessionStatus({ ...input, tabs: input.tabs.map((tab) => ({ status: tab.status })) });
+    return { ...classifyHostSessionLane(session, rest), status };
+  }
+
   // As the desktop's board (`sessionColumn`): an agent that waits comes first, then active work, then what the session's pipeline is at.
   const pipeline = session.pipeline ? pipelineGroup(session.pipeline) : null;
-  const activeTurn = (session.tabs ?? []).some((tab) => tab.status === "in_progress")
-    && !(session.tabs ?? []).some((tab) => tab.status === "waiting");
+  const asks = (session.tabs ?? []).map((tab) => tabAsks(tab));
+  const activeTurn = asks.includes("working") && !asks.includes("needs");
   if (pipeline && !(NEEDS_YOU_STATUS_IDS.has(status.id) && status.id !== "merge_conflict") && !(pipeline === "needs" && activeTurn)) {
     return pipeline === "needs"
       ? { lane: "needs_you", urgency: session.pipeline?.state === "readyToMerge" ? 2 : 1, status }

@@ -4,6 +4,7 @@ import { Platform, Pressable, StyleSheet, Text, View, type AccessibilityActionEv
 import { Archive, Pin } from "lucide-react-native";
 import { statusTooltip } from "@terminalx/portable/sessionStatus";
 import { LIVE_STATUS_LABELS, shortTime, spokenTime, type ChatRow } from "@mobile/data/session-list";
+import { BotAvatar } from "./bots";
 import { MutedMark, useSessionOverride } from "./notifications/SessionNotifications";
 import { markColor, RowStatusMark } from "./RowStatusMark";
 import { rowActionProps, type RowAction } from "./row-actions";
@@ -39,6 +40,9 @@ export interface SessionListRowProps {
  * mark, title and time.
  *
  * `first` and `last` round the card the row sits in, one card per section.
+ *
+ * A session a bot started, or a bot's chat, names the bot under its status: its
+ * small face and its name, said as "Started by" or "Chat of".
  *
  * A session pinned on the Mac carries a small pin by its time, except in the
  * Pinned section (`inPinned`), whose heading says so (#1403). `actions` are
@@ -78,6 +82,7 @@ export const SessionListRow = memo(function SessionListRow({
     statusWords,
     tabs,
     muted,
+    row.bot?.label ?? "",
     row.branch ? `branch ${row.branch}` : "",
     spokenTime(row.time),
   ].filter(Boolean).join(", ");
@@ -135,6 +140,12 @@ export const SessionListRow = memo(function SessionListRow({
               <Text style={[styles.words, { color: row.archived ? palette.muted : words }]}>{statusWords}</Text>
               {tabs ? <Text style={{ color: palette.muted }}>{` · ${tabs}`}</Text> : null}
             </Text>
+            {row.bot ? (
+              <View testID={`session-row-bot-${row.session.id}`} style={styles.bot}>
+                <BotAvatar bot={row.bot} size={16} />
+                <Text numberOfLines={1} style={[styles.botName, { color: palette.muted }]}>{row.bot.name}</Text>
+              </View>
+            ) : null}
             {row.branch ? <Text numberOfLines={1} style={[styles.branch, { color: palette.faint }]}>{row.branch}</Text> : null}
           </View>
           <View style={styles.trailing}>
@@ -210,6 +221,8 @@ const styles = StyleSheet.create({
   archivedBadgeText: { ...typography.support, fontWeight: "600" },
   status: { marginTop: 2, ...typography.dense },
   words: { fontWeight: "500" },
+  bot: { marginTop: 3, flexDirection: "row", alignItems: "center", gap: 5 },
+  botName: { flexShrink: 1, ...typography.support },
   branch: { marginTop: 3, ...typography.code, fontFamily: MONO },
   time: { ...typography.support, fontVariant: ["tabular-nums"] },
   restoreBtn: {

@@ -1,0 +1,11 @@
+{
+  "codexVersion": "0.180.0",
+  "capturedAt": "2026-12-30",
+  "source": "codex exec with hooks.json in an isolated CODEX_HOME without credentials, -c tools.update_plan.enabled=true, and a model service on localhost that made the calls.",
+  "selection": "The PostToolUse frames of update_plan: two plans made inside one exec script each (gpt-6-luna), one called by itself (a model Codex does not know), one of a sub-agent. transcript_path, cwd, the ids and the name of the unknown model were replaced by neutral ones; an id begins as it was recorded.",
+  "notes": [
+    "A plan made inside a script has a tool_use_id of Codex's own (exec-...) and is in the rollout only as the script's text (a custom_tool_call named exec).",
+    "A plan called by itself keeps the model's call id, the same as the function_call in the rollout.",
+    "A sub-agent's frame carries agent_id and agent_type."
+  ]
+}

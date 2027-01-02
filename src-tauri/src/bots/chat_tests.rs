@@ -521,3 +521,43 @@ fn only_what_bots_adds_is_held_to_the_launch_limit() {
     assert!(error.contains("ROLE.md or MEMORY.md") && error.contains("127 KB"), "{error}");
     assert!(prompt(&chat, "short").is_ok());
 }
+
+/// A bot that learns of a limit only by being refused writes the same text again and again: each one is named where
+/// the command is, from the limit itself.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_bot_is_told_every_limit_before_it_writes() {
+    use crate::bots::{channels, items, memory, wakes};
+    let (_home, sink) = bots_on();
+    let bot = hire(sink.as_ref(), "cto", "Atlas").unwrap();
+    let chat = home_chat(sink.as_ref(), &bot.id).unwrap();
+    let text = launch_note(&chat, &chat.tabs[0]).unwrap();
+    for said in [
+        format!("one line, at most {} characters>", memory::MAX_NOTE_CHARS),
+        format!("--kind handoff|question|status` (at most {} characters)", wakes::BODY_CHARS),
+        format!("At most {} characters for an item's title, {} for a line of done means", items::TITLE_CHARS, items::LINE_CHARS),
+        format!("{} for an answer to choose from, and {} for a summary, a question or a comment", items::ANSWER_CHARS, items::TEXT_CHARS),
+        format!("with `terminalx issues` is at most {} characters and {} lines", crate::issue_control::SHOWN_CHARS, crate::issue_control::SHOWN_LINES),
+        format!("(at most {} characters for the title, {} for the scope", crate::bots::handoffs::TITLE_CHARS, crate::bots::handoffs::TEXT_CHARS),
+        format!("(`--to lead` is your lead; at most {} characters", crate::bots::handoffs::TEXT_CHARS),
+        format!("A post or a reply is at most {} characters", channels::POST_CHARS),
+    ] {
+        assert!(text.contains(&said), "{said:?} is not in {text}");
+    }
+}
+
+/// The CLI's guide is read by agents that are no bot's too, and names the same limits.
+#[test]
+fn the_guide_names_the_limits_the_app_holds_to() {
+    use crate::bots::{channels, handoffs, items, wakes};
+    let guide = include_str!("../../../skill-guides/terminalx-cli.md").split_whitespace().collect::<Vec<_>>().join(" ");
+    for said in [
+        format!("A title is at most {} characters, a line of done means {}", items::TITLE_CHARS, items::LINE_CHARS),
+        format!("a summary, a question and a comment {}", items::TEXT_CHARS),
+        format!("A hand-off's title and its due are at most {} characters, its scope and a `tell` {}", handoffs::TITLE_CHARS, handoffs::TEXT_CHARS),
+        format!("A post or a reply is at most {} characters", channels::POST_CHARS),
+        format!("A message is at most {} characters", wakes::BODY_CHARS),
+    ] {
+        assert!(guide.contains(&said), "{said:?} is not in the guide");
+    }
+}

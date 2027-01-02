@@ -3,6 +3,7 @@ import { contextMaxForUsage } from "./events";
 import { shellRecord, withoutHarnessBlocks, type ShellRecord } from "./harnessText";
 import { compactionOperationKey, emptyCompactionLifecycle, reduceCompactionLifecycle, type CompactionLifecycle, type CompactionOperation } from "./compactionLifecycle";
 import { BackgroundTaskReplay } from "./backgroundTasks";
+import { nativeApproval } from "./nativeApproval";
 import { cacheHeldQueueForSnapshot, EMPTY_HELD_QUEUE, stepHeldQueue } from "./heldQueue";
 import { cacheRecoveryForSnapshot, RECOVERY_PROMPT, stepRecovery } from "./recovery";
 
@@ -166,7 +167,8 @@ export function isFocusToolName(name: string): boolean {
 // for interrupted turns so streaming a follow-up never recopies long tool logs.
 const priorStepEvents = new WeakMap<Turn, WorkItem[]>();
 
-function checklistEvents(turn: Turn): WorkItem[] {
+/** The calls of a turn that carry steps or tasks. */
+export function checklistEvents(turn: Turn): WorkItem[] {
   const cached = priorStepEvents.get(turn);
   if (cached) return cached;
   const relevant = (call: ToolCall) => call.name === "TaskCreate" || call.name === "TaskUpdate" || isStepListToolName(call.name);
@@ -223,6 +225,8 @@ export interface PendingAsk {
   agentType?: string;
   cwd?: string;
   input?: unknown;
+  /** What a native Codex approval asks for besides its command, if anything (nativeApproval.ts). A card has to say it. */
+  more?: Record<string, unknown>;
   options?: PermissionOption[];
   questions?: Question[];
 }
@@ -1409,6 +1413,9 @@ export class TranscriptReducer {
               break;
             }
           }
+          // A message that waited is taken before its turn starts, and the checkpoint names that start: a place inside
+          // the turn, not its first event. Without this it opened an empty turn of nobody's, and the real one had none.
+          target ??= [...this.turns].reverse().find((candidate) => candidate.seq < payload.seq && (candidate.completed?.seq ?? 0) > payload.seq);
           const turn = target ?? this.ensureTurn(event);
           turn.checkpointSeq = payload.seq;
           if (turn.prompt && !turn.prompt.baseline && payload.base) {
@@ -1474,14 +1481,11 @@ export class TranscriptReducer {
           toolUseId: payload.toolUseId,
           seq: event.seq,
           kind: "permission",
-          toolName: payload.toolName,
-          title: payload.title,
-          description: payload.description,
+          ...nativeApproval({ toolName: payload.toolName, title: payload.title, description: payload.description, input: payload.input }),
           reason: payload.reason,
           agentId: payload.agentId,
           agentType: payload.agentType,
           cwd: payload.cwd,
-          input: payload.input,
           options: payload.options,
         });
         this.asksVersion++;

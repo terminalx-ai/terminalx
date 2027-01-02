@@ -21,6 +21,8 @@ mod agent_accounts;
 mod agent_configs;
 mod agent_data;
 mod agent_keys;
+#[cfg(unix)]
+mod agents_left;
 // Compile the dormant host-command policy and its Darwin executor in CI tests.
 #[cfg(all(test, target_os = "macos"))]
 mod host_command_policy;
@@ -1304,6 +1306,7 @@ pub fn run() {
             commands::bot_home_chat,
             commands::bot_new_chat,
             commands::bot_dismiss_resume,
+            commands::bots_arrange,
             commands::bot_items,
             commands::bot_item,
             commands::bots_needs_you,

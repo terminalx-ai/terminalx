@@ -617,6 +617,8 @@ fn meets_its_limit(rig: &Rig) -> i64 {
     }).unwrap();
     let rt_arc = rig.rt();
     let mut rt = rt_arc.lock().unwrap();
+    // A timer is set for a person's own turn only.
+    rt.turn_local_owner_generation = Some(rt.turn_generation);
     rt.turn_open = false;
     rig.manager.needs_recovery(&mut rt, RecoveryKind::UsageLimit, crate::recovery_log::Source::Limit);
     entry.resume_at_ms

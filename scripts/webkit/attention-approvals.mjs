@@ -47,7 +47,11 @@ async function raise(page) {
   await page.evaluate(() => {
     window.dispatchEvent(new Event("focus"));
     for (let i = 0; i < 4; i++) {
-      for (const status of ["in_progress", "waiting"]) window.__TAB_STATUS__(`many-s${i}`, `many-s${i}-t`, status);
+      const tab = { sessionId: `many-s${i}`, tabId: `many-s${i}-t` };
+      window.__TAB_STATUS__(tab.sessionId, tab.tabId, "in_progress");
+      // With what it asks: a chat that only waits may go on by itself, and is told a few seconds later.
+      window.__PW_STUB__.emit("agent_event", { ...tab, id: `ask-${i}`, seq: 900 + i, ts: new Date().toISOString(), harness: "codex", payload: { type: "permission_requested", requestId: `ask-${i}`, toolName: "Bash", input: { command: "pnpm test" }, options: [{ id: "allow", label: "Allow", kind: "allow_once" }, { id: "deny", label: "Deny", kind: "deny" }] } });
+      window.__TAB_STATUS__(tab.sessionId, tab.tabId, "waiting");
     }
   });
   await painted(page);

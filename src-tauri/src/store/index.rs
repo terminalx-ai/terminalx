@@ -270,6 +270,29 @@ pub struct TabEntry {
     pub unknown: BTreeMap<String, serde_json::Value>,
 }
 
+/// A usage limit an agent stopped at ([`TabEntry::usage_limit`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageLimit {
+    /// When it resets, in ms since the epoch, where the provider said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at_ms: Option<i64>,
+}
+
+impl UsageLimit {
+    pub fn holds_at(&self, now_ms: i64) -> bool {
+        self.resets_at_ms.is_none_or(|resets| resets > now_ms)
+    }
+}
+
+/// How long after its time a chat may take to go on. Then nothing says any more that it does: its runtime may have
+/// ended. The same number is in packages/portable/src/goesOn.ts.
+pub const GOES_ON_GRACE_MS: i64 = 30_000;
+
+/// How long after a chat was cut off it may take until its timer is set, which happens beside the change of its state.
+/// The same number is in packages/portable/src/goesOn.ts.
+pub const GOES_ON_KNOWN: std::time::Duration = std::time::Duration::from_secs(3);
+
 impl TabEntry {
     /// The terminal pane the tab lives in: its own, unless it took over a
     /// shell's (#437).
@@ -297,6 +320,62 @@ impl TabEntry {
     /// Whether the agent in the tab was started by hand in its terminal.
     pub fn by_hand(&self) -> bool {
         self.follow.front == Front::ByHand
+    }
+
+    /// Whether the tab's last turn ended in an error and nobody has looked at it since. It qualifies
+    /// [`TabStatus::Completed`], and [`TabStatus::Waiting`] where the failure left its warning in the chat; it says nothing
+    /// beside another status. Kept in `unknown` like
+    /// [`Self::added_dirs`], so an older app carries it through and the row survives a restart.
+    pub fn turn_failed(&self) -> bool {
+        matches!(self.status, TabStatus::Completed | TabStatus::Waiting) && self.unknown.get("turnFailed").is_some_and(|failed| failed == true)
+    }
+
+    /// Record how the turn ended, with the status it left the tab in.
+    pub fn set_turn_failed(&mut self, failed: bool) {
+        if failed && matches!(self.status, TabStatus::Completed | TabStatus::Waiting) {
+            self.unknown.insert("turnFailed".into(), true.into());
+        } else {
+            self.unknown.remove("turnFailed");
+        }
+    }
+
+    /// The usage limit the tab's agent stopped at. It stands until a turn starts, not until it is read: the agent can
+    /// do nothing before it resets. Kept in `unknown`, as [`Self::turn_failed`].
+    pub fn usage_limit(&self) -> Option<UsageLimit> {
+        serde_json::from_value(self.unknown.get("usageLimit")?.clone()).ok()
+    }
+
+    pub fn set_usage_limit(&mut self, limit: Option<UsageLimit>) {
+        match limit.and_then(|limit| serde_json::to_value(limit).ok()) {
+            Some(limit) => { self.unknown.insert("usageLimit".into(), limit); }
+            None => { self.unknown.remove("usageLimit"); }
+        }
+    }
+
+    /// When the chat goes on by itself, in ms: its turn was cut off and its timer runs. Until then it needs nobody.
+    /// Only beside [`TabStatus::Waiting`]. Kept in `unknown`, as [`Self::turn_failed`].
+    pub fn goes_on_at(&self) -> Option<i64> { self.unknown.get("goesOnAt")?.as_i64() }
+
+    pub fn set_goes_on_at(&mut self, at: Option<i64>) {
+        match at {
+            Some(at) => { self.unknown.insert("goesOnAt".into(), at.into()); }
+            None => { self.unknown.remove("goesOnAt"); }
+        }
+    }
+
+    /// Whether the chat waits because the runtime ended under its turn, and not because its agent lost the provider: both
+    /// leave the same warning. Only beside [`TabStatus::Waiting`]. Kept in `unknown`, as [`Self::turn_failed`].
+    pub fn cut_off_by_restart(&self) -> bool {
+        self.status == TabStatus::Waiting && self.unknown.get("cutOffByRestart").is_some_and(|cut_off| cut_off == true)
+    }
+
+    pub fn set_cut_off_by_restart(&mut self, cut_off: bool) {
+        if cut_off { self.unknown.insert("cutOffByRestart".into(), true.into()); } else { self.unknown.remove("cutOffByRestart"); }
+    }
+
+    /// Whether the chat waits and goes on by itself, as `goesOnByItself` in packages/portable/src/goesOn.ts says it.
+    pub fn goes_on_by_itself(&self, now_ms: i64) -> bool {
+        self.status == TabStatus::Waiting && self.goes_on_at().is_some_and(|at| now_ms < at + GOES_ON_GRACE_MS)
     }
 
     /// Extra directories linked to this tab via `/add-dir` or the `@` menu (PRO-213).
@@ -921,6 +1000,10 @@ thread_local! {
     /// How often this thread read the index, for tests of what must not (PRO-468).
     pub(crate) static TEST_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     pub(crate) static TEST_WRITES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Called once, after this thread's next read of the file for the cache.
+    static TEST_AFTER_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Called once, when this thread's next change is made and not saved yet.
+    pub(crate) static TEST_BEFORE_SAVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// How often this thread read and parsed `index.json` from disk (cache misses).
     pub(crate) static TEST_DISK_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// How many sessions this thread copied out of the shared index to read them.
@@ -1133,6 +1216,8 @@ fn load_cached_with_stamp_at(path: &Path) -> Result<(Snapshot, Option<super::Fil
     #[cfg(test)]
     TEST_DISK_READS.with(|reads| reads.set(reads.get() + 1));
     let (parsed, bytes) = backup::read(path)?;
+    #[cfg(test)]
+    if let Some(hook) = TEST_AFTER_READ.with(|hook| hook.borrow_mut().take()) { hook(); }
     // The stamp of a damaged file does not stand for the copy that is shown in its place.
     let stamp = stamp.filter(|_| bytes.is_some());
     let snapshot = Snapshot {
@@ -1416,75 +1501,85 @@ pub fn find_stored(session_id: &str) -> Result<Option<SessionEntry>> {
     Ok(found)
 }
 
-fn tab_needs_idle_on_boot(
-    session_id: &str,
-    tab: &TabEntry,
-    tabs: &std::collections::HashSet<(String, String)>,
-    panes: &std::collections::HashSet<String>,
-) -> (bool, bool) {
-    let needs_status_idle = matches!(tab.status, TabStatus::InProgress | TabStatus::Waiting)
-        && !tabs.contains(&(session_id.to_owned(), tab.id.clone()));
-    let needs_lose_pane = (tab.follow.pane.is_some() || tab.follow.front == Front::ByHand)
-        && !panes.contains(&tab.pane_id());
-    (needs_status_idle, needs_lose_pane)
+/// What a start has to put right on a tab of a runtime that is gone.
+#[derive(Default)]
+struct Orphan {
+    /// It says that its agent is at work, or waits for somebody, and no longer does.
+    idle: bool,
+    /// It has a time to go on by itself, which ended with the runtime.
+    timer: bool,
+    pane: bool,
+    /// Its session, if set aside, comes back.
+    ended: bool,
+}
+
+impl Orphan {
+    fn of(
+        session_id: &str,
+        tab: &TabEntry,
+        tabs: &std::collections::HashSet<(String, String)>,
+        panes: &std::collections::HashSet<String>,
+        waiting: &std::collections::HashSet<(String, String)>,
+        may_go_on: &std::collections::HashSet<(String, String)>,
+    ) -> Self {
+        let pane = (tab.follow.pane.is_some() || tab.follow.front == Front::ByHand) && !panes.contains(&tab.pane_id());
+        let key = (session_id.to_owned(), tab.id.clone());
+        if tabs.contains(&key) {
+            return Self { pane, ..Self::default() };
+        }
+        let over = matches!(tab.status, TabStatus::InProgress | TabStatus::Waiting);
+        let waits = waiting.contains(&key);
+        Self { idle: over && !waits, timer: tab.goes_on_at().is_some(), pane, ended: over && (waits || !may_go_on.contains(&key)) }
+    }
+
+    fn changes(&self) -> bool { self.idle || self.timer || self.pane }
+
+    fn settle(&self, tab: &mut TabEntry) {
+        if self.timer { tab.set_goes_on_at(None); }
+        // A failed turn nobody has looked at is still news.
+        if self.idle { tab.status = if tab.turn_failed() { TabStatus::Completed } else { TabStatus::Idle }; }
+        if self.pane { tab.lose_pane(); }
+    }
 }
 
 /// Reset tabs that were mid-turn or held a terminal pane before a restart,
-/// except those handed over in `tabs` / `panes`. Returns whether any session
-/// changed. When no tab needs resetting, returns immediately from [`stored`]
-/// without taking the write lock or rewriting `index.json`.
+/// except those handed over in `tabs` / `panes`. Those in `waiting` still wait
+/// for somebody, and a session whose turn `may_go_on` stays set aside for now.
+/// Returns whether any session changed. When none needs it, returns
+/// immediately from [`stored`] without taking the write lock or rewriting
+/// `index.json`.
 pub(crate) fn idle_orphaned_tabs_except(
     tabs: &std::collections::HashSet<(String, String)>,
     panes: &std::collections::HashSet<String>,
+    waiting: &std::collections::HashSet<(String, String)>,
+    may_go_on: &std::collections::HashSet<(String, String)>,
 ) -> Result<bool> {
-    let any_dirty = stored()?.iter().any(|s| {
-        s.tabs.iter().any(|t| {
-            let (idle, lose) = tab_needs_idle_on_boot(&s.id, t, tabs, panes);
-            idle || lose
-        })
-    });
-    if !any_dirty {
+    let orphan = |session: &str, tab: &TabEntry| Orphan::of(session, tab, tabs, panes, waiting, may_go_on);
+    // The places of the sessions with a tab to put right, and of those whose set-aside mark comes off.
+    let dirty = |sessions: &[SessionEntry]| {
+        let (mut changed, mut back) = (Vec::new(), std::collections::BTreeSet::new());
+        for (at, session) in sessions.iter().enumerate() {
+            let found: Vec<Orphan> = session.tabs.iter().map(|tab| orphan(&session.id, tab)).collect();
+            if found.iter().any(Orphan::changes) { changed.push(at); }
+            if found.iter().any(|tab| tab.ended) { back.extend(set_aside_line(sessions, &session.id)); }
+        }
+        (changed, back)
+    };
+    let nothing = |(changed, back): &(Vec<usize>, std::collections::BTreeSet<usize>)| changed.is_empty() && back.is_empty();
+    if nothing(&dirty(&stored()?)) {
         return Ok(false);
     }
     edit_file(|edit| {
-        let mut dirty_indices = Vec::new();
-        let mut cut_off = Vec::new();
-        for (at, s) in edit.sessions().iter().enumerate() {
-            let mut session_dirty = false;
-            for t in &s.tabs {
-                let (idle, lose) = tab_needs_idle_on_boot(&s.id, t, tabs, panes);
-                if idle {
-                    session_dirty = true;
-                    cut_off.push(s.id.clone());
-                } else if lose {
-                    session_dirty = true;
-                }
-            }
-            if session_dirty {
-                dirty_indices.push(at);
-            }
-        }
-        if dirty_indices.is_empty() {
+        let found = dirty(edit.sessions());
+        if nothing(&found) {
             return Ok(false);
         }
-        for at in dirty_indices {
-            let s = edit.session(at);
-            let sid = s.id.clone();
-            for t in s.tabs.iter_mut() {
-                let (idle, lose) = tab_needs_idle_on_boot(&sid, t, tabs, panes);
-                if idle {
-                    t.status = TabStatus::Idle;
-                }
-                if lose {
-                    t.lose_pane();
-                }
-            }
+        for at in found.0 {
+            let session = edit.session(at);
+            let id = session.id.clone();
+            for tab in session.tabs.iter_mut() { orphan(&id, tab).settle(tab); }
         }
-        let mut bring_back_indices = std::collections::BTreeSet::new();
-        for id in cut_off {
-            bring_back_indices.extend(set_aside_line(edit.sessions(), &id));
-        }
-        for at in bring_back_indices {
+        for at in found.1 {
             edit.session(at).set_aside = None;
         }
         Ok(true)
@@ -1893,9 +1988,13 @@ pub fn set_tabs_unread(tabs: &[UnreadTab], unread: bool) -> Result<Vec<SessionEn
             let mut dirty = false;
             for tab in &mut session.tabs {
                 if !tab_ids.remove(tab.id.as_str()) { continue; }
-                if tab.marked_unread != unread || (!unread && tab.status == TabStatus::Completed) {
+                let ended = tab.status == TabStatus::Completed || tab.turn_failed();
+                if tab.marked_unread != unread || (!unread && ended) {
                     tab.marked_unread = unread;
-                    if !unread && tab.status == TabStatus::Completed { tab.status = TabStatus::Idle; }
+                    if !unread && ended {
+                        tab.status = TabStatus::Idle;
+                        tab.set_turn_failed(false);
+                    }
                     dirty = true;
                 }
             }
@@ -1915,6 +2014,22 @@ pub fn update_tab<R>(session_id: &str, tab_id: &str, f: impl FnOnce(&mut TabEntr
         t.modified = now();
         f(t)
     })
+}
+
+/// Keep with a tab when it goes on by itself, as `at` says it, and say whether that is new. Both are looked at under the
+/// index's lock: what another thread is saving cannot be read before that, and a change made meanwhile would be missed.
+/// Of two changes at once, the last one to write says what is so by then.
+pub fn keep_goes_on_at(session_id: &str, tab_id: &str, at: impl FnOnce() -> Option<i64>) -> Result<bool> {
+    let new = try_session(session_id, |session| {
+        let Some(tab) = session.tab_mut(tab_id) else { return Ok(false) };
+        let at = at();
+        if tab.goes_on_at() == at { return Ok(false); }
+        tab.set_goes_on_at(at);
+        tab.modified = now();
+        session.modified = now();
+        Ok(true)
+    })?;
+    Ok(new.unwrap_or(false))
 }
 
 pub fn now() -> String {
@@ -2181,6 +2296,26 @@ mod tests {
         assert_eq!(sidebar_order().unwrap().projects, ["/b", "/hidden", "/a"]);
         assert_eq!(tab_state().unwrap().workspaces["/a"].order, ["agent:tab"]);
         assert_eq!(load().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn when_a_tab_goes_on_is_saved_only_when_it_is_new() {
+        let _home = crate::store::temp_home();
+        let mut session = entry("s1");
+        session.tabs = vec![tab("t1")];
+        save(&[session]).unwrap();
+        let keeps = |at| {
+            let before = TEST_WRITES.with(|writes| writes.get());
+            let new = keep_goes_on_at("s1", "t1", || at).unwrap();
+            (new, TEST_WRITES.with(|writes| writes.get()) - before, get("s1").unwrap().tab("t1").unwrap().goes_on_at())
+        };
+        assert_eq!(keeps(None), (false, 0, None));
+        assert_eq!(keeps(Some(5)), (true, 1, Some(5)));
+        assert_eq!(keeps(Some(5)), (false, 0, Some(5)));
+        assert_eq!(keeps(None), (true, 1, None));
+        // One that is gone needs no time.
+        assert!(!keep_goes_on_at("s1", "closed", || Some(5)).unwrap());
+        assert!(!keep_goes_on_at("gone", "t1", || Some(5)).unwrap());
     }
 
     #[cfg(unix)]
@@ -2825,6 +2960,25 @@ mod tests {
         set_tab_unread("first", "working", true).unwrap();
         assert!(get("first").unwrap().tabs[1].marked_unread);
         assert_eq!(TEST_WRITES.with(|count| count.get()), writes + 2);
+    }
+
+    /// A session made while another thread reads the index is there for everybody afterwards.
+    #[test]
+    fn a_read_that_a_write_overtakes_does_not_hide_what_was_written() {
+        let _home = crate::store::temp_home();
+        let entry = |id: &str| -> SessionEntry {
+            serde_json::from_value(serde_json::json!({ "id": id, "projectPath": "/p", "cwd": "/p", "title": "t", "created": "x", "modified": "y", "tabs": [] })).unwrap()
+        };
+        let read_while = |writes: Vec<SessionEntry>| {
+            *INDEX_CACHE.lock().unwrap() = None;
+            TEST_AFTER_READ.with(|hook| *hook.borrow_mut() = Some(Box::new(move || save(&writes).unwrap())));
+            load().unwrap()
+        };
+        // The very first one, before there is a file, and one more.
+        assert!(read_while(vec![entry("a")]).is_empty());
+        assert_eq!(get("a").unwrap().id, "a");
+        assert_eq!(read_while(vec![entry("a"), entry("b")]).len(), 1);
+        assert_eq!(get("b").unwrap().id, "b");
     }
 
     #[test]

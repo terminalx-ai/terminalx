@@ -362,6 +362,35 @@ describe("an app that works on another computer", () => {
     resetCloudAgents();
   });
 
+  it("holds a lost connection for a moment: whether the chat goes on by itself is known only after its state", async () => {
+    const { applyLiveTabs, getCloudAgents, resetCloudAgents } = await import("@/lib/cloudAgents");
+    const { mergeTabEvents } = await import("@/lib/agentEvents");
+    const { machineAgentScope } = await import("@/lib/machineCatalog");
+    const { waitForMachineTab } = await import("./machineControl");
+    const said = (tabId: string, seq: number, payload: Record<string, unknown>) => ({ id: `${tabId}${seq}`, sessionId: "s1", tabId, harness: "codex", seq, ts: "2026-12-30T00:00:00Z", payload });
+    /** How long the wait held a chat that stopped on `kind`, and what it said. */
+    const waited = async (tabId: string, kind: string, timeoutSeconds: number) => {
+      resetCloudAgents();
+      const waits = { ...tab, tabId, status: "waiting" as const, lastSeq: 2 };
+      live.client = {
+        connection: { state: "connected" }, hasCapability: () => true, onState: () => () => undefined,
+        listSessions: async () => [{ id: "s1", projectId: "p1", activeTab: tabId }], listAgentTabs: async () => [waits],
+        subscribeAgentTab: async () => () => undefined, call: async () => ({ sessions: [{ id: "s1", projectId: "p1", activeTab: tabId }] }),
+      };
+      applyLiveTabs(machineAgentScope("m1"), [waits as never]);
+      getCloudAgents(machineAgentScope("m1")).tabs[0].live = true;
+      mergeTabEvents("s1", tabId, [said(tabId, 1, { type: "user_message", text: "Go" }), said(tabId, 2, { type: "recovery", kind })] as never);
+      let now = 1_000_000;
+      const answer = await waitForMachineTab({ machine, target: "s1", timeoutSeconds }, async (ms) => { now += ms; }, () => now);
+      return [now - 1_000_000, answer.reason];
+    };
+    expect(await waited("lost", "disconnected", 20)).toEqual([3_000, "recovery"]);
+    // Nothing goes on after a failure like this, and a short wait says what it knows at its own end.
+    expect(await waited("failed", "failed", 20)).toEqual([0, "recovery"]);
+    expect(await waited("short", "disconnected", 1)).toEqual([1_000, "recovery"]);
+    resetCloudAgents();
+  });
+
   it("starts the agent this person uses, or the first that is ready there", async () => {
     const { setPrefs } = await import("@/lib/prefs");
     setPrefs({ lastAgent: "codex", lastAgentChosen: true });

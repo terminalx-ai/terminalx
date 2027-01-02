@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 use super::items::{self, ItemState};
 use crate::session::SessionManager;
-use crate::store::index::{self, SessionEntry};
+use crate::store::index::{self, SessionEntry, TabStatus};
 
 /// The most of a bot's role a phone is sent; past it the phone says it was cut.
 const ROLE_BYTES: usize = 32 * 1024;
@@ -178,6 +178,7 @@ fn list(manager: &SessionManager, only: Option<&BTreeSet<String>>) -> Result<Val
                 "working": working.as_ref().map(|(what, _)| what.clone()),
                 "workingSince": working.as_ref().map(|(_, since)| since.clone()),
                 "nextCheck": duties.get(&bot.id),
+                "usageLimit": usage_limit(&bot.id, sessions_slice, chrono::Utc::now().timestamp_millis()),
             })
         })
         .collect();
@@ -192,6 +193,16 @@ fn list(manager: &SessionManager, only: Option<&BTreeSet<String>>) -> Result<Val
     }))
 }
 
+/// The usage limit that keeps bot `id` from working: one a session of its stopped at, while none of its sessions is at
+/// work. Of several, the one that resets last. The desktop's twin is `usageLimitOf` in `src/lib/botStops.ts`.
+fn usage_limit(id: &str, sessions: &[index::SessionEntry], now_ms: i64) -> Option<index::UsageLimit> {
+    let tabs: Vec<_> = sessions.iter().filter(|entry| !entry.archived && super::chat::acting_bot(entry).as_deref() == Some(id)).flat_map(|entry| &entry.tabs).collect();
+    if tabs.iter().any(|tab| tab.status == index::TabStatus::InProgress) {
+        return None;
+    }
+    tabs.iter().filter_map(|tab| tab.usage_limit()).filter(|limit| limit.holds_at(now_ms)).max_by_key(|limit| limit.resets_at_ms.unwrap_or(i64::MAX))
+}
+
 /// The soonest next run of each bot's duties that are on, by bot id.
 fn next_checks() -> BTreeMap<String, String> {
     let mut next: BTreeMap<String, String> = BTreeMap::new();
@@ -204,6 +215,27 @@ fn next_checks() -> BTreeMap<String, String> {
         }
     }
     next
+}
+
+/// The bots a session's row on the phone may name, by id: those [`list`] gives it, so a row tells a phone of no bot it
+/// could not list. None while Bots is off.
+pub fn row_bots() -> BTreeMap<String, super::Bot> {
+    if !super::enabled() {
+        return BTreeMap::new();
+    }
+    match super::listing() {
+        Ok(listing) => listing.bots.into_iter().map(|bot| (bot.id.clone(), bot)).collect(),
+        Err(error) => {
+            log::warn!("read the bots to name them on the phone's sessions: {error:#}");
+            BTreeMap::new()
+        }
+    }
+}
+
+/// The bot `entry` works for, as its row carries it: whose chat it is (`chat`), or that started it.
+pub fn row_bot(bots: &BTreeMap<String, super::Bot>, entry: &SessionEntry) -> Option<Value> {
+    let bot = bots.get(&super::chat::acting_bot(entry)?)?;
+    Some(json!({"id": bot.id, "name": bot.name, "roleTemplateId": bot.role_template_id, "chat": super::chat::session_bot(entry).is_some()}))
 }
 
 /// A bot's home on the phone: its record, its list, its chats, its duties and its role.
@@ -292,16 +324,30 @@ fn is_home(entry: &SessionEntry) -> bool {
 }
 
 fn chat(manager: &SessionManager, entry: &SessionEntry) -> Value {
+    let now = chrono::Utc::now().timestamp_millis();
     let tab = entry.active_tab.as_deref().and_then(|id| entry.tabs.iter().find(|tab| tab.id == id)).or(entry.tabs.first());
     json!({
         "sessionId": entry.id,
         "tabId": tab.map(|tab| tab.id.clone()),
-        "title": entry.title,
+        "title": shown_title(entry),
         "modified": entry.modified,
         "home": is_home(entry),
         "duty": entry.automation.is_some(),
-        "running": entry.tabs.iter().any(|tab| tab.status == index::TabStatus::InProgress && manager.is_running(&entry.id, &tab.id)),
+        // At work, or about to go on by itself, as its row says. An agent whose turn is over still has its program, and
+        // a turn that an ended runtime left open has none.
+        "running": entry.tabs.iter().any(|tab| (tab.status == TabStatus::InProgress && manager.is_running(&entry.id, &tab.id)) || tab.goes_on_by_itself(now)),
     })
+}
+
+/// The name a chat is listed by: one still called "Chat with …" goes by what its tab is about, as in the window
+/// (`botChatTitle` in `src/components/bots/BotChatRow.tsx`).
+fn shown_title(entry: &SessionEntry) -> &str {
+    let tab = entry.active_tab.as_deref().and_then(|id| entry.tab(id)).or(entry.tabs.first());
+    let about = tab.and_then(|tab| tab.title.as_deref()).map(str::trim).filter(|title| !title.is_empty());
+    match about {
+        Some(about) if super::chat::is_default_chat_title(entry) => about,
+        _ => &entry.title,
+    }
 }
 
 /// The bot's home chat as it is, never made or brought back here: a notice

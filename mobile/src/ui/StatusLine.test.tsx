@@ -102,6 +102,18 @@ describe("statusLineState, from the transcript's events", () => {
     expect(statusLineState({ transcript: buildTranscript(events, false), events, tabStatus: "idle" })).toBeNull();
   });
 
+  it("says Working while the chat is about to go on by itself, whatever cut its turn off", () => {
+    const at = (events: AgentEvent[], goesOn: boolean) => statusLineState({ transcript: buildTranscript(events, true), events, tabStatus: "waiting", goesOn })?.kind;
+    const lost = ev({ type: "recovery", kind: "disconnected" }, ago(1));
+    // The computer's program was killed at work, and an agent that gave up on its connection.
+    const killed = [prompt("Go", ago(3)), lost];
+    const gaveUp = [prompt("Go", ago(3)), started(ago(3)), ended("error", ago(1)), lost];
+    expect([at(killed, true), at(gaveUp, true)]).toEqual(["working", "working"]);
+    expect([at(killed, false), at(gaveUp, false)]).toEqual(["needs_you", "failed"]);
+    // A question comes first.
+    expect(at([...killed, question("q1", ago(0))], true)).toBe("needs_answer");
+  });
+
   it("keeps Done when a line the agent printed after the turn's end opens no new prompt", () => {
     const events = [prompt("Go", ago(3)), started(ago(3)), ended("ok", ago(1)), ev({ type: "error", message: "MCP server disconnected", fatal: false }, ago(0))];
     expect(stateOf(events, "completed")).toEqual({ kind: "done", at: ago(1) });

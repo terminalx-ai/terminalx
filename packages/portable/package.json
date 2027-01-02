@@ -38,6 +38,10 @@
     "./workspaceGit": "./src/workspaceGit.ts",
     "./workspaceMirror": "./src/workspaceMirror.ts",
     "./sessionStatus": "./src/sessionStatus.ts",
+    "./progress": "./src/progress.ts",
+    "./goesOn": "./src/goesOn.ts",
+    "./groupProgress": "./src/groupProgress.ts",
+    "./steps": "./src/steps.ts",
     "./setAside": "./src/setAside.ts",
     "./supportReports": "./src/supportReports.ts"
   },

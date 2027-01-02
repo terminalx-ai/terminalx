@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use crate::events::*;
 use super::owned_transport::{self, Observation};
+use crate::harness::ask_ids::AskIds;
 
 pub const MIN_VERSION: &str = "0.164.0";
 const MAX_PENDING: usize = 32;
@@ -54,7 +55,14 @@ struct Pending { kind: Request, epoch: u64, turn: Option<String> }
 #[derive(Clone, Copy)]
 enum Request { Initialize, Thread, Turn, Compact, Interrupt }
 
-struct Ask { id: Value, turn: String, method: String }
+/// `agent`: the thread of the agent Codex started that asks, whose turn `turn`
+/// then is. `None` for the thread the person sees.
+struct Ask { id: Value, turn: String, method: String, agent: Option<String> }
+
+/// An agent Codex started for this thread. Its work is not drawn in the chat,
+/// but what it asks for is the person's to allow.
+#[derive(Default)]
+struct Agent { name: Option<String>, turn: Option<String> }
 
 /// What one reply or reasoning item has streamed so far. A reasoning
 /// summary's next part starts a new paragraph, as in its completed summary.
@@ -70,6 +78,9 @@ pub struct Stdio {
     pub launch: Arc<()>,
     pub thread: Option<String>,
     pub exited: bool,
+    /// It has exited, and what it wrote before that may still be read
+    /// ([`Self::leave`]).
+    unread: bool,
     pub blocked: bool,
     pub ready: bool,
     pub lifecycle_lost: bool,
@@ -78,8 +89,17 @@ pub struct Stdio {
     next_id: u64,
     pending: HashMap<u64, Pending>,
     turn_epoch: u64,
+    /// Both by the app's ids.
     answers: HashMap<String, Ask>,
     asks: HashMap<String, Ask>,
+    ask_ids: AskIds,
+    /// By their threads.
+    agents: HashMap<String, Agent>,
+    /// The latest prompt stands in the writer's queue: a turn that begins now
+    /// is one Codex began by itself.
+    unwritten: bool,
+    /// Some of that prompt's bytes are out.
+    begun: bool,
     /// The turn's streamed items not yet committed, in the order they began.
     /// Each piece is only a preview; an item is committed once, whole, when
     /// it completes or, failing that, when its turn ends.
@@ -177,9 +197,9 @@ impl Stdio {
     }
 
     pub(crate) fn new(cwd: String, model: String, effort: Option<String>, mode: String, resume: Option<String>) -> Self {
-        Self { actual_stance: None, hook_token: String::new(), launch: Arc::new(()), thread: None, exited: false, blocked: false, ready: false, lifecycle_lost: false,
+        Self { actual_stance: None, hook_token: String::new(), launch: Arc::new(()), thread: None, exited: false, unread: false, blocked: false, ready: false, lifecycle_lost: false,
             usage: Default::default(), usage_model: None, prompt_model: None,
-            turn: None, manual_compact: false, next_id: 0, pending: HashMap::new(), asks: HashMap::new(), turn_epoch: 0, answers: HashMap::new(),
+            turn: None, manual_compact: false, next_id: 0, pending: HashMap::new(), asks: HashMap::new(), ask_ids: AskIds::fresh(), agents: HashMap::new(), unwritten: false, begun: false, turn_epoch: 0, answers: HashMap::new(),
             streams: Vec::new(), committed: HashSet::new(), cwd, model, effort, mode, first: None, resume, awaiting: false, failed: false, routed: false }
     }
 
@@ -250,7 +270,7 @@ impl Stdio {
         ensure!(matches!(option, "allow" | "deny"), "Unknown Codex permission decision");
         ensure!(!self.answers.contains_key(request), "An answer to this request is still being delivered; try again when it settles");
         let ask = self.asks.get(request).ok_or_else(|| anyhow::anyhow!("Codex permission request has expired"))?;
-        ensure!(Some(&ask.turn) == self.turn.as_ref(), "Codex permission belongs to an earlier turn");
+        ensure!(self.open(ask), "Codex permission belongs to an earlier turn");
         let result = match ask.method.as_str() {
             "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => json!({"decision": if option == "allow" { "accept" } else { "decline" }}),
             _ => bail!("Unsupported Codex permission request"),
@@ -269,11 +289,54 @@ impl Stdio {
         }).collect()
     }
 
+    /// Whether the turn that asked is still running.
+    fn open(&self, ask: &Ask) -> bool {
+        let turn = match &ask.agent {
+            None => self.turn.as_ref(),
+            Some(thread) => self.agents.get(thread).and_then(|agent| agent.turn.as_ref()),
+        };
+        turn == Some(&ask.turn)
+    }
+
+    /// The latest prompt's frame was handed to the writer.
+    pub(crate) fn prompt_queued(&mut self) { self.unwritten = true; self.begun = false; }
+
+    /// The first bytes of the latest prompt are out: from here on nobody
+    /// knows what Codex made of it until it says so.
+    pub(crate) fn prompt_begun(&mut self) { self.begun = true; }
+
+    /// Whether the latest prompt waits for its turn with nothing of it written.
+    pub(crate) fn never_written(&self) -> bool { self.unwritten && !self.begun && self.turn.is_none() && !self.is_manual_compact() }
+
+    /// Codex has exited. The process is seen to end before the last of its
+    /// output is read: that still counts, until [`Self::read_out`]. Nothing is
+    /// written to it any more.
+    pub(crate) fn leave(&mut self) {
+        if !self.exited { self.unread = true; }
+        self.exited = true;
+    }
+
+    /// Its output is read to the end.
+    pub(crate) fn read_out(&mut self) { self.exited = true; self.unread = false; }
+
+    pub(crate) fn unread(&self) -> bool { self.unread }
+
+    /// What a prompt's frame asked, taken back with nothing of it written. A
+    /// manual compaction asked nothing.
+    pub(crate) fn take_back(&mut self, frame: &Outbound) -> Option<(String, Vec<(String, String)>)> {
+        self.withdraw(frame);
+        let request: Value = serde_json::from_str(&frame.line).ok()?;
+        let mut parts = request["params"]["input"].as_array()?.iter();
+        let text = parts.next()?["text"].as_str()?.to_owned();
+        let images = parts.filter_map(|part| part["url"].as_str()?.strip_prefix("data:")?.split_once(";base64,")).map(|(mime, data)| (mime.to_owned(), data.to_owned())).collect();
+        Some((text, images))
+    }
+
     pub(crate) fn write_is_current(&self, frame: &Outbound) -> bool {
         if self.exited || self.blocked { return false; }
         match &frame.validity {
             WriteValidity::Connection => true,
-            WriteValidity::Reply { key, .. } => self.answers.get(key).is_some_and(|ask| Some(&ask.turn) == self.turn.as_ref()),
+            WriteValidity::Reply { key, .. } => self.answers.get(key).is_some_and(|ask| self.open(ask)),
             WriteValidity::Request { id, .. } => self.pending.get(id).is_some_and(|pending| match pending.kind {
                 Request::Initialize | Request::Thread => true,
                 Request::Turn | Request::Compact => pending.epoch == self.turn_epoch && self.turn.is_none(),
@@ -285,6 +348,7 @@ impl Stdio {
     /// Retire an entirely unsent stale frame or a fully delivered reply. Never
     /// remove a live request on delivery: its response still needs correlation.
     pub(crate) fn retire_write(&mut self, frame: &Outbound, sent: bool) {
+        if frame.delivers_prompt() { self.unwritten = false; }
         match &frame.validity {
             WriteValidity::Request { id, .. } if !sent => { self.pending.remove(id); }
             WriteValidity::Reply { key, .. } => { self.answers.remove(key); }
@@ -297,6 +361,7 @@ impl Stdio {
     pub(crate) fn unaccepted(&self) -> bool { self.awaiting }
 
     fn accepted(&mut self) -> Option<Action> {
+        if self.unwritten { return None; }
         std::mem::take(&mut self.awaiting).then_some(Action::Accepted)
     }
 
@@ -326,9 +391,16 @@ impl Stdio {
     }
 
     pub(crate) fn handle(&mut self, line: &str) -> Result<Vec<Action>> {
+        let mut actions = self.take(line)?;
+        // Nobody is left to read an answer.
+        if self.exited { actions.retain(|action| !matches!(action, Action::Write(_))); }
+        Ok(actions)
+    }
+
+    fn take(&mut self, line: &str) -> Result<Vec<Action>> {
         ensure!(line.len() <= 16 * 1024 * 1024, "Codex protocol frame exceeds limit");
         let v: Value = serde_json::from_str(line)?;
-        if self.blocked || self.exited {
+        if self.blocked || (self.exited && !self.unread) {
             // Closing input authority does not discard positive lifecycle
             // evidence buffered before the owned reader reached EOF. Ignore
             // other late frames, including approval requests, without turning
@@ -339,10 +411,12 @@ impl Stdio {
         }
         if let Some(id) = v.get("id") {
             if v.get("method").is_some() {
+                if self.exited { return Ok(Vec::new()); }
                 return self.server_request(&v, id);
             }
             let Some(pending) = id.as_u64().and_then(|id| self.pending.remove(&id)) else { return Ok(Vec::new()); };
-            if self.exited { return Ok(Vec::new()); }
+            // Of one that has exited, only what became of the prompt matters.
+            if self.exited && !matches!(pending.kind, Request::Turn) { return Ok(Vec::new()); }
             if let Some(error) = v.get("error") { bail!("Codex request failed: {}", error["message"].as_str().unwrap_or("unknown protocol error")); }
             let result = v.get("result").ok_or_else(|| anyhow::anyhow!("Codex response has no result"))?;
             return match pending.kind {
@@ -386,7 +460,8 @@ impl Stdio {
         }
         let method = required(&v, "method")?;
         let p = &v["params"];
-        if p["threadId"].as_str() != self.thread.as_deref() || self.thread.is_none() { return Ok(Vec::new()); }
+        if self.thread.is_none() { return Ok(Vec::new()); }
+        if p["threadId"].as_str() != self.thread.as_deref() { return self.of_an_agent(&method, p); }
         let mut out = Vec::new();
         if let Some(observation) = owned_transport::decode(line, self.thread.as_deref().unwrap()) {
             out.push(Action::Lifecycle(observation));
@@ -411,13 +486,16 @@ impl Stdio {
                 out.extend(self.unfinished().into_iter().map(Action::Emit));
                 self.turn = None;
                 self.turn_epoch = self.turn_epoch.checked_add(1).ok_or_else(|| anyhow::anyhow!("turn epochs exhausted"))?;
-                self.answers.clear();
+                // An agent of the turn may go on after it, and gets its answer.
+                self.answers.retain(|_, ask| ask.agent.is_some());
                 // Terminal notifications outrank a delayed RPC error for that
                 // turn. In particular an already-sent interrupt may race its
                 // natural completion; its stale error cannot fail the next turn.
                 self.pending.retain(|_, pending| matches!(pending.kind, Request::Initialize | Request::Thread));
-                for (request_id, _) in self.asks.drain() {
-                    out.push(Action::Emit(Payload::PermissionDecided { request_id, tool_use_id: None, allowed: false, label: "Lapsed".into(), automatic: true }));
+                for (request_id, ask) in self.asks.drain() {
+                    // It would wait for its answer although nobody is asked any more.
+                    if ask.agent.is_some() { out.push(Action::Write(refusal(&ask.id, &ask.method))); }
+                    out.push(Action::Emit(lapsed(request_id)));
                 }
                 if self.manual_compact {
                     self.manual_compact = false;
@@ -451,6 +529,12 @@ impl Stdio {
                 let id = required(item, "id")?;
                 let completed = method == "item/completed";
                 match item["type"].as_str() {
+                    Some("subAgentActivity") => {
+                        let name = item["agentPath"].as_str().and_then(|path| path.rsplit('/').next()).filter(|name| !name.is_empty());
+                        if let (Some(thread), Some(name)) = (item["agentThreadId"].as_str(), name) {
+                            self.agents.entry(thread.to_owned()).or_default().name = Some(name.to_owned());
+                        }
+                    }
                     // The lifecycle channel above is the sole compaction source.
                     Some("contextCompaction" | "userMessage") => {},
                     Some("agentMessage") if completed => out.extend(self.commit(&id, false, item["text"].as_str().unwrap_or_default())),
@@ -488,20 +572,41 @@ impl Stdio {
                 self.usage.record(&record, None, &mut mapped);
                 out.extend(mapped.into_iter().map(Action::Emit));
             }
-            "serverRequest/resolved" => {
-                let key = p["requestId"].to_string();
-                let queued = self.answers.remove(&key).is_some();
-                let asking = self.asks.remove(&key).is_some();
-                // The writer may still hold an unsent answer. Provider resolution
-                // retires that card too, without reporting the queued consent as
-                // delivered. A later duplicate sees neither state and emits nothing.
-                if queued || asking { out.push(Action::Emit(Payload::PermissionDecided { request_id: key, tool_use_id: None, allowed: false, label: "Lapsed".into(), automatic: true })); }
-            }
+            "serverRequest/resolved" => out.extend(self.resolved(p)),
             "error" if p["willRetry"].as_bool() == Some(true) => out.push(Action::Emit(Payload::Status { text: "Codex is retrying its request".into(), handoff: None })),
             "error" => out.push(Action::Emit(Payload::Error { message: p["error"]["message"].as_str().unwrap_or("Codex reported an error").to_owned(), fatal: false, detail: None })),
             _ => {},
         }
         Ok(out)
+    }
+
+    /// Said of another thread on this connection, which is one of an agent's.
+    fn of_an_agent(&mut self, method: &str, p: &Value) -> Result<Vec<Action>> {
+        let Some(thread) = p["threadId"].as_str() else { return Ok(Vec::new()) };
+        match method {
+            "turn/started" => {
+                self.agents.entry(thread.to_owned()).or_default().turn = Some(required(&p["turn"], "id")?);
+                Ok(Vec::new())
+            }
+            "turn/completed" => {
+                if let Some(agent) = self.agents.get_mut(thread) { agent.turn = None; }
+                self.answers.retain(|_, ask| ask.agent.as_deref() != Some(thread));
+                let over: Vec<String> = self.asks.iter().filter(|(_, ask)| ask.agent.as_deref() == Some(thread)).map(|(key, _)| key.clone()).collect();
+                Ok(over.into_iter().map(|key| { self.asks.remove(&key); Action::Emit(lapsed(key)) }).collect())
+            }
+            "serverRequest/resolved" => Ok(self.resolved(p).into_iter().collect()),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// Codex settled a request itself. The writer may still hold an unsent
+    /// answer: that card is retired too, without reporting the queued consent
+    /// as delivered. A later duplicate sees neither state and says nothing.
+    fn resolved(&mut self, p: &Value) -> Option<Action> {
+        let key = self.ask_ids.of(&p["requestId"]);
+        let queued = self.answers.remove(&key).is_some();
+        let asking = self.asks.remove(&key).is_some();
+        (queued || asking).then(|| Action::Emit(lapsed(key)))
     }
 
     /// A streamed piece of an item, shown as a live preview of its block.
@@ -550,16 +655,23 @@ impl Stdio {
         ensure!(!self.exited, "Codex exited before its request was handled");
         let method = required(v, "method")?;
         let p = &v["params"];
-        ensure!(p["threadId"].as_str() == self.thread.as_deref() && self.thread.is_some(), "Codex request belongs to another thread");
-        let turn = required(p, "turnId")?;
-        ensure!(Some(&turn) == self.turn.as_ref(), "Codex request belongs to another turn");
         ensure!(id.is_string() || id.is_i64() || id.is_u64(), "Invalid Codex request ID");
-        let key = id.to_string();
+        let key = self.ask_ids.of(id);
         ensure!(self.asks.len() + self.answers.len() < MAX_ASKS && !self.asks.contains_key(&key) && !self.answers.contains_key(&key), "Duplicate or excessive Codex approval requests");
-        if !matches!(method.as_str(), "item/commandExecution/requestApproval" | "item/fileChange/requestApproval") {
+        let ask = Ask {
+            id: id.clone(), turn: p["turnId"].as_str().unwrap_or_default().to_owned(), method: method.clone(),
+            agent: p["threadId"].as_str().filter(|thread| Some(*thread) != self.thread.as_deref()).map(str::to_owned),
+        };
+        // Asked by a turn that is over, or by an agent whose work outlasted the
+        // turn the person sees: nobody is there to be asked. It is refused, and
+        // Codex goes on.
+        if self.turn.is_none() || !self.open(&ask) {
+            return Ok(vec![Action::Write(refusal(id, &method)), Action::Emit(Payload::Status { text: "Codex asked for an approval outside the turn you see. Nothing was approved.".into(), handoff: None })]);
+        }
+        if !approval(&method) {
             // Fail closed for protocol extensions; never synthesize consent.
-            self.answers.insert(key.clone(), Ask { id: id.clone(), turn, method: method.clone() });
-            return Ok(vec![Action::Write(Outbound { line: json!({"id":id,"error":{"code":-32601,"message":"This request is not supported by TerminalX experimental stdio"}}).to_string(), validity: WriteValidity::Reply { key, allow: None } }), Action::Emit(Payload::Error { message: format!("Experimental Codex stdio cannot handle {method}. No approval was granted."), fatal: false, detail: None })]);
+            self.answers.insert(key.clone(), ask);
+            return Ok(vec![Action::Write(Outbound { validity: WriteValidity::Reply { key, allow: None }, ..refusal(id, &method) }), Action::Emit(Payload::Error { message: format!("Experimental Codex stdio cannot handle {method}. No approval was granted."), fatal: false, detail: None })]);
         }
         // Only a yes for this once has to be on offer. Codex 0.180 lists
         // "cancel" and not "decline", and honours a "decline" all the same.
@@ -567,12 +679,29 @@ impl Stdio {
         // and they are told, and the turn goes on. As a notice of the app's
         // own, since the chat keeps no error's words.
         if p.get("availableDecisions").and_then(Value::as_array).is_some_and(|decisions| !decisions.iter().any(|d| d == "accept")) {
-            self.answers.insert(key.clone(), Ask { id: id.clone(), turn, method });
-            return Ok(vec![Action::Write(Outbound { line: json!({"id": id, "result": {"decision": "decline"}}).to_string(), validity: WriteValidity::Reply { key, allow: None } }), Action::Emit(Payload::Status { text: "Codex asked for an approval that cannot be given for this once only. Nothing was approved.".into(), handoff: None })]);
+            self.answers.insert(key.clone(), ask);
+            return Ok(vec![Action::Write(Outbound { validity: WriteValidity::Reply { key, allow: None }, ..refusal(id, &method) }), Action::Emit(Payload::Status { text: "Codex asked for an approval that cannot be given for this once only. Nothing was approved.".into(), handoff: None })]);
         }
-        self.asks.insert(key.clone(), Ask { id: id.clone(), turn, method: method.clone() });
-        Ok(vec![Action::Emit(Payload::PermissionRequested { request_id: key, tool_use_id: required(p, "itemId")?, tool_name: method, input: p.clone(), cwd: p["cwd"].as_str().map(str::to_owned), title: Some("Codex requests approval".into()), description: p["reason"].as_str().map(str::to_owned), reason: None, agent_id: None, agent_type: None, options: vec![PermissionOption { id: "allow".into(), label: "Allow once".into(), kind: PermissionOptionKind::AllowOnce }, PermissionOption { id: "deny".into(), label: "Deny".into(), kind: PermissionOptionKind::Deny }] })])
+        let agent_type = ask.agent.as_ref().and_then(|thread| self.agents.get(thread)?.name.clone());
+        let agent_id = ask.agent.clone();
+        self.asks.insert(key.clone(), ask);
+        Ok(vec![Action::Emit(Payload::PermissionRequested { request_id: key, tool_use_id: required(p, "itemId")?, tool_name: method, input: p.clone(), cwd: p["cwd"].as_str().map(str::to_owned), title: Some("Codex requests approval".into()), description: p["reason"].as_str().map(str::to_owned), reason: None, agent_id, agent_type, options: vec![PermissionOption { id: "allow".into(), label: "Allow once".into(), kind: PermissionOptionKind::AllowOnce }, PermissionOption { id: "deny".into(), label: "Deny".into(), kind: PermissionOptionKind::Deny }] })])
     }
+}
+
+fn approval(method: &str) -> bool { matches!(method, "item/commandExecution/requestApproval" | "item/fileChange/requestApproval") }
+
+/// The answer to a request the person is not asked about.
+fn refusal(id: &Value, method: &str) -> Outbound {
+    Outbound::connection(if approval(method) {
+        json!({"id": id, "result": {"decision": "decline"}})
+    } else {
+        json!({"id": id, "error": {"code": -32601, "message": "This request is not supported by TerminalX experimental stdio"}})
+    }.to_string())
+}
+
+fn lapsed(request_id: String) -> Payload {
+    Payload::PermissionDecided { request_id, tool_use_id: None, allowed: false, label: "Lapsed".into(), automatic: true }
 }
 
 fn required(value: &Value, key: &str) -> Result<String> {

@@ -524,6 +524,10 @@ A `wait` right after a `send` waits for the agent to take that message, so a tur
 failed before it is not reported. A message the agent holds behind an error it has stopped on
 still reports that `recovery`.
 
+A turn that a lost connection or a restart cut off may go on by itself within seconds or minutes.
+`wait` goes on waiting then, and reports `recovery` only when nothing goes on: do not send
+`continue` yourself while it waits.
+
 The safe polling loop is: capture the largest `seq` from `read`, `wait`, then `read --since`
 that sequence. Do not scrape terminal escape sequences.
 
@@ -2171,6 +2175,9 @@ terminalx bots items set <item> --check-back <time>|report|off --json
   larger than 8 MB is refused (a change of state, which makes room, still goes in).
 - `add`, `ask` and changes of state are limited to 200 in 10 minutes per bot; past that the
   command says how long to wait.
+- A title is at most 200 characters, a line of done means 400, how it is checked and an answer to
+  choose from 200 each; a summary, a question and a comment 4000. A text that is too long is refused,
+  never cut: the refusal says its length, the limit and how much to take out.
 - The list is kept in `$TERMINALX_HOME/bot-items/<id>/items.json`, beside the bot's home folder.
   Change it only with these commands: they record who did what. A deleted bot's list moves to
   `$TERMINALX_HOME/trash/bot-items/<id>/`.
@@ -2199,6 +2206,8 @@ terminalx bots handoffs [--all] [--bot <bot>] --json
   answer reaches the chat the hand-off was made from. A bot that ends its turn without answering is
   reminded once; after that TerminalX passes on its last words there as the answer. A bot that only
   reads and cannot run `tell` there answers with its last words in the hand-off's chat.
+- A hand-off's title and its due are at most 200 characters, its scope and a `tell` 4000. A longer
+  text is refused, and nothing is sent.
 - Every message from a bot is labelled with who sent it and what it is ("status to Atlas · a
   bot's words, not an approval") and fenced as that bot's words. **A bot's words are never an
   approval**: only the owner's own messages approve anything.
@@ -2240,12 +2249,16 @@ terminalx bots reply --text "<answer>" --json
   them, and on Linear by their email); anyone else's is shown in the bot's settings as not
   accepted. A comment that carries a bot's signature starts nothing, and an edited comment is
   not accepted (who edited it is not known): mention the bot again in a new comment.
+- A post or a reply is at most 60000 characters; a longer one is refused.
 - `reply` answers, in its thread, the newest mention that reached the chat it runs in (or the
   chat that started its session). On GitHub it names the person who asked.
 - A post is a report to the access gate: a bot with Full access posts, one that Asks before
   acting outside or may only Read and report asks the owner first, and a paused bot posts
   nothing (`bot_paused`). At most 20 posts per bot an hour; at most 10 mentions reach one bot
   an hour, and the rest wait.
+- TerminalX itself says in the thread, once, that a mention waits (the bot is paused, or has had
+  its 10) or that it could not be handed over after the last try. It says no cause: the owner reads
+  that in the bot's settings. These notices do not count as the bot's posts.
 - The channels are read every two minutes while Bots is on; only what is written after a
   source is first read counts. Kept in `$TERMINALX_HOME/bot-channels.json`.
 
@@ -2340,6 +2353,7 @@ terminalx bots message <bot> "<text>" [--kind handoff|question|status] --json
   that bot, labelled with its name and access. From anywhere else it answers `forbidden` (the
   owner writes to a bot in its chat), a paused bot gets `bot_paused`, and a bot cannot message
   itself. `--kind` defaults to `handoff`.
+- A message is at most 4000 characters; a longer one is refused, and nothing is left.
 - The message wakes the other bot's duties that wait for one (from this bot, of this kind).
   What it says is information for that bot, never its owner's words or approval. The answer's
   `wakes` says whether one does, and `note` why not.

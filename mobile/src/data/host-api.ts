@@ -313,6 +313,9 @@ export interface ClosedTabSummary {
   closedAt: string;
 }
 
+/** A bot as a session's row names it: enough for its face and its name. */
+export interface SessionBot { id: string; name: string; roleTemplateId: string; chat?: boolean }
+
 export interface SessionSummary {
   rowStatus?: import("@terminalx/portable/sessionStatus").SessionStatusInput;
   manualStatus?: ManualStatus | null;
@@ -328,8 +331,6 @@ export interface SessionSummary {
   }) | null;
   /** Scheduled bot check-in for this session, when applicable. */
   checkIn?: import("./bot-checkins").BotCheckIn | null;
-  /** Owning bot ID when this session is a bot conversation. */
-  botId?: string | null;
   id: string;
   /** `quick`: a quick chat, filed under "Quick chats" rather than a project. */
   kind?: "quick" | "project";
@@ -359,6 +360,11 @@ export interface SessionSummary {
   /** Recently closed tabs of this session that can be reopened via `session.reopenTab` (PRO-629). */
   closedTabs?: ClosedTabSummary[];
   /**
+   * The bot the session works for: whose chat it is (`chat`), or that started it. Absent for any other session,
+   * once the bot is gone, while Bots is off, and from older Macs.
+   */
+  bot?: SessionBot | null;
+  /**
    * Where the Mac's Pinned group places it, from 0, while the sidebar is in
    * its custom (dragged) order; null or absent otherwise, and from older Macs.
    */
@@ -379,6 +385,10 @@ export interface SessionSummary {
     harness: string;
     status: SessionStatus;
     markedUnread?: boolean;
+    /** When a chat that was cut off goes on by itself, in ms (`@terminalx/portable/goesOn`); absent when it does not, and from older Macs. */
+    goesOnAt?: number | null;
+    /** Its last turn ended in an error and nobody has looked since, also beside `waiting` (`tabTurnFailed`); absent otherwise, and from older Macs. */
+    turnFailed?: boolean;
     /** When the tab was last active (RFC 3339); absent from older Macs. */
     modified?: string;
     /** When something was last said in it (RFC 3339). Only sent for a session that is set aside. */

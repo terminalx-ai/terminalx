@@ -3736,7 +3736,7 @@ fn phase2_collaboration_v2_pty_final_writer_fences_policy_modes_and_ownership_af
             "pending" => { rig.manager.set_permission_mode(SESSION, TAB, "bypassPermissions").unwrap(); }
             "raw-report" => rig.manager.provider_settings(&mut rig.rt.lock().unwrap(), Signal::Permissions { stance: settings::Stance::Mode { mode: "dontAsk".into() } }),
             "raw-terminal" => {
-                rig.manager.with_raw_terminal_input(&rig.pane, || rig.manager.terminals.write(&rig.pane, b"/")).unwrap();
+                rig.manager.with_raw_terminal_input(&rig.pane, b"/", || rig.manager.terminals.write(&rig.pane, b"/")).unwrap();
                 rig.manager.provider_settings(&mut rig.rt.lock().unwrap(), Signal::Permissions { stance: settings::Stance::Mode { mode: "plan".into() } });
             }
             "fresh-report" => {

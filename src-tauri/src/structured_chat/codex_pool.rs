@@ -687,7 +687,10 @@ pub struct CodexProtocol {
     /// or an already completed turn must never fail when its server exits.
     awaiting_completion: bool,
     messages: indexmap::IndexMap<String, CodexMessage>,
+    /// By the app's ids, each with Codex's own.
     pending_requests: HashMap<String, (Value, String, Value)>,
+    /// Not handed over: after that Codex counts on, and what is open keeps its id.
+    ask_ids: crate::harness::ask_ids::AskIds,
     initialized: bool,
     /// Set atomically under `protocol` lock by `PooledCodexDriver::close_internal`
     /// when a `turn/start` was submitted on a pooled server before `active_turn_id`
@@ -739,6 +742,7 @@ impl CodexProtocol {
             awaiting_completion: false,
             messages: indexmap::IndexMap::new(),
             pending_requests: HashMap::new(),
+            ask_ids: crate::harness::ask_ids::AskIds::fresh(),
             initialized: false,
             interrupt_on_turn_start: false,
             project: ProjectSaid::of(config),
@@ -832,6 +836,7 @@ impl CodexProtocol {
             awaiting_completion: snap.awaiting_completion,
             messages: snap.messages.into_iter().collect(),
             pending_requests: snap.pending_requests,
+            ask_ids: crate::harness::ask_ids::AskIds::fresh(),
             initialized: snap.initialized,
             interrupt_on_turn_start: false,
             project: snap.project,
@@ -1045,7 +1050,7 @@ impl CodexProtocol {
 
     /// Process stdout in order, including EOF. Only a tab that handed a
     /// prompt to this server and still expects a result needs a failure.
-    fn receive(&mut self, frame: Option<&Value>, now_ms: u64) -> CodexParseOutput {
+    pub(crate) fn receive(&mut self, frame: Option<&Value>, now_ms: u64) -> CodexParseOutput {
         let Some(frame) = frame else {
             let mut out = CodexParseOutput::default();
             if std::mem::take(&mut self.awaiting_completion) {
@@ -1385,10 +1390,7 @@ impl CodexProtocol {
             }
             "item/tool/requestUserInput" if v.get("id").is_some() => {
                 let wire_id = v["id"].clone();
-                let req_id = wire_id
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| wire_id.to_string());
+                let req_id = self.ask_ids.of(&wire_id);
                 self.pending_requests
                     .insert(req_id.clone(), (wire_id, method.to_string(), p.clone()));
                 let questions = parse_codex_questions(p);
@@ -1434,10 +1436,7 @@ impl CodexProtocol {
                     ));
                     return out;
                 }
-                let req_id = wire_id
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| wire_id.to_string());
+                let req_id = self.ask_ids.of(&wire_id);
                 self.pending_requests
                     .insert(req_id.clone(), (wire_id, m.to_string(), p.clone()));
                 let title = if m.contains("fileChange") || m == "applyPatchApproval" {
@@ -3043,6 +3042,31 @@ mod tests {
         assert_eq!(interrupt["method"], "turn/interrupt");
         assert_eq!(interrupt["params"]["threadId"], "th-fresh");
         assert_eq!(interrupt["params"]["turnId"], "turn-7");
+    }
+
+    /// Codex numbers its requests from 0 in each process, and the chat remembers every one that was answered.
+    #[test]
+    fn a_request_of_a_new_codex_is_not_the_answered_one_with_its_number() {
+        let asked = |proto: &mut CodexProtocol, frame: &Value| {
+            let out = proto.parse_frame(frame, 0);
+            let [StructuredEvent::RuntimeRequest { request }] = &out.events[..] else { panic!("{:?}", out.events) };
+            request.request_id.clone()
+        };
+        for (method, params) in [
+            ("item/commandExecution/requestApproval", json!({ "itemId": "c", "command": "make" })),
+            ("item/tool/requestUserInput", json!({ "itemId": "q", "questions": [{ "id": "q1", "question": "Which?" }] })),
+        ] {
+            let frame = json!({ "id": 0, "method": method, "params": params });
+            let ids = [(); 2].map(|()| {
+                let mut proto = CodexProtocol::new(&identity_cfg("s", "t", "token", "1", "/tmp"));
+                let id = asked(&mut proto, &frame);
+                // Handed over to the next runtime, it is still answered by its id, under Codex's number.
+                let mut proto = CodexProtocol::from_snapshot(proto.snapshot(), None);
+                assert_eq!(proto.build_request_response(&id, &RuntimeRequestResolution::AllowOnce).unwrap()["id"], 0);
+                id
+            });
+            assert_ne!(ids[0], ids[1], "{method}");
+        }
     }
 
     #[test]

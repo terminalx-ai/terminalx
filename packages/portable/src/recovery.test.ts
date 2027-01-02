@@ -18,6 +18,10 @@ import {
 } from "./recovery";
 
 describe("the recovery offer the desktop and the phone share", () => {
+  it("says of a prompt that never arrived only that, since the conversation may have begun long before it", () => {
+    const offer = recoveryOffer("unsent", { asks: 0, canResend: true });
+    expect(offer).toMatchObject({ resend: true, message: "The agent never received your last prompt. Resend it, or send something new." });
+  });
   it("preserves native delivery uncertainty without inviting an automatic resend", () => {
     const offer = recoveryOffer("delivery_unconfirmed", { asks: 0, native: true, canResend: true, canSendContinue: true });
     expect(offer).toMatchObject({ resend: false, retry: null, sendContinue: false });
@@ -27,6 +31,15 @@ describe("the recovery offer the desktop and the phone share", () => {
   it("retries a failed turn safely, continues it, or carries it into a new session", () => {
     const offer = recoveryOffer("failed", { asks: 0, canResend: true, canSendContinue: true });
     expect(offer).toMatchObject({ title: "Needs attention", retry: "Retry safely", sendContinue: true, resend: false, chooseModel: false, continueInNewSession: true });
+  });
+
+  it("offers nothing that sends or starts the work again while the chat goes on by itself", () => {
+    const facts = { asks: 0, canResend: true, canSendContinue: true };
+    expect(recoveryOffer("disconnected", facts)).toMatchObject({ retry: "Retry safely", sendContinue: true, continueInNewSession: true });
+    expect(recoveryOffer("disconnected", { ...facts, goesOn: true })).toMatchObject({ title: "Goes on soon", retry: null, sendContinue: false, continueInNewSession: false });
+    // A question comes first, and another warning is its own.
+    expect(recoveryOffer("disconnected", { ...facts, asks: 1, goesOn: true }).title).toBe("Waiting for input");
+    expect(recoveryOffer("signed_out", { ...facts, goesOn: true })).toEqual(recoveryOffer("signed_out", facts));
   });
 
   it("resends a prompt the agent never had instead of retrying a turn that never was", () => {
@@ -76,7 +89,7 @@ describe("the recovery offer the desktop and the phone share", () => {
   });
 
   it("classifies context overflow as context_limit and keeps Compact-in-place wording intact", () => {
-    for (const msg of ["Prompt is too long", "context_length_exceeded", "context window limit reached"]) {
+    for (const msg of ["Prompt is too long", "context_length_exceeded", "context window limit reached", "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying."]) {
       expect(classifyRecovery(msg)).toBe("context_limit");
     }
     const offer = recoveryOffer("context_limit", { asks: 0, canSendContinue: true });
@@ -88,6 +101,17 @@ describe("the recovery offer the desktop and the phone share", () => {
       continueInNewSession: true,
     });
     expect(isContextLimitError(offer.message)).toBe(true);
+  });
+
+  it.each([
+    ["API Error: Unable to connect to API (ECONNRESET)", "disconnected"],
+    ["getaddrinfo ENOTFOUND api.example.com", "disconnected"],
+    ["TypeError: fetch failed", "disconnected"],
+    ["socket hang up", "disconnected"],
+    ["Unable to connect: 429 too many requests", "capacity"],
+    ["failed to read the file", "failed"],
+  ])("names a lost connection as the agents say it: %s", (message, kind) => {
+    expect(classifyRecovery(message)).toBe(kind);
   });
 
   it("classifies HTTP 400 / INVALID_ARGUMENT / invalid_request_error distinctly from signed_out and context_limit", () => {

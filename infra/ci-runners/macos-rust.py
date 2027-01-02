@@ -86,7 +86,7 @@ MACOS = EVERYTHING + APPLE_ONLY + (
 # sockets. test_macos_rust.py fails when a file with an Apple cfg is under none
 # of them. The full suite runs on main, nightly and manual runs.
 MACOS_FILTERS = (
-    "account::", "agent_accounts::", "agent_keys::", "agent_local_login::", "browser::", "chat_windows::", "cloud_agent_client::",
+    "account::", "agent_accounts::", "agent_keys::", "agent_local_login::", "agents_left::", "browser::", "chat_windows::", "cloud_agent_client::",
     "cloud_mirror", "cloud_resources::", "commands::", "computer::", "container_vm::", "control::", "data_privacy::",
     "dictation::", "direct_endpoints::", "drag_text::", "editor_link::", "external_apps::", "floating::", "full_disk_access::",
     "git::", "github::", "github_process", "graphite::", "harness::codex::",

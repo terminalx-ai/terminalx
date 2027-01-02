@@ -355,6 +355,12 @@
   }
 }
 
+/* A tooltip that opens over something to press (`overControls`) lets the pointer through, with the box Radix puts
+   around it, which would take the press just the same. */
+[data-radix-popper-content-wrapper]:has(> [data-over-controls]) {
+  pointer-events: none;
+}
+
 /* Override Tailwind CSS v4's built-in `.scrollbar-thin { scrollbar-width: thin }`
    utility so WebKit/Chromium never drop the `::-webkit-scrollbar` rules below. */
 @utility scrollbar-thin {

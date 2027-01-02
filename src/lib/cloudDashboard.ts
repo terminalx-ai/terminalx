@@ -160,6 +160,7 @@ function projectWorkspace(item: CloudWorkspaceListItem, org: { id: string; name:
         requestIds: requests.map((request) => request.requestId),
         waitingOn: requests[0]?.toolName ?? null,
         from: connected || tab.live ? "live" : "cache",
+        ...(status === "completed" && tab.turnFailed ? { turnFailed: true } : {}),
       };
       if (!row.archived && fromList && waitingNow) cachedWaiting.push(projected);
       if (!row.archived && fromList && tab.status === "in_progress") cachedWorking.push(projected);
@@ -471,7 +472,7 @@ export function createCloudAttentionTracker(now: () => number = Date.now) {
         if (tab.failure) failures.add(tabKey);
         else failures.delete(tabKey);
         if (tab.status !== "waiting") {
-          if (previous === "in_progress" && tab.status === "completed" && tab.from === "live" && session.fresh) out.push({ kind: "done", session, tab });
+          if (previous === "in_progress" && tab.status === "completed" && tab.from === "live" && session.fresh) out.push({ kind: tab.turnFailed ? "failed" : "done", session, tab });
           continue;
         }
         seenTabs.add(tabKey);

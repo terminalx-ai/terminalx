@@ -875,6 +875,17 @@ it("still lets Skip send the empty answer set with nothing chosen", () => {
   expect(answer).toHaveBeenCalledWith({});
 });
 
+it("says what is allowed beside the command, and names a sub-agent only by a name", () => {
+  const more = { networkApprovalContext: { host: "example.com" } };
+  const { rerender } = render(<PermissionCard ask={{ ...threeWay, toolName: "Bash", input: { command: "curl example.com", ...more }, more, agentId: "01a2c71a-76db-76c0" }} showDetail={false} onAnswer={vi.fn()} />);
+  expect(screen.getByTestId("permission-title").textContent).toBe("Run a command?");
+  expect(screen.getByTestId("permission-more").textContent).toContain("example.com");
+  expect(screen.getByTestId("permission-subagent-badge").textContent).toBe("Subagent");
+  rerender(<PermissionCard ask={{ ...threeWay, toolName: "Bash", input: { command: "ls" } }} showDetail onAnswer={vi.fn()} />);
+  expect(screen.queryByTestId("permission-more")).toBeNull();
+  expect(screen.queryByTestId("permission-subagent-badge")).toBeNull();
+});
+
 // Chips in the chat keep their fill but draw no outline.
 const outlineClasses = (el: Element) => [...el.classList].filter((c) => /^(border|ring)(-|$)/.test(c));
 it("draws the approval mark, sub-agent badge and cloud browser tag without an outline", () => {
@@ -1008,4 +1019,11 @@ it("displays an expired-decision warning on QuestionCard without disabling optio
 
   rerender(<QuestionCard ask={ask} onAnswer={answer} expiredNote={null} />);
   expect(screen.queryByTestId("expired-decision-note")).toBeNull();
+});
+
+it("shows the access Codex asks for, under a question in plain words", () => {
+  render(<PermissionCard ask={{ ...bypassAsk, toolName: "request_permissions", title: "Use the network\nWrite to /work/beside", description: undefined, reason: undefined, input: { cwd: "/work/notes", justification: "Write the report beside the project", permissions: {} } }} onAnswer={vi.fn()} />);
+  expect(screen.getByTestId("permission-title").textContent).toBe("Give the agent more access?");
+  expect(screen.getByTestId("permission-detail").textContent).toBe("Use the network\nWrite to /work/beside");
+  expect(screen.getByTestId("permission-agent-note").textContent).toContain("Write the report beside the project");
 });

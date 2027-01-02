@@ -169,6 +169,78 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
 
+describe("the standing line over the message box", () => {
+  const at = (minute: number) => `2026-09-15T00:${String(minute).padStart(2, "0")}:00Z`;
+  const say = (seq: number, payload: object) => ({ ...event("claude", "", seq), ts: at(seq), payload });
+  const plan = (seq: number) => [
+    say(seq, { type: "tool_call_started", callId: `c${seq}`, name: "TodoWrite", toolType: "plan", input: { todos: [{ content: "Find the fault", status: "completed" }, { content: "Mend it", status: "in_progress" }, { content: "Update the guide", status: "pending" }] } }),
+    say(seq + 1, { type: "tool_call_completed", callId: `c${seq}`, result: { text: "ok", isError: false } }),
+  ];
+  const line = () => container.querySelector('[data-testid="progress-line"]');
+
+  it("keeps the open steps when a later message brought no new list, and does not call the work done", async () => {
+    mocks.app.sessions[0].tabs[0].status = "completed";
+    mocks.app.api.tail.mockResolvedValueOnce({ events: [event("claude", "Mend it"), ...plan(2), say(4, { type: "turn_completed", status: "ok" })], hasMore: false });
+    await render();
+    // The status line right under it has the state.
+    expect(line()?.textContent).toBe("1 of 3 done, 2 open · Next: Mend it");
+    expect(container.textContent).toMatch(/Ended · /);
+    await act(async () => { for (const next of [say(5, { type: "user_message", text: "How is it going?", queued: false }), say(6, { type: "turn_completed", status: "ok" })]) mocks.sessionListeners.get("claude")!(next); });
+    await waitFor(() => expect(line()?.textContent).toMatch(/^1 of 3 done, 2 open · unchanged since .+ · Next: Mend it$/));
+  });
+
+  it("names the day of an older change, also in a chat that stays open over midnight", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"], now: new Date(2026, 8, 15, 14, 5) });
+    try {
+      const today = (seq: number, payload: object) => ({ ...say(seq, payload), ts: new Date(2026, 8, 15, 14, seq).toISOString() });
+      mocks.app.sessions[0].tabs[0].status = "completed";
+      mocks.app.api.tail.mockResolvedValueOnce({ events: [...plan(2).map((event) => today(event.seq, event.payload)), today(4, { type: "turn_completed", status: "ok" }), today(5, { type: "user_message", text: "How is it going?", queued: false }), today(6, { type: "turn_completed", status: "ok" })], hasMore: false });
+      await render();
+      expect(line()?.textContent).toMatch(/ · unchanged since \d/);
+      await act(async () => { vi.setSystemTime(new Date(2026, 8, 16, 0, 1)); vi.advanceTimersByTime(60_000); });
+      expect(line()?.textContent).toMatch(/ · unchanged since yesterday at \d/);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("offers Continue where the agent ended with steps open, and a second tap is the same message", async () => {
+    mocks.app.sessions[0].tabs[0].status = "completed";
+    mocks.app.api.deviceScope = async () => "driver";
+    mocks.app.api.tail.mockResolvedValueOnce({ events: [event("claude", "Mend it"), ...plan(2), say(4, { type: "turn_completed", status: "ok" })], hasMore: false });
+    mocks.app.api.sendSession.mockRejectedValueOnce(new Error("Connection closed"));
+    await render();
+    expect(mocks.app.api.sendSession).not.toHaveBeenCalled();
+    await click("Continue");
+    expect(container.textContent).toContain("Connection closed");
+    await click("Continue");
+    const calls = mocks.app.api.sendSession.mock.calls;
+    expect(calls).toEqual([["claude", "continue", [], calls[0][3]], ["claude", "continue", [], calls[0][3]]]);
+    expect(calls[0][3]).toMatch(/^continue-claude-\d+$/);
+    // The person's next message answers it: nothing more is offered.
+    await act(async () => { mocks.sessionListeners.get("claude")!(say(5, { type: "user_message", text: "continue", queued: false })); });
+    expect(() => button("Continue")).toThrow();
+  });
+
+  it("offers no Continue on a phone that may only read", async () => {
+    mocks.app.sessions[0].tabs[0].status = "completed";
+    mocks.app.api.deviceScope = async () => "viewer";
+    mocks.app.api.tail.mockResolvedValueOnce({ events: [event("claude", "Mend it"), ...plan(2), say(4, { type: "turn_completed", status: "ok" })], hasMore: false });
+    await render();
+    expect(line()).not.toBeNull();
+    expect(() => button("Continue")).toThrow();
+  });
+
+  it("says the pull request of a chat without a plan, and nothing where nothing is known", async () => {
+    mocks.app.sessions[0].tabs[0].status = "completed";
+    const talk = [event("claude", "Open a pull request"), say(2, { type: "turn_completed", status: "ok" })];
+    mocks.app.api.tail.mockResolvedValue({ events: talk, hasMore: false });
+    await render();
+    expect(line()).toBeNull();
+    mocks.app.sessions = [{ ...mocks.app.sessions[0], rowStatus: { tabs: [], branch: "feature", branchStatus: { branch: "feature", checked: true, headMatches: true, pr: { number: 7, state: "OPEN", draft: false, mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", checks: "PENDING", inMergeQueue: false } } } }];
+    await render();
+    expect(line()?.textContent).toBe("PR #7 checks running");
+  });
+});
+
 describe("mobile transcript presentation (#388)", () => {
   it("makes bare URLs clickable in prompts, reasoning, and notes", async () => {
     mocks.app.api.tail.mockResolvedValueOnce({ events: [event("claude", "Open https://example.com/prompt"), {
@@ -712,6 +784,22 @@ describe("mobile transcript mount budget (#385)", () => {
 });
 
 describe("mobile conversation navigation", () => {
+  it("lets a driver run or cancel a bot's next check-in from its chat", async () => {
+    const checkIn = { id: "check-1", nextAt: new Date(Date.now() + 600_000).toISOString(), remaining: 2, sessionId: "worktree", reason: "Checks", state: "pending" };
+    const now = vi.fn(async () => ({ ok: true, value: {} })), cancel = vi.fn(async () => ({ ok: true, value: {} }));
+    Object.assign(mocks.app.api, { deviceScope: async () => "driver", botsCheckInNow: now, botsCheckInCancel: cancel });
+    // As the computer sends the row: the bot is named in `bot`.
+    mocks.app.sessions = [{ ...mocks.app.sessions[0], bot: { id: "bot-1", name: "Atlas", roleTemplateId: "engineer", chat: true }, checkIn }];
+    await render();
+    expect(container.querySelector('[data-testid="bot-checkin-text"]')?.textContent).toContain("Checks again in 10 min");
+    await click("Check-in actions");
+    await click("Check now");
+    expect(now).toHaveBeenCalledWith({ id: "bot-1", checkInId: "check-1", sessionId: "worktree" });
+    await click("Check-in actions");
+    await click("Cancel");
+    expect(cancel).toHaveBeenCalledWith({ id: "bot-1", checkInId: "check-1", sessionId: "worktree" });
+  });
+
   it("keeps the composer placeholder and draft stable while reconnecting", async () => {
     await render(); await type("Keep my draft");
     expect(input().placeholder).toBe("Message Claude Code");
@@ -800,6 +888,13 @@ describe("mobile conversation navigation", () => {
     await click("Close search");
     await click("Showing Running. Show all sessions");
     expect(titles()).toEqual(["Create a new issue", "Runtime handover"]);
+  });
+
+  it("names everything a search looks through when it finds nothing, a session's bot too", async () => {
+    await render(true);
+    await click("Search sessions");
+    await type("nowhere to be found");
+    expect(container.textContent).toContain("No session's title, branch, project, bot or tabs have those words.");
   });
 
   it("switches agents, keeps drafts and transcripts separate, and sends to the selected tab", async () => {
@@ -1612,6 +1707,20 @@ describe("the session screen's status line, keyboard and send feedback (#985)", 
     expect(mocks.app.api.stop).not.toHaveBeenCalled();
   });
 
+  it("stops the session from the line while the chat is about to go on by itself: there is no turn to interrupt", async () => {
+    takesControls();
+    mocks.app.sessions = mocks.app.sessions.map((session: { id: string; tabs: { id: string }[] }) => session.id !== "worktree" ? session
+      : { ...session, tabs: session.tabs.map((tab) => tab.id === "claude" ? { ...tab, status: "waiting", goesOnAt: Date.now() + 10_000 } : tab) });
+    mocks.app.api.tail.mockResolvedValueOnce({ events: [...working(), at(3, ago(0), { type: "turn_completed", status: "error", authFailed: false }), at(4, ago(0), { type: "recovery", kind: "disconnected" })], hasMore: false });
+    await render();
+    await act(async () => { await Promise.resolve(); });
+    expect(text()).toContain("Goes on soon");
+    expect(text()).not.toContain("Failed");
+    await click("Stop");
+    expect(mocks.app.api.stop).toHaveBeenCalledWith("worktree", "claude");
+    expect(mocks.app.api.interrupt).not.toHaveBeenCalled();
+  });
+
   it("keeps Send in the composer while the agent works; Stop on the line, held, stops the session after asking (22.03)", async () => {
     takesControls();
     mocks.alert.mockReset();
@@ -1799,6 +1908,25 @@ describe("the session screen's status line, keyboard and send feedback (#985)", 
     expect(input().autofocus).toBe(false);
     await act(async () => { input().focus(); });
     expect(document.activeElement).toBe(input());
+  });
+
+  it("marks the open tab read when its turn fails before the reader's eyes, though the chat still waits with its warning", async () => {
+    const withTab = (fields: Record<string, unknown>) =>
+      (mocks.app.sessions as Array<{ id: string; tabs: Array<{ id: string; status: string }> }>).map((s) =>
+        s.id === "worktree" ? { ...s, tabs: s.tabs.map((t) => (t.id === "claude" ? { ...t, ...fields } : t)) } : s,
+      );
+    mocks.app = { ...mocks.app, sessions: withTab({ status: "in_progress" }) };
+    await render();
+    expect(mocks.app.api.markRead).toHaveBeenCalledTimes(1);
+    // The warning comes first, and only then that the turn failed.
+    mocks.app = { ...mocks.app, sessions: withTab({ status: "waiting" }) };
+    await render();
+    expect(mocks.app.api.markRead).toHaveBeenCalledTimes(1);
+    mocks.app = { ...mocks.app, sessions: withTab({ status: "waiting", turnFailed: true }) };
+    await render();
+    await render();
+    expect(mocks.app.api.markRead).toHaveBeenCalledTimes(2);
+    expect(mocks.app.api.markRead).toHaveBeenLastCalledWith("worktree", "claude");
   });
 
   it("marks the open tab read again when a turn finishes while the reader is viewing it", async () => {

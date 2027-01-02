@@ -8,12 +8,15 @@ export const RECOVERY_MESSAGES: Record<RecoveryKind, string> = {
   tool: "A tool or command failed. Review its outcome before continuing.",
   timeout: "No progress was confirmed before the timeout. The process outcome is unknown.",
   delivery_unconfirmed: "Prompt delivery could not be confirmed. Check the terminal: if your message is still in the agent's input, press Enter there to send it. To resend instead, stop the session, then press Up in the composer to recall your message.",
-  unsent: "The agent never received your last prompt, so its conversation starts without it. Resend it, or send something new.",
+  unsent: "The agent never received your last prompt. Resend it, or send something new.",
   disconnected: "The connection was lost. The process outcome is unknown.",
   permission_expired: "The permission request expired. Check the terminal for a new request or stop the session.",
   signed_out: "The agent is signed out, or its sign-in expired. Sign in again, then retry.",
   failed: "The agent encountered an error. Review the conversation before continuing.",
 };
+
+/** What is said of a chat that goes on by itself, where nobody can stop its timer: on the phone, and of a chat on another computer. */
+export const GOES_ON_SOON = { title: "Goes on soon", message: "This answer was cut off. The chat goes on by itself soon." } as const;
 
 /**
  * A native Codex tab (#644) has no terminal until it is moved to one: what
@@ -159,7 +162,7 @@ const AUTH_DETAIL_PATTERN =
   /api key not valid|invalid api key|please pass a valid api key|unauthenticated/i;
 
 const CONTEXT_LIMIT_PATTERN =
-  /prompt is too long|context[_\s-]?length[_\s-]?exceeded|maximum context length|context window (?:is )?(?:full|exceeded|limit)|conversation is too long|input is too long|exceeds (?:the |maximum )?context|context limit/i;
+  /prompt is too long|context[_\s-]?length[_\s-]?exceeded|maximum context length|context window (?:is )?(?:full|exceeded|limit)|conversation is too long|input is too long|exceeds (?:the |maximum )?context|context limit|out of room in the .{0,20}context window/i;
 
 const INVALID_REQUEST_DIRECT_PATTERN =
   /\binvalid_argument\b|request contains an invalid argument|\binvalid_request_error\b|\b(?:code|error|http|status(?:\s+code)?)(?::\s*|\s+)400\b|\b400\s+bad\s+request\b/i;
@@ -312,7 +315,8 @@ export function classifyRecovery(message: string): RecoveryKind {
   if (/usage.?limit|hit your|limit reached|quota/i.test(message)) return "usage_limit";
   if (/capacity|overloaded|rate.?limit|too many requests|429|529/i.test(message)) return "capacity";
   if (/timeout|timed out|no progress/i.test(message)) return "timeout";
-  if (/network|disconnect|connection|broken pipe|closed|eof/i.test(message)) return "disconnected";
+  // The last ones as the agents name it without the word. Twin of `RecoveryKind::classify` in recovery.rs.
+  if (/network|disconnect|connection|broken pipe|closed|eof|econnreset|econnrefused|enotfound|enetunreach|unable to connect|could not connect|fetch failed|socket hang up|error sending request/i.test(message)) return "disconnected";
   return "failed";
 }
 
@@ -418,7 +422,7 @@ export interface RecoveryOffer {
   continueInNewSession: boolean;
 }
 
-export function recoveryOffer(kind: RecoveryKind | null, { asks, limitReset = false, canResend = false, canSendContinue = false, canSignIn = false, native = false }: {
+export function recoveryOffer(kind: RecoveryKind | null, { asks, limitReset = false, canResend = false, canSendContinue = false, canSignIn = false, native = false, goesOn = false }: {
   /** Requests waiting for an answer: the banner then only says so, and nothing else answers them by accident. */
   asks: number;
   /** A usage limit whose window has reset. */
@@ -428,8 +432,14 @@ export function recoveryOffer(kind: RecoveryKind | null, { asks, limitReset = fa
   canSignIn?: boolean;
   /** A native Codex tab (#644): it has no terminal until it is moved to one, so nothing points there. */
   native?: boolean;
+  /** The chat goes on by itself soon (`goesOn.ts`): what sends a message, or starts the work elsewhere, would do it twice. */
+  goesOn?: boolean;
 }): RecoveryOffer {
   const open = asks === 0;
+  if (goesOn && open && kind === "disconnected") {
+    return { ...GOES_ON_SOON,
+      signIn: false, resend: false, compact: false, retry: null, sendContinue: false, chooseModel: false, continueInNewSession: false };
+  }
   return {
     title: asks ? "Waiting for input" : kind === "usage_limit" ? "Usage limit reached" : kind === "context_limit" ? "Context limit reached" : kind === "invalid_request" ? "Request rejected (HTTP 400)" : kind === "signed_out" ? "Signed out" : kind === "unsent" ? "Prompt not received" : kind ? "Needs attention" : "Waiting for input",
     message: kind ? (native ? NATIVE_RECOVERY_MESSAGES[kind] : undefined) ?? RECOVERY_MESSAGES[kind]

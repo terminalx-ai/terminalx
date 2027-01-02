@@ -30,6 +30,11 @@ describe("reading the bots", () => {
     expect(readOverview(null)).toBeNull();
   });
 
+  it("lists the bots pinned on the computer first", () => {
+    const listed = readOverview({ bots: { revision: 1, bots: [bot({ id: "a" }), bot({ id: "b", pinned: true, folder: "f1" }), bot({ id: "c" })], folders: [{ id: "f1", name: "Release" }] }, needsYou: { entries: [], counts: [] }, team: [] });
+    expect(listed?.bots.bots.map((each) => each.id)).toEqual(["b", "a", "c"]);
+  });
+
   it("reads a bot's home, with a role it could not read said so", () => {
     const home = readHome({ bot: bot(), items: { botId: "b1", revision: 1, items: [item], unreadable: 0 }, chats: [{ sessionId: "s", tabId: "t", title: "Home chat", modified: "", home: true, duty: false, running: false }, { title: "no id" }],
       duties: [{ id: "d", name: "Nightly check", enabled: true, schedule: { kind: "preset", preset: "daily", hour: 2, minute: 0 }, events: false, nextRunAt: "" }, { id: "x", name: "no schedule" }], role: { unreadable: "ROLE.md is a link" } });
@@ -110,6 +115,15 @@ describe("saying it", () => {
     expect(quiet.tone).toBe("quiet");
     expect(quiet.text).toMatch(/^Quiet · next check \d\d:\d\d$/);
     expect(teamStatus(bot(), undefined, 0, now)).toEqual({ text: "Quiet", tone: "quiet", at: "" });
+  });
+
+  it("says until when a usage limit holds a bot up, and nothing once it has reset", () => {
+    const limit = (usageLimit: { resetsAtMs?: number } | null) => teamStatus(bot(), { botId: "b1", usageLimit }, 0, now).text;
+    expect(limit({ resetsAtMs: now + 60 * 60_000 })).toMatch(/^Limit until .*\d\d:\d\d$/);
+    expect(limit({})).toBe("Usage limit reached");
+    expect(limit({ resetsAtMs: now - 1 })).toBe("Quiet");
+    expect(limit(null)).toBe("Quiet");
+    expect(teamStatus(bot(), { botId: "b1", usageLimit: {} }, 1, now).text).toBe("Needs your answer");
   });
 
   it("says an entry's question in one line", () => {

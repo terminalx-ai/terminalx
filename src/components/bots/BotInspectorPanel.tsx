@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowUp, Calendar, ChevronRight, MessageSquarePlus, Moon, Play, Plus } from "@/icons";
 import { FoldBody } from "@/components/ui/Fold";
-import { StateWord } from "@/components/ui/page";
+import { Notice, StateWord } from "@/components/ui/page";
 import {
   AddBotAppsModal,
   AppGlyphTile,
@@ -25,16 +25,18 @@ import { refreshChatApps, useChatApps, useChatAppsError } from "@/lib/botChatApp
 import { cancelBotCheckin, formatCheckinIn, formatRemainingCount, useBotCheckins } from "@/lib/botCheckins";
 import { allBotSessions, botChats, botPlaces, chatPlace, type BotPlace } from "@/lib/botChats";
 import { clockOf, dutiesApi, dutiesOf, lastRun, reportsToLabel, runAt, runOutcome, wakesOn } from "@/lib/botDuties";
+import { sessionsOfBot, stopText, usageLimitOf, useBotStops } from "@/lib/botStops";
 import { useTeamBrief } from "@/lib/botHandoffs";
 import { giveBotWork, needsYouTrouble, reloadBotItems, sameDay, snoozed, useBotItems, useNeedsYou, useNeedsYouError } from "@/lib/botItems";
 import { hasRoleDraft, useBotRoleMemory } from "@/lib/botMemory";
 import { runStateLine, startedStateLine, workerSessions } from "@/lib/botRuns";
 import { showBotsDuties, type BotInspectorTab } from "@/lib/botsPage";
 import { cn } from "@/lib/cn";
+import { reconnectMachine } from "@/lib/machineConnections";
 import { restartRequired } from "@/lib/machines";
 import { mcp, type McpServerRow } from "@/lib/mcpServers";
 import { useRunsByLead } from "@/lib/orchestration";
-import { useSessionStore } from "@/lib/sessions";
+import { openTarget, selectCloudWorkspace, useSessionStore } from "@/lib/sessions";
 import { openSettingRow } from "@/lib/settingsLinks";
 import { relativeTime } from "@/lib/time";
 import type { Automation, AutomationRun } from "@/types/automations";
@@ -46,6 +48,7 @@ import { dutyRunFailed } from "./botSidebarGroups";
 import { ACCESS_NAMES } from "./botLabels";
 import type { Run } from "@/types/orchestration";
 import type { SessionEntry } from "@/types/session";
+import { cloudWorkspaceKey, machineSectionKey } from "@/types/target";
 import { ChatAppDialog, SlackPresenceSwitches } from "./BotChatApps";
 import { ChatRow } from "./BotChatRow";
 import { StateIcon } from "./BotHome";
@@ -198,6 +201,29 @@ function ReadAgain({ what, error, onRetry, testId }: { what: string; error: stri
   );
 }
 
+/** Why the bot cannot work now, though nobody paused it, and the one thing that helps. */
+function BotStopNotices({ bot }: { bot: Bot }) {
+  const { sessions } = useSessionStore();
+  const stops = useBotStops(bot, useMemo(() => usageLimitOf(sessionsOfBot(sessions, bot.id)), [sessions, bot.id]));
+  const [busy, setBusy] = useState(false);
+  if (stops.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-2" data-testid="inspector-stops">
+      {stops.map((stop) => {
+        const { title, body } = stopText(stop, bot.name);
+        const action = stop.kind === "limit"
+          ? <Button size="xs" variant="secondary" onClick={() => openTarget({ sessionId: stop.sessionId, tabId: stop.tabId })}>Open its chat</Button>
+          : stop.kind === "vm"
+            ? stop.state !== "destroyed" && <Button size="xs" variant="secondary" onClick={() => selectCloudWorkspace(cloudWorkspaceKey(stop.orgId, stop.workspaceId))}>Open VM</Button>
+            : stop.state === "offline" || stop.state === "reconnecting" || stop.state === "disconnected"
+              ? <Button size="xs" variant="secondary" busy={busy} onClick={() => { setBusy(true); void reconnectMachine(stop.machineId).finally(() => setBusy(false)); }}>Try again</Button>
+              : stop.state === "accessRemoved" && <Button size="xs" variant="secondary" onClick={() => selectCloudWorkspace(machineSectionKey(stop.machineId))}>Machine settings</Button>;
+        return <Notice key={stop.kind} tone={stop.kind === "limit" ? "attention" : "neutral"} title={title} action={action || undefined}><p>{body}</p></Notice>;
+      })}
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- Work: its items, its duties, its suggestions
 
 function HomeTab({
@@ -271,6 +297,7 @@ function HomeTab({
 
   return (
     <div role="tabpanel" aria-label="Work" className="flex min-w-0 flex-col gap-6" data-testid="inspector-home">
+      <BotStopNotices bot={bot} />
       <UndeliveredNotes bots={[bot]} botId={bot.id} />
 
       <section aria-label="Work" className="flex min-w-0 flex-col gap-1" data-testid="inspector-backlog">

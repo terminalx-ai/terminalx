@@ -6,10 +6,12 @@ import {
 } from "@terminalx/portable/manualStatus";
 import { pipelineGroup, pipelineListHeadline, type PipelineFacts } from "@terminalx/portable/pipelineSummary";
 import { asideFamilies, readAside } from "@terminalx/portable/setAside";
+import { tabEndUnread } from "@terminalx/portable/goesOn";
 import { SESSION_STATUSES, sessionStatus, statusText, type AgentActivity, type SessionStatusInput, type StatusDescription, type StatusTab } from "@terminalx/portable/sessionStatus";
 import { isPlaceholderBranch } from "@terminalx/portable/worktreeNames";
 import { conversationLabel, providerName, tabTitle } from "./conversations";
-import type { SessionSummary } from "./host-api";
+import { rowFacts, tabAsks } from "./goes-on";
+import type { SessionBot, SessionSummary } from "./host-api";
 import type { CloudWorkspaceItem } from "../cloud/api";
 
 /** What a chat asks of the reader: an answer, patience, or nothing. The session's tab strip marks its tabs by it. */
@@ -38,7 +40,7 @@ const STATUS_RANK = new Map(SESSION_STATUSES.map((rule, index) => [rule.id, inde
 const MARKS: Record<string, RowMark> = {
   needs_answer: "answer", needs_attention: "answer",
   needs_permission: "approval", review_plan: "approval",
-  setup_failed: "failed", merge_conflict: "failed", checks_failing: "failed",
+  setup_failed: "failed", turn_failed: "failed", merge_conflict: "failed", checks_failing: "failed",
   merged: "done", ready_to_merge: "done", in_merge_queue: "done",
 };
 
@@ -78,12 +80,12 @@ function pipelineMark(pipeline: PipelineFacts): RowMark {
  * its Autopilot pipeline is at, as the desktop's Overview says it.
  */
 function sessionRowStatus(session: SessionSummary): RowStatus {
-  const row = rowStatus(sessionStatus(statusInput(session)));
+  const row = rowStatus(sessionStatus(rowFacts(session)));
   const { pipeline } = session;
   if (!pipeline || needsYou(row.status) || row.status.id === "setup_failed") return row;
   const tabs = session.tabs ?? [];
-  const activeTurn = tabs.some((tab) => tab.status === "in_progress")
-    && !tabs.some((tab) => tab.status === "waiting");
+  const activeTurn = tabs.some((tab) => tabAsks(tab) === "working")
+    && !tabs.some((tab) => tabAsks(tab) === "needs");
   if (activeTurn && pipelineGroup(pipeline) === "needs") return row;
   const { label } = pipelineListHeadline(pipeline);
   return { status: row.status, mark: pipelineMark(pipeline), words: pipeline.pr ? `${label} · PR #${pipeline.pr.number}` : label };
@@ -114,7 +116,8 @@ export const LIVE_STATUS_FILTERS: readonly { id: LiveStatusFilter; label: string
 
 export const LIVE_STATUS_SECTION_PREFIX = "live-status:";
 
-const LIVE_ACTIVITY_GROUP: Record<AgentActivity, "needs_attention" | "running"> = {
+// A failed turn nobody has looked at is an unread one, as on the desktop.
+const LIVE_ACTIVITY_GROUP: Partial<Record<AgentActivity, "needs_attention" | "running">> = {
   needs_permission: "needs_attention",
   needs_answer: "needs_attention",
   review_plan: "needs_attention",
@@ -131,15 +134,15 @@ const LIVE_ACTIVITY_GROUP: Record<AgentActivity, "needs_attention" | "running"> 
  */
 function liveStatusOfWithUnread(session: SessionSummary, unreadOverride?: boolean): LiveStatusGroup {
   const tabs = session.tabs ?? [];
-  const statusTabs = session.rowStatus?.tabs ?? [];
+  const statusTabs = session.rowStatus ? rowFacts(session).tabs ?? [] : [];
   const pipeline = session.pipeline ? pipelineGroup(session.pipeline) : null;
   let activeTurn = false;
   let running = pipeline === "working";
 
   for (let i = 0; i < tabs.length; i += 1) {
-    const status = tabs[i]!.status;
-    if (status === "waiting") return "needs_attention";
-    if (status === "in_progress") {
+    const asks = tabAsks(tabs[i]!);
+    if (asks === "needs") return "needs_attention";
+    if (asks === "working") {
       activeTurn = true;
       running = true;
     }
@@ -207,9 +210,20 @@ export interface ChatRow {
   aside: boolean;
   /** Manual workflow status (`backlog`..`canceled`), or `null` when absent from older Macs. */
   manualStatus: ManualStatus | null;
+  /** The bot the session works for, with the words that say how; null for any other session. */
+  bot: RowBot | null;
   tabs: TabRow[];
   /** Last activity, in ms; 0 when unknown. */
   time: number;
+}
+
+/** The bot a row names, as the desktop sidebar's mark says it (`useStartedByBot` in `src/components/bots/BotRowMarks.tsx`). */
+export interface RowBot extends SessionBot { label: string }
+
+function rowBot(bot: SessionSummary["bot"]): RowBot | null {
+  const name = typeof bot?.name === "string" ? bot.name.trim() : "";
+  if (!bot || !name) return null;
+  return { ...bot, name, label: bot.chat ? `Chat of ${name}` : `Started by ${name}` };
 }
 
 export interface ProjectGroup { project: string; rows: ChatRow[]; latest: number }
@@ -218,8 +232,8 @@ export const QUICK_CHATS = "Quick chats";
 
 type SummaryTab = SessionSummary["tabs"][number];
 
-/** A conversation the reader has not seen since it finished, or one they marked unread on the Mac (PRO-179). */
-export const tabUnread = (tab: SummaryTab) => !!tab.markedUnread || tab.status === "completed";
+/** A conversation the reader has not seen since it finished or failed, or one they marked unread on the Mac (PRO-179). */
+export const tabUnread = (tab: SummaryTab) => !!tab.markedUnread || tabEndUnread(tab);
 
 export const isQuick = (session: SessionSummary) => session.kind === "quick" || (session.kind == null && session.project === QUICK_CHATS);
 const parsedTime = (value?: string) => { const time = value ? Date.parse(value) : NaN; return Number.isFinite(time) ? time : 0; };
@@ -251,13 +265,6 @@ function sessionDisplayTitleForVisible(session: SessionSummary, visibleTabs: Sum
 export function sessionDisplayTitle(session: SessionSummary, fallback = "Untitled chat"): string {
   return sessionDisplayTitleForVisible(session, visibleSessionTabs(session), fallback);
 }
-
-/**
- * The facts the shared rules read for the session, as the Mac decided them.
- * An older Mac sends none: the tabs' own lifecycle stands in, which the rules
- * read the same way (a waiting tab with no activity needs the person).
- */
-const statusInput = (session: SessionSummary): SessionStatusInput => session.rowStatus ?? session;
 
 /**
  * A tab alone: only its agent's state, as the rules read one tab with nothing
@@ -319,14 +326,14 @@ export function visibleSessionTabs(
 /** The ids of the sessions that are put aside now, with those that they started. */
 export function sessionsAside(sessions: readonly SessionSummary[], now: number): ReadonlySet<string> {
   const families = asideFamilies(sessions, (session) => session.parentId);
-  return readAside(families, now, statusInput, (session) => (session.pipeline ? { group: pipelineGroup(session.pipeline) } : null)).aside;
+  return readAside(families, now, (session) => rowFacts(session, now), (session) => (session.pipeline ? { group: pipelineGroup(session.pipeline) } : null)).aside;
 }
 
 function chatRow(session: SessionSummary, aside: boolean): ChatRow {
   const status = sessionRowStatus(session);
   const allTabs = session.tabs;
   const visibleTabs = hasSwarmWorkerTab(session) ? visibleSessionTabs(session) : allTabs;
-  const sent = session.rowStatus?.tabs;
+  const sent = rowFacts(session).tabs;
   const hasSent = !!sent && sent.length === allTabs.length;
   const sameTabs = visibleTabs.length === allTabs.length;
   const factById = hasSent && !sameTabs ? new Map(allTabs.map((tab, index) => [tab.id, sent[index]])) : null;
@@ -381,6 +388,7 @@ function chatRow(session: SessionSummary, aside: boolean): ChatRow {
     archived: session.archived === true,
     aside,
     manualStatus: session.manualStatus != null ? normalizeManualStatus(session.manualStatus) : null,
+    bot: rowBot(session.bot),
     tabs,
     time: sessionTime,
   };
@@ -388,7 +396,7 @@ function chatRow(session: SessionSummary, aside: boolean): ChatRow {
 
 function matches(session: SessionSummary, words: string[]): boolean {
   if (!words.length) return true;
-  const value = [session.title, session.branch, session.project, session.worktree, session.issueRef, session.lastPrompt, session.lastReply,
+  const value = [session.title, session.branch, session.project, session.worktree, session.issueRef, session.bot?.name, session.lastPrompt, session.lastReply,
     ...session.tabs.map((tab) => conversationLabel(tab, session.tabs))].join(" ").toLowerCase();
   return words.every((word) => value.includes(word));
 }
@@ -753,7 +761,7 @@ export function branchChats(session: SessionSummary, options?: { selectedTabId?:
       id: tab.id,
       name: own ? title : conversationLabel(tab, visible),
       harness: tab.harness,
-      state: tab.status === "waiting" ? "needs" : tab.status === "in_progress" ? "working" : "done",
+      state: tabAsks(tab),
       unread: tabUnread(tab),
     };
   });

@@ -26,6 +26,31 @@ pub mod pty;
 pub mod rollout;
 pub mod stdio;
 
+/// The Codex that lately left a question unanswered. A question asked ahead of
+/// admission, for which every other tab waits, is not asked again under it.
+pub(crate) struct Silent(std::sync::Mutex<Option<(std::path::PathBuf, std::time::Instant)>>);
+
+impl Silent {
+    /// Long enough to be given admission, short enough that a Codex which has recovered is asked again.
+    const LATELY: std::time::Duration = std::time::Duration::from_secs(15);
+
+    pub(crate) const fn new() -> Self { Self(std::sync::Mutex::new(None)) }
+
+    /// `program` was asked: whether it left the question unanswered.
+    pub(crate) fn note(&self, program: &std::path::Path, silent: bool) {
+        let mut last = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if silent {
+            *last = Some((program.into(), std::time::Instant::now()));
+        } else if last.as_ref().is_some_and(|(who, _)| who == program) {
+            *last = None;
+        }
+    }
+
+    pub(crate) fn lately(&self, program: &std::path::Path) -> bool {
+        self.0.lock().unwrap_or_else(|error| error.into_inner()).as_ref().is_some_and(|(who, at)| who == program && at.elapsed() < Self::LATELY)
+    }
+}
+
 /// Our permission modes onto Codex's two knobs.
 ///
 /// `-a` takes only `on-request` or `never` in codex-cli 0.152 — the older
@@ -93,6 +118,21 @@ pub fn asks_every_tool(mode: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A question left unanswered counts for its own program only, and no longer once that one has answered.
+    #[test]
+    fn a_codex_is_silent_until_it_answers() {
+        let (silent, one, other) = (Silent::new(), std::path::Path::new("/one/codex"), std::path::Path::new("/other/codex"));
+        assert!(!silent.lately(one));
+        silent.note(one, true);
+        assert!(silent.lately(one) && !silent.lately(other));
+        silent.note(other, false);
+        assert!(silent.lately(one), "another program's answer is not its own");
+        silent.note(one, false);
+        assert!(!silent.lately(one));
+        *silent.0.lock().unwrap() = std::time::Instant::now().checked_sub(Silent::LATELY).map(|at| (one.into(), at));
+        assert!(!silent.lately(one), "asked again after a while");
+    }
 
     #[test]
     fn the_stance_never_names_a_policy_the_cli_would_refuse() {

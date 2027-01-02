@@ -103,11 +103,14 @@ import { actionReports, inputOf, RecoveryReports, reporterFor, useExposure, type
 import { contextMaxForUsage, type FileRef, type ImageRef, type RecoveryKind } from "@/types/events";
 import { RecoveryBanner } from "./RecoveryBanner";
 import { otherCodeNotice } from "@/lib/recovery";
-import { CutOffTurnNotice } from "./CutOffTurnNotice";
+import { CutOffTurnNotice, GoesOnSoonNotice } from "./CutOffTurnNotice";
+import { ProgressLine } from "@/components/chat/ProgressLine";
+import { offersContinue } from "@terminalx/portable/progress";
+import { useSessionProgress } from "@/lib/sessionProgress";
 import { noteSecretApproved } from "@/lib/secretApprovals";
 import { CodexProjectNotice } from "./CodexProjectNotice";
 import { UnsavedChatNotice } from "./UnsavedChatNotice";
-import { isAutoResumePending, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
+import { isAutoResumePending, timerCard, useGoesOnSoon, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
 import { switchTarget, useOrgLoginOwner, type OrgLimit } from "./OrgUsageLimitCard";
 import { getAccount, useAccount } from "@/lib/account";
 import { cloudSessionWebUrl } from "@/lib/cloudWorkspaceLinks";
@@ -2324,7 +2327,7 @@ export function TabView({
       setInlineSignIn(null);
     },
   } : null;
-  const localAutoResumeState = useSessionAutoResume(backend.logSessionId, tab.id, local);
+  const localAutoResumeState = useSessionAutoResume(backend.logSessionId, tab.id, local, tab.goesOnAt ?? null);
   const recoveryRef = useRef(recovery);
   recoveryRef.current = recovery;
   const remoteAutoResumeCanFire = !local && !readOnly && backend.caps.write && !gate?.blocked;
@@ -2419,13 +2422,20 @@ export function TabView({
             note: "Ask an admin to sign in to Antigravity",
           }
       : undefined;
-  // A restart cut the turn off here, and the session goes on with it by itself, or no longer does.
-  const restartedTurn = local && !readOnly && !recovery && tab.status === "idle" && !transcript.pendingAsks.length && backend.caps.write
-    && autoResumeControl?.entry.cutOff?.cause === "restarted" && !!lastTurn && Date.parse(lastTurn.ts) <= autoResumeControl.entry.armedAtMs // Not one that somebody began since.
-    && (["armed", "snoozed", "dispatching", "exhausted"].includes(autoResumeControl.entry.status)
-      // Restarted once more before it went on: only the person says whether it still should.
-      || autoResumeControl.entry.cancelReason === "restart_requires_confirmation"
-      || autoResumeControl.entry.cancelReason === "all_stopped");
+  // The turn was cut off here, and the session goes on with it by itself, or no longer does.
+  const cutOffTurn = local && !readOnly && tab.status !== "in_progress" && !transcript.pendingAsks.length && backend.caps.write
+    && !!autoResumeControl && timerCard(autoResumeControl.entry, recovery) === "notice"
+    && (!lastTurn || Date.parse(lastTurn.ts) <= autoResumeControl.entry.armedAtMs); // Not one that somebody began since.
+  // No timer says so, as where the chat never had one: the runtime noted with the tab that the warning of a lost connection
+  // is a restart's. Then the chat says what Home says of it.
+  const cutOffByARestart = local && !readOnly && !transcript.pendingAsks.length && backend.caps.write
+    && recovery === "disconnected" && tab.status === "waiting" && tab.cutOffByRestart === true;
+  // A message nobody wrote is about to be sent: that comes before anything else this place could say.
+  const aboutToGoOn = cutOffTurn && (isAutoResumePending(autoResumeControl.entry) || autoResumeControl.entry.status === "dispatching");
+  // On another computer the timer is out of reach: only that it runs is known. The time may be one left from before the
+  // chat went on, so a turn begun since, or one that ended well, says nothing of it.
+  const soonThere = useGoesOnSoon(local ? null : tab.goesOnAt) && !local && !readOnly && tab.status !== "in_progress" && !recovery && !transcript.pendingAsks.length
+    && (!lastTurn || (Date.parse(lastTurn.ts) < tab.goesOnAt! && lastTurn.completed?.status !== "ok"));
   const failureSignIn = signInAgent
     ? {
         label: "Sign in & retry",
@@ -2459,7 +2469,13 @@ export function TabView({
       onBack: () => selectSessionTab(backend.key, { kind: "agent", id: origTab.id }),
     };
   }, [handoffOriginMeta, session.tabs, tab.id, backend.key]);
-  const recoveryBanner = (placement: "top" | "composer") => terminalPrompt ? (placement === "top" ? null :
+  const cutOffNotice = (placement: "top" | "composer") => (
+    <div className={cn("mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 max-[900px]:px-4", placement === "top" && "pt-2")}>
+      {soonThere ? <GoesOnSoonNotice busy={recovering || !backend.caps.write} onStop={() => stop("banner")} />
+        : <CutOffTurnNotice busy={recovering} onContinue={() => void sendContinue()} automatic={cutOffTurn ? autoResumeControl : null} />}
+    </div>
+  );
+  const recoveryBanner = (placement: "top" | "composer") => aboutToGoOn || soonThere ? cutOffNotice(placement) : terminalPrompt ? (placement === "top" ? null :
     <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2">
       <TerminalPromptCard prompt={terminalPrompt} agent={cloudAgentLabel(tab.harness)}
         busy={recovering || answering || !backend.caps.write} blockedReason={backend.approveBlockedReason ?? null}
@@ -2467,11 +2483,7 @@ export function TabView({
         onOpenTerminal={ptyFirst ? () => void enterTerminalView(session, tab) : undefined}
         aside={<Button size="sm" variant="ghost" className="text-muted-foreground" disabled={recovering || !backend.caps.write} onClick={() => stop("banner")}>Stop session</Button>} />
     </div>
-  ) : placement === "composer" && (mayContinueCutOff || restartedTurn) ? (
-    <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 max-[900px]:px-4">
-      <CutOffTurnNotice busy={recovering} onContinue={() => void sendContinue()} automatic={restartedTurn ? autoResumeControl : null} />
-    </div>
-  ) : (placement === "composer" && (asksInChat || failureCardHandlesRecovery) ? null :
+  ) : cutOffTurn || cutOffByARestart || (placement === "composer" && mayContinueCutOff) ? cutOffNotice(placement) : (placement === "composer" && (asksInChat || failureCardHandlesRecovery) ? null :
     <RecoveryBanner placement={placement} transcriptFailure={placement === "composer" ? failureInChat : undefined} kind={recovery} limit={transcript.rateLimit ?? null} waiting={waitingShown} native={tab.transport === "experimentalCodexStdio" || tab.transport === "structuredStdio"} asks={transcript.pendingAsks} busy={recovering || !backend.caps.write} answering={answering || deciding} answerBlockedReason={backend.approveBlockedReason ?? null}
         models={models.filter(m => m.id !== tab.model && !m.upgrade)} onOpenModels={refreshPickerModels} onPermission={answerPermission} onQuestions={answerQuestions}
         onPressed={actions.pressedWith}
@@ -3028,6 +3040,11 @@ export function TabView({
     void loadAllOlderTabEvents(backend.logSessionId, tab.id);
   }, [backend.logSessionId, tab.id]);
 
+  const progress = useSessionProgress({ transcript, session, tab, working, local, enabled: active && !readOnly && !optimistic, client: backend.modelClient });
+  // The agent ended its turn with steps of its own still open. It never goes on after an end by itself: a person asks for it.
+  const continueOpenSteps = offersContinue(progress, transcript) && !recovery && tab.status !== "in_progress" && tab.status !== "waiting"
+    && backend.caps.write && !gate?.blocked && !mayContinueCutOff && !cutOffTurn && !heldQueue.items.length;
+
   const chat = (
     <RecoveryReports.Provider value={reporter}>
     <StreamingChat
@@ -3042,6 +3059,7 @@ export function TabView({
       checkpointTabId={(turnActions || backend.checkpoints) && !readOnly ? tab.id : undefined}
       checkpoints={turnActions?.checkpoints ?? backend.checkpoints}
       transcript={chatTranscript}
+      stepsInLine={!!progress?.steps.length && !progress.scope}
       active={active}
       takesKeys={focused && active && !continuationOpen && !terminalMode}
       askDetail
@@ -3096,7 +3114,8 @@ export function TabView({
       onRetryInNewChat={onRetryInNewChat}
       onContinueInNewChat={!readOnly && !viewing && !gate?.blocked && (local ? mayHandOff : Boolean(handoff)) && continueElsewhere ? handleContinueElsewhere : undefined}
       signIn={failureSignIn}
-      autoResume={autoResumeControl}
+      // Only a timer that no card above the composer shows.
+      autoResume={autoResumeControl?.entry.cutOff || timerCard(autoResumeControl?.entry, recovery) ? null : autoResumeControl}
       backToOriginalAgent={backToOriginalAgent}
       onCompact={!readOnly && backend.caps.write && !gate?.blocked ? handleCompact : undefined}
       onSendAgain={backend.resendMessage && !gate?.blocked ? sendAgain : undefined}
@@ -3163,6 +3182,9 @@ export function TabView({
         <>
         <AccountSwitchNote tabId={tab.id} reportedModel={transcript.model} modelName={(id) => modelLabel(tab.harness, id)} />
         {recovery !== "signed_out" && <AccountGoneNotice gone={accountSwitch.gone} targets={tab.providerSessionId ? accountSwitch.targets : []} switching={accountSwitch.switching} error={accountSwitch.error} onSwitch={(account) => void accountSwitch.switchTo(account)} />}
+        <ProgressLine key={tab.id} progress={progress} tabId={tab.id} action={continueOpenSteps && (
+          <Button size="xs" variant="outline" disabled={recovering} title={'Send "continue" to the agent in this conversation'} onClick={(e) => { actions.pressedWith(inputOf(e)); void sendContinue("chat"); }}>Continue</Button>
+        )} />
         {composerBanners}
         {local && !readOnly && tab.harness === "codex" && (
           <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 empty:hidden max-[900px]:px-4">

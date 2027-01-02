@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose, Engine as _};
+use std::time::Duration;
+
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -351,6 +353,11 @@ struct NotificationBroadcast {
 pub(crate) type OfflinePushTargetChecker =
     Arc<dyn Fn(&[String], &super::cloud_push::CloudPushEvent) -> bool + Send + Sync>;
 
+/// How long after a turn lost its connection it is known whether the chat goes on by itself.
+const UNTIL_KNOWN: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(3) };
+/// How often it is looked whether it did.
+const LOOK_AGAIN: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(2) };
+
 pub(crate) struct MobileRuntime {
     sink: OnceLock<Arc<dyn EventSink>>,
     clients: Mutex<HashMap<String, MobileClient>>,
@@ -365,6 +372,8 @@ pub(crate) struct MobileRuntime {
     asked: Mutex<VecDeque<(String, String)>>,
     /// What each tab's turn has met since it began, by `session/tab`.
     turns: Mutex<HashMap<String, TurnNotes>>,
+    /// Lost connections not told yet, by number: see [`Self::hold`].
+    held: Mutex<HashMap<u64, MobileNotification>>,
     /// Pipeline news already sent, by `engine::PhoneNotice::key`. Held in
     /// memory only: news from before `started` is not sent at all, as an
     /// earlier run of the app may have sent it.
@@ -423,6 +432,7 @@ impl MobileRuntime {
             notification_seq: std::sync::atomic::AtomicU64::new(0),
             asked: Mutex::new(VecDeque::new()),
             turns: Mutex::new(HashMap::new()),
+            held: Mutex::new(HashMap::new()),
             pipeline_notices: Mutex::new(VecDeque::new()),
             bot_notices: Mutex::new(VecDeque::new()),
             run_notices: Mutex::new(VecDeque::new()),
@@ -709,14 +719,65 @@ impl MobileRuntime {
         self.invalidate(super::Invalidation::Capabilities);
     }
 
-    pub(crate) fn capture_agent_event(&self, manager: &PhoneHost, payload: &str) {
+    pub(crate) fn capture_agent_event(manager: &Arc<PhoneHost>, payload: &str) {
+        let this = &manager.mobile;
         let Ok(event) = serde_json::from_str::<AgentEvent>(payload) else { return };
         // Live transcript events are streamed per subscribed tab via `session.subscribe`;
         // broadcasting unsubscribed `session.event` frames floods every phone's bounded
         // `OUTBOUND_QUEUE` under streaming load and triggers `Fault::FellBehind`.
-        self.broadcast_sessions_changed();
-        let Some(notification) = self.agent_notification(&event, || index::get(&event.session_id).ok().map(|session| (session.title, session.cwd))) else { return };
-        self.publish(manager.sink().map(|sink| &**sink), notification);
+        this.broadcast_sessions_changed();
+        let Some(notification) = this.agent_notification(&event, || index::get(&event.session_id).ok().map(|session| (session.title, session.cwd))) else { return };
+        if notification.kind == NoticeKind::Failed && crate::session_recovery::cut_off::connection_lost(&event.payload) {
+            return Self::hold(manager, event.session_id, event.tab_id, notification);
+        }
+        this.publish(manager.sink().map(|sink| &**sink), notification);
+    }
+
+    /// Keep back that a turn lost its connection: the chat may go on by itself
+    /// in a moment, and then nobody has to come. When it does is known just
+    /// after the turn ended. Sent when it does not, when it gives up, and when
+    /// that cannot be told: rather one notice too many than none.
+    fn hold(manager: &Arc<PhoneHost>, session_id: String, tab_id: String, notification: MobileNotification) {
+        let seq = notification.seq;
+        manager.mobile.held.lock().unwrap().insert(seq, notification);
+        let host = Arc::downgrade(manager);
+        let watch = move || {
+            let mut goes_on = false;
+            std::thread::sleep(UNTIL_KNOWN);
+            loop {
+                let Some(host) = host.upgrade() else { return };
+                let tab = index::get(&session_id).ok().and_then(|session| session.tab(&tab_id).cloned());
+                match tab {
+                    Some(tab) if tab.goes_on_by_itself(Utc::now().timestamp_millis()) => goes_on = true,
+                    // It went on, or a person took it up.
+                    Some(tab) if goes_on && tab.status != crate::store::index::TabStatus::Waiting => {
+                        host.mobile.held.lock().unwrap().remove(&seq);
+                        return;
+                    }
+                    _ => return host.mobile.release(&host, Some(seq)),
+                }
+                drop(host);
+                std::thread::sleep(LOOK_AGAIN);
+            }
+        };
+        if let Err(error) = std::thread::Builder::new().name("phone-held-notice".into()).spawn(watch) {
+            log::warn!("hold a notice for the phone: {error}");
+            manager.mobile.release(manager, Some(seq));
+        }
+    }
+
+    /// Send what is held: the one numbered `seq`, or all of it when the host ends.
+    pub(crate) fn release(&self, manager: &PhoneHost, seq: Option<u64>) {
+        let mut held: Vec<MobileNotification> = {
+            let mut held = self.held.lock().unwrap();
+            match seq { Some(seq) => held.remove(&seq).into_iter().collect(), None => std::mem::take(&mut *held).into_values().collect() }
+        };
+        held.sort_by_key(|notification| notification.seq);
+        for mut notification in held {
+            // Numbered as it is sent, so a phone that saw later ones does not miss it.
+            notification.seq = self.next_seq();
+            self.publish(manager.sink().map(|sink| &**sink), notification);
+        }
     }
 
     fn next_seq(&self) -> u64 {
@@ -2508,6 +2569,7 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
     let ranks = pinned_ranks(&live, &index::sidebar_order()?);
     // Where each session's own pipeline stands; older phones ignore it.
     let mut pipelines = super::phase2_issues_pipeline::pipelines_by_author();
+    let bots = crate::bots::phone::row_bots();
     // Soonest active bot check-in per session (sanitized, without internal prompt).
     let mut checkins_by_session: HashMap<String, Value> = HashMap::new();
     if let Ok(pending_checkins) = crate::bots::checkins::list(None, None, false) {
@@ -2537,6 +2599,9 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
         // sessions use `session.title`, while single-tab sessions prefer the tab's title
         // when present so desktop and mobile always show the same session title.
         let own_title = session.title.trim();
+        let bot = crate::bots::phone::row_bot(&bots, &session);
+        let goes_on: Vec<Option<i64>> = session.tabs.iter().map(|tab| tab.goes_on_at()).collect();
+        let failed: Vec<bool> = session.tabs.iter().map(|tab| tab.turn_failed()).collect();
         let display_title = if session.tabs.len() > 1 && !own_title.is_empty() {
             own_title.to_string()
         } else {
@@ -2587,8 +2652,18 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
                 "modified": tab.modified,
             })).collect::<Vec<_>>(),
         });
+        // When a tab that was cut off goes on by itself, so the phone calls nobody for it. Left out otherwise.
+        for (tab, at) in goes_on.into_iter().enumerate() {
+            if let Some(at) = at { row["tabs"][tab]["goesOnAt"] = json!(at); }
+        }
+        // A tab whose last turn failed, until somebody looks: it may still wait, with its warning, and asks nothing.
+        for (tab, _) in failed.into_iter().enumerate().filter(|(_, failed)| *failed) {
+            row["tabs"][tab]["turnFailed"] = json!(true);
+        }
         // Left out, not null, for a session with none: as an older host answers.
         if let Some(pipeline) = pipeline { row["pipeline"] = pipeline; }
+        // The bot it works for, likewise; older phones ignore it.
+        if let Some(bot) = bot { row["bot"] = bot; }
         // The phone's front desk leaves an automation's finished runs out, as the desktop's does.
         if let Some(id) = automation { row["automation"] = json!({ "id": id }); }
         if let Some(checkin) = checkins_by_session.remove(&session.id) { row["checkIn"] = checkin; }
@@ -8832,6 +8907,89 @@ mod tests {
         Payload::RateLimited { status: Some(status.into()), resets_at: None, window: None, message: None }
     }
 
+    /// A turn that lost its connection, told to a host whose tab is left as `tab` says a moment later.
+    fn lost(tab: impl Fn(&mut crate::store::index::TabEntry)) -> (Arc<PhoneHost>, crate::store::TempHome) {
+        let home = crate::store::temp_home();
+        let cwd = crate::store::root().unwrap();
+        index::save(&[session_entry("session", "tab", &cwd, None, None)]).unwrap();
+        let host = Arc::new(PhoneHost::new(|| 0));
+        let ended = Payload::TurnCompleted { status: TurnStatus::Error, final_text: None, usage: None, duration_ms: None, head: None, auth_failed: false, detail: Some("API Error: Connection error.".into()) };
+        MobileRuntime::capture_agent_event(&host, &serde_json::to_string(&event(1, ended)).unwrap());
+        assert!(sent(&host).is_empty(), "held until it is known whether it goes on");
+        leave(tab);
+        (host, home)
+    }
+
+    fn leave(tab: impl Fn(&mut crate::store::index::TabEntry)) {
+        index::update_tab("session", "tab", |entry| { tab(entry); Ok(()) }).unwrap();
+    }
+
+    fn sent(host: &PhoneHost) -> Vec<NoticeKind> { host.mobile.notifications.lock().unwrap().iter().map(|notification| notification.kind).collect() }
+
+    fn becomes(host: &PhoneHost, expected: &[NoticeKind], why: &str) {
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while sent(host) != expected && std::time::Instant::now() < until { std::thread::sleep(Duration::from_millis(20)); }
+        assert_eq!(sent(host), expected, "{why}");
+    }
+
+    fn goes_on(tab: &mut crate::store::index::TabEntry) {
+        tab.status = crate::store::index::TabStatus::Waiting;
+        tab.set_goes_on_at(Some(Utc::now().timestamp_millis() + 60_000));
+    }
+
+    #[test]
+    fn a_phone_is_not_called_for_a_chat_that_goes_on_by_itself() {
+        use crate::store::index::TabStatus;
+        let (host, _home) = lost(goes_on);
+        std::thread::sleep(UNTIL_KNOWN * 3);
+        assert!(sent(&host).is_empty(), "it goes on");
+        leave(|tab| { tab.status = TabStatus::InProgress; tab.set_goes_on_at(None); });
+        std::thread::sleep(LOOK_AGAIN * 6);
+        assert!(sent(&host).is_empty(), "it went on");
+        assert!(host.mobile.held.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_phone_is_called_when_nothing_goes_on_or_nobody_can_say() {
+        use crate::store::index::TabStatus;
+        let (host, _home) = lost(|tab| tab.status = TabStatus::Waiting);
+        becomes(&host, &[NoticeKind::Failed], "nothing goes on");
+        drop(_home);
+        let (host, _home) = lost(goes_on);
+        std::thread::sleep(UNTIL_KNOWN * 2);
+        leave(|tab| tab.set_goes_on_at(None));
+        becomes(&host, &[NoticeKind::Failed], "it gave up, or was told not to go on");
+        drop(_home);
+        let (host, _home) = lost(|tab| { goes_on(tab); tab.set_goes_on_at(Some(1)); });
+        becomes(&host, &[NoticeKind::Failed], "its time has long passed");
+        drop(_home);
+        let (host, _home) = lost(|_| {});
+        index::save(&[]).unwrap();
+        becomes(&host, &[NoticeKind::Failed], "the tab is not there to be asked");
+    }
+
+    #[test]
+    fn what_is_held_is_sent_when_the_host_ends_and_a_phone_that_saw_later_ones_gets_it() {
+        let (host, _home) = lost(goes_on);
+        MobileRuntime::capture_agent_event(&host, &serde_json::to_string(&event(2, asked("q", vec![question("Which?", &["A"], false)]))).unwrap());
+        assert_eq!(sent(&host), [NoticeKind::Question], "a question is never held");
+        let seen = host.mobile.notifications.lock().unwrap().back().unwrap().seq;
+        host.mobile.release(&host, None);
+        assert_eq!(sent(&host), [NoticeKind::Question, NoticeKind::Failed]);
+        let missed = host.mobile.missed_notifications(Some(host.mobile.notification_epoch.as_str()), seen, None);
+        assert_eq!(missed.iter().map(|notification| notification.kind).collect::<Vec<_>>(), [NoticeKind::Failed]);
+        std::thread::sleep(UNTIL_KNOWN * 2);
+        assert_eq!(sent(&host).len(), 2, "once");
+    }
+
+    #[test]
+    fn a_turn_that_failed_otherwise_is_told_at_once() {
+        let _home = crate::store::temp_home();
+        let host = Arc::new(PhoneHost::new(|| 0));
+        MobileRuntime::capture_agent_event(&host, &serde_json::to_string(&event(1, ended(TurnStatus::Error, Some("boom"), false))).unwrap());
+        assert_eq!(sent(&host), [NoticeKind::Failed]);
+    }
+
     fn goal(status: crate::events::GoalStatus) -> Payload {
         Payload::GoalUpdated { goal: crate::events::Goal { objective: "Ship".into(), status, token_budget: None, tokens_used: 1 } }
     }
@@ -9902,6 +10060,77 @@ mod tests {
         // One an older build stored as waiting although it had gone on is at work.
         standing("merge", true);
         assert_eq!(row("s-author")["pipeline"]["state"], "working");
+    }
+
+    /// A tab that goes on by itself says when, for the phone to call nobody meanwhile; any other says nothing of it.
+    #[test]
+    fn a_session_row_says_when_a_tab_goes_on_by_itself() {
+        let _home = store::temp_home();
+        let folder = tempfile::tempdir().unwrap();
+        let mut cut_off = session_entry("cut-off", "t-1", folder.path(), None, None);
+        cut_off.tabs[0].unknown.insert("goesOnAt".into(), json!(1_798_636_800_000_i64));
+        index::save(&[cut_off, session_entry("plain", "t-2", folder.path(), None, None)]).unwrap();
+        let list = summaries_with_row_statuses_filtered(Value::Null, false).unwrap();
+        let tab = |id: &str| list["sessions"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()["tabs"][0].clone();
+        assert_eq!(tab("cut-off")["goesOnAt"], 1_798_636_800_000_i64);
+        assert!(tab("plain").get("goesOnAt").is_none(), "an older phone is sent nothing new");
+    }
+
+    /// A tab whose last turn failed says so beside either status it may be left in, and no longer once it was read.
+    #[test]
+    fn a_session_row_says_which_tab_ended_in_an_error() {
+        use crate::store::index::TabStatus;
+        let _home = store::temp_home();
+        let folder = tempfile::tempdir().unwrap();
+        let entry = |id: &str, status: TabStatus| {
+            let mut entry = session_entry(id, &format!("{id}-t"), folder.path(), None, None);
+            entry.tabs[0].status = status;
+            entry.tabs[0].set_turn_failed(id != "asks");
+            entry
+        };
+        index::save(&[entry("waits", TabStatus::Waiting), entry("ended", TabStatus::Completed), entry("asks", TabStatus::Waiting), entry("idle", TabStatus::Idle)]).unwrap();
+        let failed = |id: &str| {
+            let list = summaries_with_row_statuses_filtered(Value::Null, false).unwrap();
+            list["sessions"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()["tabs"][0].get("turnFailed").cloned()
+        };
+        assert_eq!((failed("waits"), failed("ended")), (Some(json!(true)), Some(json!(true))));
+        assert_eq!((failed("asks"), failed("idle")), (None, None), "left out, as an older host answers");
+        index::set_tabs_unread(&[index::UnreadTab { session_id: "waits".into(), tab_id: "waits-t".into() }], false).unwrap();
+        assert_eq!(failed("waits"), None);
+    }
+
+    /// A row names the bot its session works for, to a phone that is given that bot in its list of bots: none while
+    /// Bots is off or once the bot is gone, and never a field an older phone would not know what to do with.
+    #[test]
+    #[cfg_attr(windows, ignore = "Bots are off on Windows")]
+    fn a_session_row_names_the_bot_it_works_for() {
+        let _home = store::temp_home();
+        let bots = |on: bool| {
+            let mut settings = store::settings::load();
+            settings.experimental.bots = on;
+            store::settings::save(&settings).unwrap();
+        };
+        bots(true);
+        let sink = crate::sink::BroadcastSink::new(16);
+        let atlas = crate::bots::create(&sink, "cto", "Atlas").unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let entry = |id: &str, key: &str, bot: &str| {
+            let mut entry = session_entry(id, &format!("{id}-t"), folder.path(), None, None);
+            if !key.is_empty() { entry.unknown.insert(key.into(), json!({"id": bot})); }
+            entry
+        };
+        index::save(&[entry("started", "botStarted", &atlas.id), entry("chat", "bot", &atlas.id), entry("gone", "botStarted", "no-such-bot"), entry("plain", "", "")]).unwrap();
+        let row = |id: &str| {
+            let list = summaries_with_row_statuses_filtered(Value::Null, false).unwrap();
+            list["sessions"].as_array().unwrap().iter().find(|row| row["id"] == id).cloned().unwrap()
+        };
+        assert_eq!(row("started")["bot"], json!({"id": atlas.id, "name": "Atlas", "roleTemplateId": "cto", "chat": false}));
+        assert_eq!(row("chat")["bot"]["chat"], true);
+        for id in ["gone", "plain"] {
+            assert!(row(id).get("bot").is_none(), "{id}");
+        }
+        bots(false);
+        assert!(row("started").get("bot").is_none(), "a phone is told of no bot while Bots is off");
     }
 
     #[test]

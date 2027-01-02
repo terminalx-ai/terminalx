@@ -731,7 +731,7 @@ impl PtyInput {
     fn write(&self, terminals: &crate::pty::Terminals, manager: Option<&SessionManager>, pane: &str) -> anyhow::Result<bool> {
         let write = || terminals.write_remote(pane, &self.data, &self.privacy, self.collaboration.as_ref(), self.pid);
         match manager {
-            Some(manager) => manager.with_raw_terminal_input(pane, write),
+            Some(manager) => manager.with_raw_terminal_input(pane, &self.data, write),
             None => write(),
         }
     }

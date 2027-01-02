@@ -1764,6 +1764,21 @@ pub fn interrupted_tabs(root: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The workspace's members, for the turns that go on by themselves. Before
+/// they are listed, and under a collaboration policy, which admits each
+/// message by itself, nobody's does.
+pub struct Members(pub std::sync::Weak<CloudAgents>);
+
+impl crate::session_recovery::owner::MemberRights for Members {
+    fn known(&self) -> bool { self.0.upgrade().is_some_and(|agents| agents.collab.get().is_some_and(|collab| collab.known())) }
+
+    fn may_drive(&self, user: &str, tab: &str) -> bool {
+        let Some(agents) = self.0.upgrade() else { return false };
+        agents.collab.get().is_some_and(|collab| collab.known() && !collab.runtime_policy.is_v2()
+            && collab.access_of(Some(user)).can_drive() && collab.held_by_other(tab, user, now_ms(), false).is_none())
+    }
+}
+
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|elapsed| elapsed.as_millis() as u64).unwrap_or(0)
 }

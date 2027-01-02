@@ -31,6 +31,7 @@ import { formatSpendUsd, validateQuietHours } from "@mobile/data/use-bots-manage
 import { Button, Card } from "@mobile/ui/primitives";
 import { useTheme } from "@mobile/ui/theme";
 import { BotToggleSwitch, MONO_FONT } from "./BotToggleSwitch";
+import { runsOnLabel } from "./helpers";
 
 export interface MoveTargetOption {
   destination: string;
@@ -760,7 +761,7 @@ export function BotSettingsPanel({
                     Move bot to another host
                   </Text>
                   <Text style={[styles.rowSub, { color: palette.muted }]}>
-                    {`Currently on ${bot.runsOn}`}
+                    {`Currently on ${runsOnLabel(bot.runsOn, moveTargets)}`}
                   </Text>
                 </View>
               </View>

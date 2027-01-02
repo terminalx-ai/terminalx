@@ -32,6 +32,7 @@ use crate::sink::EventSink;
 #[cfg(feature = "desktop")]
 pub mod commands;
 pub mod cut_off;
+pub mod owner;
 
 #[cfg(test)]
 mod cut_off_tests;
@@ -168,12 +169,18 @@ struct PersistedState {
     /// The turns that run now and that the owner of this computer started, each with its message.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     own_turns: HashMap<String, u64>,
+    /// The turns that run now and that somebody else may have asked for, each
+    /// with who. Apart from `own_turns`, whose shape older versions read, and
+    /// each read by itself: one that says nothing readable is left to a person.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    other_turns: HashMap<String, serde_json::Value>,
 }
 
 /// Runtime callback that actually sends the auto-resume prompt to a tab or Swarm worker.
 pub trait AutoResumeDispatcher: Send + Sync + 'static {
     fn dispatch_auto_resume(&self, entry: &AutoResumeEntry, prompt: &str) -> Result<()>;
-    /// A timer changed. Called with locks held: it must not wait for any.
+    /// The tab's timer was set, moved, taken away or used: [`AutoResumeWorker::goes_on_at`] may say something else.
+    /// Called with no lock of the worker held, and maybe with the tab's own: it must not wait for a tab.
     fn timer_changed(&self, _entry: &AutoResumeEntry) {}
 
     /// The timer of a turn that was cut off was set, or came to an end: `entry` says how. Called
@@ -262,7 +269,26 @@ pub fn parse_reset_timestamp_from_text(text: &str, now_ms: i64) -> Option<i64> {
         }
     }
 
-    None
+    clock_reset(text, now_ms)
+}
+
+/// The time Codex names in words when a plan's limit is reached: "try again at 8:18 PM", or, on another day, "try again
+/// at Dec 31st, 2026 8:18 PM", by this computer's clock. It leaves the seconds out, so the end of that minute is meant.
+fn clock_reset(text: &str, now_ms: i64) -> Option<i64> {
+    use chrono::{Local, NaiveDate, TimeZone};
+    static CLOCK_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let clock = CLOCK_RE.get_or_init(|| {
+        Regex::new(r"(?i)\btry again at (?:([a-z]{3}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}):(\d{2})\s([ap])m\b").expect("valid clock regex")
+    });
+    let said = clock.captures(text)?;
+    let hour: u32 = said[4].parse().ok().filter(|hour| (1..=12).contains(hour))?;
+    let afternoon = said[6].eq_ignore_ascii_case("p");
+    let day = match (said.get(1), said.get(2), said.get(3)) {
+        (Some(month), Some(day), Some(year)) => NaiveDate::parse_from_str(&format!("{} {} {}", month.as_str(), day.as_str(), year.as_str()), "%b %d %Y").ok()?,
+        _ => Local.timestamp_millis_opt(now_ms).single()?.date_naive(),
+    };
+    let minute = day.and_hms_opt(hour % 12 + if afternoon { 12 } else { 0 }, said[5].parse().ok()?, 0)?;
+    Some(Local.from_local_datetime(&minute).earliest()?.timestamp_millis() + 60_000)
 }
 
 /// Extract a structured usage-limit / rate-limit reset timestamp from a runtime event payload.
@@ -379,7 +405,9 @@ struct WorkerState {
     tab_invalidation_rev: HashMap<String, u64>,
     /// See [`AutoResumeWorker::note_own_turn`].
     own_turns: HashMap<String, u64>,
-    /// `own_turns` changed since it was written.
+    /// The same, of a person who is not at this computer.
+    other_turns: HashMap<String, owner::OtherTurn>,
+    /// `own_turns` or `other_turns` changed since it was written.
     marks_unsaved: bool,
     /// See [`AutoResumeWorker::deciding`]: how often each tab is being decided on.
     deciding: HashMap<String, usize>,
@@ -399,6 +427,7 @@ impl WorkerState {
             dirty_persist: false,
             tab_invalidation_rev: HashMap::new(),
             own_turns: HashMap::new(),
+            other_turns: HashMap::new(),
             marks_unsaved: false,
             deciding: HashMap::new(),
             left_over: HashSet::new(),
@@ -432,6 +461,7 @@ impl WorkerState {
                 entries,
                 dispatched_ids: self.dispatched_order.iter().cloned().collect(),
                 own_turns: self.own_turns.clone(),
+                other_turns: self.other_turns.iter().filter_map(|(key, turn)| Some((key.clone(), serde_json::to_value(turn).ok()?))).collect(),
             },
         )
     }
@@ -557,7 +587,16 @@ impl AutoResumeWorker {
         self.detach_runtime();
     }
 
+    /// When a turn that was cut off goes on by itself in this tab. Not for a
+    /// usage limit: that takes hours, and the person may want another account.
+    pub fn goes_on_at(&self, session_id: &str, tab_id: &str) -> Option<i64> {
+        let entry = self.get(session_id, tab_id)?;
+        (entry.cut_off.is_some() && (entry.status.is_pending() || entry.status == AutoResumeStatus::Dispatching)).then_some(entry.resume_at_ms)
+    }
+
     fn emit(&self, action: &str, entry: &AutoResumeEntry) {
+        let dispatcher = self.dispatcher.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(dispatcher) = &dispatcher { dispatcher.timer_changed(entry); }
         let sink = self.sink.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(sink) = sink {
             sink.emit(
@@ -568,12 +607,8 @@ impl AutoResumeWorker {
                 },
             );
         }
-        let dispatcher = self.dispatcher.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(dispatcher) = dispatcher {
-            dispatcher.timer_changed(entry);
-            // Cleared after a turn that ended well, it says how an earlier one went.
-            if entry.cut_off.is_some() && action != "cleared" { dispatcher.cut_off_timer(entry); }
-        }
+        // Cleared after a turn that ended well, it says how an earlier one went.
+        if let Some(dispatcher) = dispatcher.filter(|_| entry.cut_off.is_some() && action != "cleared") { dispatcher.cut_off_timer(entry); }
     }
 
     /// Persist `snapshot` only if its revision is strictly newer than the last persisted
@@ -1243,8 +1278,9 @@ fn load_persisted(path: &Path) -> Option<WorkerState> {
     let raw = std::fs::read_to_string(path).ok()?;
     let persisted: PersistedState = serde_json::from_str(&raw).ok()?;
     let mut state = WorkerState::empty();
-    state.left_over = persisted.own_turns.keys().cloned().collect();
     state.own_turns = persisted.own_turns;
+    state.other_turns = persisted.other_turns.into_iter().filter_map(|(key, turn)| Some((key, serde_json::from_value(turn).ok()?))).collect();
+    state.left_over = state.own_turns.keys().chain(state.other_turns.keys()).cloned().collect();
     for id in persisted.dispatched_ids {
         state.record_dispatched_id(&id);
     }

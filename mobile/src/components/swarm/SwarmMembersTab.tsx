@@ -25,6 +25,7 @@ import {
 } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { ModelInfo } from "@terminalx/portable/agentSettings";
+import { tabNeedsPerson } from "@terminalx/portable/goesOn";
 import type {
   RpcMutationResult,
   SanitizedSwarmMember,
@@ -35,6 +36,7 @@ import type {
 import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { Button, EmptyState } from "@mobile/ui/primitives";
 import { useTheme } from "@mobile/ui/theme";
+import { useGoesOnRunOut } from "@mobile/data/use-goes-on";
 import { useApp } from "@mobile/state/AppProvider";
 import { openable, useMemberPlace, worksElsewhere } from "./member-place";
 import { initialsOf, memberStateMeta, shortModelName, toneColors } from "./swarm-format";
@@ -101,10 +103,11 @@ export function SwarmMembersTab({
 
   const placeOf = useMemberPlace(members);
   const { sessions } = useApp();
+  useGoesOnRunOut(sessions);
   // A chat that waits for an answer or an approval, by the desktop's rule. Of one on another machine the computer tells the phone nothing.
   const needsYou = (member: SanitizedSwarmMember) =>
     member.state !== "killed" && member.state !== "stopped" && !worksElsewhere(member) && !!member.tabId &&
-    !!sessions.find((session) => session.id === member.sessionId)?.tabs.some((tab) => tab.id === member.tabId && tab.status === "waiting");
+    !!sessions.find((session) => session.id === member.sessionId)?.tabs.some((tab) => tab.id === member.tabId && tabNeedsPerson(tab));
   const stateOf = (member: SanitizedSwarmMember) => needsYou(member) ? { label: "Needs you", tone: "warning" as const } : memberStateMeta(member.state);
   const { coordinators, workers } = useMemo(() => {
     const coords: SanitizedSwarmMember[] = [];

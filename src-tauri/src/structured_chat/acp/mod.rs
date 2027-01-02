@@ -905,6 +905,29 @@ mod tests {
         assert_eq!(cfg_ev.1, vec!["low", "medium", "high"]);
     }
 
+    /// The agent numbers its requests anew in each process, and the chat remembers every one that was answered.
+    #[test]
+    fn a_request_of_a_new_agent_is_not_the_answered_one_with_its_number() {
+        let mut cfg = sample_cfg(ProviderKind::Antigravity);
+        cfg.permission_mode = Some("manual".into());
+        let frame = json!({
+            "jsonrpc": "2.0", "id": 0, "method": "session/request_permission",
+            "params": { "toolCall": { "toolCallId": "c", "kind": "execute", "title": "Run make" }, "options": [{ "optionId": "yes", "name": "Allow once", "kind": "allow_once" }] }
+        });
+        let ids = [(); 2].map(|()| {
+            let mut proto = AcpProtocol::new(&cfg);
+            let asked = proto.parse_frame(&frame, 1).events.into_iter().find_map(|event| match event {
+                StructuredEvent::RuntimeRequest { request } => Some(request.request_id),
+                _ => None,
+            }).expect("a card");
+            // Handed over to the next runtime, it is still answered by its id, under the agent's number.
+            let mut proto = AcpProtocol::from_snapshot(&cfg, proto.snapshot());
+            assert_eq!(proto.build_permission_response(&asked, &RuntimeRequestResolution::AllowOnce).unwrap()["id"], 0);
+            asked
+        });
+        assert_ne!(ids[0], ids[1]);
+    }
+
     #[test]
     fn antigravity_never_auto_approves_interaction_questions_and_parses_elicitation_forms() {
         let mut cfg = sample_cfg(ProviderKind::Antigravity);
@@ -936,7 +959,7 @@ mod tests {
         let mut ans = HashMap::new();
         ans.insert("interaction_42".into(), "Staging".into());
         let reply = proto
-            .build_permission_response("req-q", &RuntimeRequestResolution::Answers { answers: ans })
+            .build_permission_response(&proto.ask_ids.of(&json!("req-q")), &RuntimeRequestResolution::Answers { answers: ans })
             .unwrap();
         assert_eq!(reply["result"]["outcome"]["optionId"], "opt_staging");
 
@@ -1581,7 +1604,7 @@ mod tests {
         // Answering the permission and completing the first turn flushes the queued prompt
         // AND preserves streamed assistant text in TurnCompleted.final_text.
         let reply = proto
-            .build_permission_response("perm-1", &RuntimeRequestResolution::AllowOnce)
+            .build_permission_response(&proto.ask_ids.of(&json!("perm-1")), &RuntimeRequestResolution::AllowOnce)
             .expect("permission response");
         assert_eq!(reply["id"], "perm-1");
 
@@ -3167,7 +3190,7 @@ mod tests {
         assert!(wire.events.iter().any(|e| matches!(
             e,
             StructuredEvent::RuntimeRequest { request }
-                if request.request_id == "elicit-1" && request.kind == RuntimeRequestKind::Question
+                if request.request_id == proto.ask_ids.of(&json!("elicit-1")) && request.kind == RuntimeRequestKind::Question
         )));
     }
 
@@ -3326,7 +3349,7 @@ mod tests {
         assert!(queued.outbound_frames.is_empty());
 
         // Answering the permission flushes both the permission reply AND the queued prompt.
-        let ans = proto.respond_request_output("perm-idle-1", &RuntimeRequestResolution::AllowOnce);
+        let ans = proto.respond_request_output(&proto.ask_ids.of(&json!("perm-idle-1")), &RuntimeRequestResolution::AllowOnce);
         assert_eq!(ans.outbound_frames.len(), 2);
         assert_eq!(ans.outbound_frames[0]["id"], "perm-idle-1");
         assert_eq!(ans.outbound_frames[1]["method"], "session/prompt");

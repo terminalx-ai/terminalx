@@ -595,6 +595,13 @@ impl Share {
         }) && self.tab_epochs.get(tab).copied().unwrap_or(0) == permit.tab_epoch
     }
 
+    /// Whether `user` can write in `tab` without cutting in: nobody else holds
+    /// it, and no guest's message waits for it.
+    pub fn free_for(&self, tab: &str, user: &str, now: i64) -> bool {
+        self.leases.get(tab).is_none_or(|lease| lease.expires_at <= now || lease.holder.user_id == user)
+            && !self.queue.iter().any(|input| input.tab_id == tab)
+    }
+
     pub fn admit_at_writer(
         &mut self,
         permit: &WritePermit,

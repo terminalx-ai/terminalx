@@ -581,11 +581,11 @@ describe("reconcileAgentEvents indexed lookup parity", () => {
     await pending;
 
     // s1/t1 status updated; s1/t2 reset generation patched + reloaded + status updated.
-    expect(mocks.patchTab).toHaveBeenCalledWith("s1", "t1", { status: "completed" });
+    expect(mocks.patchTab).toHaveBeenCalledWith("s1", "t1", expect.objectContaining({ status: "completed" }));
     expect(mocks.patchTab).toHaveBeenCalledWith("s1", "t2", expect.objectContaining({ resetLogId: "g2" }));
-    expect(mocks.patchTab).toHaveBeenCalledWith("s1", "t2", { status: "waiting" });
+    expect(mocks.patchTab).toHaveBeenCalledWith("s1", "t2", expect.objectContaining({ status: "waiting" }));
     // Concurrent live change on s-live-changed/t3 was preserved (not overwritten with stale "completed").
-    expect(mocks.patchTab).not.toHaveBeenCalledWith("s-live-changed", "t3", { status: "completed" });
+    expect(mocks.patchTab).not.toHaveBeenCalledWith("s-live-changed", "t3", expect.objectContaining({ status: "completed" }));
     // Added/removed sessions did not spuriously patch status.
     expect(mocks.patchTab).not.toHaveBeenCalledWith("s-added", "t-new", expect.anything());
     expect(mocks.patchTab).not.toHaveBeenCalledWith("s-removed", "t-old", expect.anything());

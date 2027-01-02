@@ -1,3 +1,4 @@
+import { goesOnByItself } from "@terminalx/portable/goesOn";
 import type { DashboardSession } from "@terminalx/portable/dashboard";
 import type { PipelineHeadline, PipelineSummary } from "@terminalx/portable/pipelineSummary";
 import type { SessionStatusInput } from "@terminalx/portable/sessionStatus";
@@ -40,7 +41,7 @@ export function overviewTickets<S extends TicketSession>(cards: readonly TicketC
     const own = ticket.sessions.flatMap((id) => byId.get(id) ?? []);
     const over = ticketOver(ticket);
     const asking = over ? null : own.map(askingFor).find((words) => words !== null) ?? null;
-    const working = !asking && own.some((session) => session.tabs.some((tab) => tab.status === "in_progress"));
+    const working = !asking && own.some((session) => session.tabs.some((tab) => tab.status === "in_progress" || goesOnByItself(tab)));
     const quiet = (session: S) => !session.tabs.some((tab) => tab.status === "waiting" || tab.status === "in_progress");
     for (const session of own) if (!over || quiet(session)) folded.add(session.id);
     for (const other of ticket.others) for (const id of other.sessions) if (other.column !== "needs" && byId.has(id) && quiet(byId.get(id)!)) folded.add(id);

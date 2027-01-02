@@ -1846,13 +1846,17 @@ describe("setting a chat aside (W10)", () => {
   const before = "2026-12-30T09:00:00Z";
   const main = () => [...document.querySelectorAll<HTMLElement>("[data-row-sessions]")].filter((row) => !row.closest('[data-testid="set-aside"]')).map((row) => row.dataset.rowSessions);
   const calls = () => mocks.invoke.mock.calls.filter(([command]) => command === "set_session_set_aside").map(([, args]) => args);
-  // Without an answer about the rows nothing is left out of the list.
+  // Without an answer about the rows nothing is left out of the list. Of a chat that asks, the runtime says so.
   beforeEach(() => {
     const base = mocks.invoke.getMockImplementation()!;
-    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => (command === "session_row_statuses" ? {} : base(command, args)));
+    const asking = () => store.getSessions().sessions.filter((one) => one.tabs.some((tab) => tab.status === "waiting"));
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => (command === "session_row_statuses"
+      ? Object.fromEntries(asking().map((one) => [one.id, { tabs: one.tabs.map(({ status }) => ({ status, activity: status === "waiting" ? "needs_answer" : null })) }]))
+      : base(command, args)));
   });
 
   it("leaves the list for a line at its end, comes back when it asks, and stays back once that is answered", async () => {
+    const rows = await import("@/lib/sessionRowStatus");
     await boot([session("aside", "/repos/web", before, { branch: "a" }), session("stays", "/repos/web", before, { branch: "b" })]);
     act(() => store.selectSession(null));
     mount();
@@ -1870,7 +1874,7 @@ describe("setting a chat aside (W10)", () => {
     expect(within(screen.getByTestId("set-aside")).getByRole("button", { name: "Bring back Talk aside" })).toBeTruthy();
 
     // It asks: it is in the list at once, and its mark goes.
-    await act(async () => store.patchTab("aside", "aside-tab", { status: "waiting" }));
+    await act(async () => { store.patchTab("aside", "aside-tab", { status: "waiting" }); rows.refreshSessionRowSoon("aside"); });
     await waitFor(() => expect(main()).toContain("aside"));
     expect(screen.queryByTestId("set-aside")).toBeNull();
     await waitFor(() => expect(calls().at(-1)).toEqual({ sessionId: "aside", aside: false, until: null }));
@@ -1893,6 +1897,7 @@ describe("setting a chat aside (W10)", () => {
   });
 
   it("comes back with a chat it started that asks something", async () => {
+    const rows = await import("@/lib/sessionRowStatus");
     await boot([
       session("lead", "/repos/web", before, { branch: "a", setAside: { until: null, at: before } }),
       session("started", "/repos/web", before, { branch: "b", parent: { sessionId: "lead" } as never }),
@@ -1901,7 +1906,7 @@ describe("setting a chat aside (W10)", () => {
     act(() => store.selectSession(null));
     mount();
     expect(main()).toEqual(["other"]);
-    await act(async () => store.patchTab("started", "started-tab", { status: "waiting" }));
+    await act(async () => { store.patchTab("started", "started-tab", { status: "waiting" }); rows.refreshSessionRowSoon("started"); });
     await waitFor(() => expect(main()).toEqual(expect.arrayContaining(["lead", "started", "other"])));
   });
 

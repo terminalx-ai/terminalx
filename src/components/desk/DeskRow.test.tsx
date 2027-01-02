@@ -14,7 +14,7 @@ const { DeskRow, waitText } = await import("./DeskRow");
 const { resetRequestAnswers } = await import("@/lib/requestAnswers");
 
 const NOW = Date.parse("2026-12-30T12:00:00Z");
-const context = { now: NOW, projectName: () => "shop", machineOf: () => null, placeName: () => "Cloud", summaryOf: () => undefined };
+const context = { now: NOW, botName: () => null, projectName: () => "shop", machineOf: () => null, placeName: () => "Cloud", summaryOf: () => undefined };
 const OPTIONS = [{ id: "yes", label: "Allow", kind: "allow_once" }, { id: "rule", label: "Always allow", kind: "allow_always" }, { id: "no", label: "Deny", kind: "deny" }];
 const command = (text: string, requestId = "r1", extra: object = {}) => ({ type: "permission_requested", requestId, toolUseId: requestId, toolName: "Bash", input: { command: text }, options: OPTIONS, ...extra });
 const question = (options: { label: string; description?: string }[]) => ({ type: "questions_asked", requestId: "q1", toolUseId: "q1", questions: [{ question: "Which key?", multiSelect: false, freeText: true, options }] });

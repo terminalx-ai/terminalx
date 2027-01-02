@@ -588,6 +588,21 @@ it("keeps the runtime checkpoint identity when a queued prompt becomes a new tur
   expect(turns[2].prompt).toBeUndefined();
 });
 
+it("gives a checkpoint to the turn whose start it names, when that turn is known by its message", () => {
+  // As native Codex writes a chat's first message: it waits, is taken, and only then the turn starts.
+  const events = ([
+    { type: "user_message", text: "Mend it", queued: true },
+    { type: "prompt_absorbed", promptSeq: 1 },
+    { type: "turn_started", promptSeq: 1 },
+    { type: "assistant_text", text: "Done." },
+    { type: "turn_completed", status: "ok", authFailed: false },
+    { type: "turn_checkpoint", seq: 3, base: "a", head: "b" },
+  ] as Payload[]).map((payload, i) => ({ id: `e${i}`, seq: i + 1, sessionId: "s", tabId: "t", harness: "codex", ts: `2026-12-20T02:00:0${i}Z`, payload }) as AgentEvent);
+  const { turns } = buildTranscript(events, true);
+  expect(turns).toHaveLength(1);
+  expect(turns[0]).toMatchObject({ checkpointSeq: 3, prompt: { text: "Mend it", baseline: "a" }, completed: { status: "ok", head: "b" } });
+});
+
 it("attaches async post-turn turn_checkpoint arriving after turn_completed without opening an empty turn", () => {
   const payloads: Payload[] = [
     { type: "user_message", text: "Edit file", queued: false },

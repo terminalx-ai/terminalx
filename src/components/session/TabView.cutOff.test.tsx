@@ -3,9 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, Payload } from "@/types/events";
 import type { SessionEntry } from "@/types/session";
 
-const mocks = vi.hoisted(() => ({ loginPanes: [] as { id: string; exited: boolean }[], invoke: vi.fn(), openTerminal: vi.fn(), enterTerminalView: vi.fn(), answerPermission: (_request: string, _option: string): void => {}, views: { views: {} as Record<string, string>, errors: {}, info: {}, switching: {}, waiting: {} } , readiness: [] as string[], logins: vi.fn(), runtimeAgents: [] as { id: string }[] }));
+const mocks = vi.hoisted(() => ({ heard: [] as { name: string; heard: (event: { payload: unknown }) => void }[], loginPanes: [] as { id: string; exited: boolean }[], invoke: vi.fn(), openTerminal: vi.fn(), enterTerminalView: vi.fn(), answerPermission: (_request: string, _option: string): void => {}, views: { views: {} as Record<string, string>, errors: {}, info: {}, switching: {}, waiting: {} } , readiness: [] as string[], logins: vi.fn(), runtimeAgents: [] as { id: string }[] }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (name: string, heard: (event: { payload: unknown }) => void) => {
+  mocks.heard.push({ name, heard });
+  return () => { mocks.heard = mocks.heard.filter((one) => one.heard !== heard); };
+}) }));
 vi.mock("@/lib/notify", () => ({ noteStatusChange: vi.fn() }));
 vi.mock("@/lib/mobileDriver", () => ({ useMobileDrivenTabs: () => new Set<string>() }));
 vi.mock("@/lib/changes", () => ({ changeRange: () => ({}), useChanges: () => ({ files: [] }) }));
@@ -60,6 +63,7 @@ vi.mock("@/lib/api", async importOriginal => {
   return { ...original, api: { ...original.api, cloudAgentLogins: mocks.logins } };
 });
 
+import { GOES_ON_GRACE_MS } from "@terminalx/portable/goesOn";
 import { TabView } from "./TabView";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { applyEvent } from "@/lib/agentEvents";
@@ -149,6 +153,59 @@ describe("an answer a workspace restart cut off", () => {
     emit({ type: "assistant_text", text: "Done" } as Payload);
     emit({ type: "turn_completed", status: "ok", authFailed: false } as Payload);
     expect(button()).toBeNull();
+  });
+});
+
+describe("a chat on a cloud workspace or another computer that goes on by itself", () => {
+  beforeEach(() => { send.mockClear(); });
+  const goesOn = (next: "idle" | "waiting" | "in_progress" | "completed", goesOnAt?: number) => act(() => upsertSession({ ...session, tabs: [{ ...session.tabs[0], status: next, goesOnAt }] }));
+  const buttons = () => screen.queryAllByRole("button").map((one) => one.textContent?.trim()).filter((label) => /Continue|Retry|Stop session/.test(label ?? ""));
+  const soon = () => !!screen.queryByText(/This answer was cut off\. The chat goes on by itself soon\./);
+  /** A turn that was cut off a minute ago. */
+  const cutOffEarlier = () => {
+    const ts = new Date(Date.now() - 60_000).toISOString();
+    for (const payload of [{ type: "user_message", text: "Write the list", queued: false }, { type: "assistant_text", text: "1 - apple" }, { type: "status", text: NOTICE }] as Payload[]) act(() => applyEvent({ ...event(payload), ts }));
+  };
+
+  it.each(["idle", "waiting"] as const)("says so, and offers nothing that sends a second time until that time has run out (%s)", async (now) => {
+    render(<Harness backend={cloudBackend()} />);
+    cutOffEarlier();
+    // Its time has come, and what is left of the grace after it runs out in a moment.
+    goesOn(now, Date.now() - GOES_ON_GRACE_MS + 400);
+    expect([soon(), buttons()]).toEqual([true, ["Stop session"]]);
+    await act(async () => { await new Promise((done) => setTimeout(done, 500)); });
+    expect([soon(), buttons()]).toEqual([false, ["Continue"]]);
+  });
+
+  it("says so to somebody who may only read, too, who cannot stop it", () => {
+    render(<Harness backend={cloudBackend({ caps: { ...localSessionBackend(session.id).caps, local: false, recovery: false, write: false } })} />);
+    cutOffEarlier();
+    goesOn("waiting", Date.now() + 10_000);
+    expect(soon()).toBe(true);
+    expect((screen.getByRole("button", { name: "Stop session" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("says it no more once the chat went on, whatever time is still known", () => {
+    render(<Harness backend={cloudBackend()} />);
+    cutOffEarlier();
+    const at = Date.now() - 1_000;
+    goesOn("waiting", at);
+    expect(soon()).toBe(true);
+    goesOn("in_progress", at);
+    expect(soon()).toBe(false);
+    // It went on and is through already; its time came before that turn.
+    emit({ type: "user_message", text: "Continue where you left off.", queued: false } as Payload);
+    emit({ type: "turn_completed", status: "ok", authFailed: false } as Payload);
+    goesOn("completed", at);
+    expect(soon()).toBe(false);
+  });
+
+  it("says nothing over a question, which comes first", () => {
+    render(<Harness backend={cloudBackend()} />);
+    cutOffEarlier();
+    emit({ type: "permission_requested", requestId: "p1", toolUseId: "u1", toolName: "Bash", input: { command: "ls" }, options: [{ id: "allow", kind: "allow_once", label: "Allow" }] } as unknown as Payload);
+    goesOn("waiting", Date.now() + 10_000);
+    expect(soon()).toBe(false);
   });
 });
 
@@ -265,5 +322,143 @@ describe("a turn on this computer that a restart cut off", () => {
     render(<Harness backend={localSessionBackend(session.id)} />);
     await act(async () => { await Promise.resolve(); });
     expect(screen.queryByTestId("turn-cut-off")).toBeNull();
+  });
+
+  /**
+   * What the runtime leaves when it is killed at work, and started again: the prompt and what came before the agent's
+   * first word, then the warning; the tab waits. The timer's cause is the restart, set just after the warning.
+   */
+  const killed = (goesOnAt?: number) => {
+    emit({ type: "user_message", text: "Write the list", queued: false } as Payload);
+    emit({ type: "context_window_changed", contextMax: 1_000_000 } as Payload);
+    emit({ type: "settings_changed", model: "opus", effort: "medium" } as Payload);
+    emit({ type: "recovery", kind: "disconnected" } as Payload);
+    waits(goesOnAt);
+  };
+  const waits = (goesOnAt?: number) => act(() => upsertSession({ ...session, tabs: [{ ...session.tabs[0], status: "waiting", goesOnAt }] }));
+  const settled = () => act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+  const cards = () => [screen.queryAllByTestId("turn-cut-off").length, screen.queryAllByRole("region", { name: "Session recovery" }).length, screen.queryAllByTestId("auto-resume-countdown-chip").length];
+
+  it("says it after a kill as well, in one card, and still does once it was told not to go on", async () => {
+    timer({ attemptsUsed: 1 });
+    render(<Harness backend={localSessionBackend(session.id)} />);
+    killed(Date.now() + 9_500);
+    await settled();
+    expect(screen.getByTestId("turn-cut-off").textContent).toMatch(/A restart cut this answer off\. It goes on by itself in \d+s\./);
+    expect(cards()).toEqual([1, 0, 0]);
+    expect(screen.queryByRole("button", { name: "Continue here" })).toBeNull();
+    const answered = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, ...rest: unknown[]) => command === "session_auto_resume_cancel"
+      ? { ...await answered("session_auto_resume_get") as object, status: "cancelled", cancelReason: "user_cancelled", updatedAtMs: 2 } : answered(command, ...rest));
+    await act(async () => screen.getByRole("button", { name: "Don’t continue" }).click());
+    expect(cards()).toEqual([1, 0, 0]);
+    expect(screen.getByTestId("turn-cut-off").textContent).toBe("A restart cut this answer off. Continue");
+  });
+
+  it("says it over a terminal too, after a kill and after an orderly end", async () => {
+    mocks.views.views = { [session.tabs[0].id]: "terminal" };
+    timer({});
+    render(<Harness backend={localSessionBackend(session.id)} />);
+    killed(Date.now() + 9_500);
+    await settled();
+    expect(cards()).toEqual([1, 0, 0]);
+    emit({ type: "recovery", kind: null } as unknown as Payload);
+    status("idle");
+    await settled();
+    expect(cards()).toEqual([1, 0, 0]);
+    expect(screen.getByRole("button", { name: "Don’t continue" })).toBeTruthy();
+  });
+
+  /** The runtime noted with the tab that the warning is a restart's. */
+  const noted = (on = true) => act(() => upsertSession({ ...session, tabs: [{ ...session.tabs[0], status: "waiting", cutOffByRestart: on || undefined }] }));
+  const none = (command: string) => (command === "session_auto_resume_get" ? null : ["load_tab_events", "list_workspaces", "list_models"].includes(command) ? [] : command === "check_agent_readiness" ? { state: "ready", checkedAt: null, version: null } : null);
+
+  it.each([
+    ["never had a timer", null],
+    ["has one that is used up", { status: "dispatched" }],
+    ["has one from before this turn", { status: "exhausted", attemptsUsed: 3, armedAtMs: 1 }],
+    ["had a usage limit before", { status: "exhausted", attemptsUsed: 3, cutOff: null }],
+  ])("says it of a chat that does not go on by itself as well: it %s", async (_, entry) => {
+    if (entry) timer(entry);
+    else mocks.invoke.mockImplementation(async (command: string) => none(command));
+    for (const view of ["chat", "terminal"]) {
+      mocks.views.views = view === "terminal" ? { [session.tabs[0].id]: "terminal" } : {};
+      render(<Harness backend={{ ...localSessionBackend(session.id), send }} />);
+      killed();
+      noted();
+      await settled();
+      expect(cards(), view).toEqual([1, 0, 0]);
+      expect(screen.getByTestId("turn-cut-off").textContent).toBe("A restart cut this answer off. Continue");
+      expect(screen.queryByText(/The process outcome is unknown/)).toBeNull();
+      send.mockClear();
+      await act(async () => button()!.click());
+      expect(send).toHaveBeenCalledExactlyOnceWith(session.tabs[0].id, "continue", []);
+      cleanup();
+    }
+  });
+
+  it("leaves a lost connection its own warning, and any other", async () => {
+    mocks.invoke.mockImplementation(async (command: string) => none(command));
+    render(<Harness backend={localSessionBackend(session.id)} />);
+    killed();
+    noted(false);
+    await settled();
+    expect(cards()).toEqual([0, 1, 0]);
+    expect(screen.getByText("The connection was lost. The process outcome is unknown.")).toBeTruthy();
+    noted();
+    emit({ type: "recovery", kind: "signed_out" } as Payload);
+    await settled();
+    expect(cards()).toEqual([0, 1, 0]);
+  });
+
+  it("shows a lost connection's own timer in the warning, and in the notice where the warning is gone", async () => {
+    timer({ cutOff: { cause: "disconnected" } });
+    render(<Harness backend={localSessionBackend(session.id)} />);
+    killed(Date.now() + 9_500);
+    await settled();
+    expect(cards()).toEqual([0, 1, 1]);
+    emit({ type: "recovery", kind: null } as unknown as Payload);
+    await settled();
+    expect(cards()).toEqual([1, 0, 0]);
+    expect(screen.getByTestId("turn-cut-off").textContent).toContain("The connection was lost during this answer. It goes on by itself in");
+  });
+
+  it("is not said a second time by the card of an answer that failed", async () => {
+    timer({ cutOff: { cause: "disconnected" } });
+    render(<Harness backend={localSessionBackend(session.id)} />);
+    emit({ type: "user_message", text: "Write the list", queued: false } as Payload);
+    emit({ type: "error", message: "The agent stopped answering." } as Payload);
+    emit({ type: "turn_completed", status: "error", authFailed: false } as Payload);
+    emit({ type: "recovery", kind: "disconnected" } as Payload);
+    waits(Date.now() + 9_500);
+    await settled();
+    expect(screen.getByTestId("turn-failure")).toBeTruthy();
+    expect(screen.queryAllByText(/Goes on in/)).toHaveLength(1);
+  });
+
+  it("shows a usage limit's timer once too, in its warning", async () => {
+    timer({ cutOff: null });
+    render(<Harness backend={localSessionBackend(session.id)} />);
+    emit({ type: "user_message", text: "Write the list", queued: false } as Payload);
+    emit({ type: "error", message: "You've hit your usage limit." } as Payload);
+    emit({ type: "turn_completed", status: "error", authFailed: false } as Payload);
+    emit({ type: "recovery", kind: "usage_limit" } as Payload);
+    waits();
+    await settled();
+    expect(screen.getByTestId("turn-failure")).toBeTruthy();
+    expect(screen.queryAllByText(/Goes on (at|by itself)/)).toHaveLength(1);
+    expect(cards()).toEqual([0, 1, 1]);
+  });
+
+  it.each(["the runtime is back", "the tab says when it goes on"])("reads a timer again whose own message never came: %s", async (how) => {
+    render(<Harness backend={localSessionBackend(session.id)} />);
+    killed();
+    await settled();
+    expect(cards()).toEqual([0, 1, 0]);
+    timer({});
+    if (how === "the runtime is back") act(() => { for (const one of mocks.heard.filter((one) => one.name === "local_runtime_reattached")) one.heard({ payload: { generation: 2 } }); });
+    else waits(Date.now() + 9_500);
+    await settled();
+    expect(cards()).toEqual([1, 0, 0]);
   });
 });

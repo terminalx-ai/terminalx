@@ -1,3 +1,4 @@
+import { goesOnByItself, tabNeedsPerson } from "@terminalx/portable/goesOn";
 import type { ReactNode } from "react";
 import { Cloud } from "@/icons";
 import { MachineIcon } from "@/components/machines/connectionStatus";
@@ -34,8 +35,8 @@ function statusOf(session: OverviewSession) {
 /** The state in a word where it says more than the list the session is in, else null. */
 export function stateFact(session: OverviewSession): StateFact | null {
   const { pipeline } = session;
-  const waits = session.tabs.some((tab) => tab.status === "waiting");
-  const works = !waits && session.tabs.some((tab) => tab.status === "in_progress");
+  const waits = session.tabs.some((tab) => tabNeedsPerson(tab));
+  const works = !waits && session.tabs.some((tab) => tab.status === "in_progress" || goesOnByItself(tab));
   if (pipeline && !waits && !(works && pipeline.group === "needs")) {
     return { tone: PIPELINE_TONE[pipeline.headline.tone], label: pipelineStatusText(pipeline), live: pipeline.headline.tone === "info" };
   }
@@ -58,7 +59,7 @@ function waitingOnLabel(toolName: string): string {
 
 /** What a remote session's wait is about: its conversation is elsewhere, so only the kind of request is known here. */
 export function remoteWait(session: CloudDashboardSession | MachineDashboardSession): string {
-  const waiting = session.tabs.find((tab) => tab.status === "waiting");
+  const waiting = session.tabs.find((tab) => tabNeedsPerson(tab));
   if (isCloud(session)) {
     const cloudTab = waiting as CloudDashboardSession["tabs"][number] | undefined;
     return cloudTab?.failure ? "VM needs recovery" : cloudTab?.waitingOn ? waitingOnLabel(cloudTab.waitingOn) : "Waiting for your decision";
@@ -73,7 +74,7 @@ export function remoteWait(session: CloudDashboardSession | MachineDashboardSess
 /** Which tab waits when a session has more than one, so the reader knows where inside the session it needs them. */
 export function waitingTabLabel(session: OverviewSession): string | null {
   if (session.tabs.length <= 1) return null;
-  const index = session.tabs.findIndex((candidate) => candidate.status === "waiting");
+  const index = session.tabs.findIndex((candidate) => tabNeedsPerson(candidate));
   if (index < 0) return null;
   const tab = session.tabs[index];
   const title = tab.title?.trim();
@@ -90,8 +91,8 @@ export function waitFact(session: OverviewSession): string {
 /** The one line on a session: what it waits for, else what it said last, else what it was asked. Null for one with nothing said. */
 export function sessionLine(session: OverviewSession, summary?: SessionSummary): string | null {
   const column = sessionColumn(session);
-  const waits = session.tabs.some((tab) => tab.status === "waiting");
-  const working = !waits && session.tabs.some((tab) => tab.status === "in_progress");
+  const waits = session.tabs.some((tab) => tabNeedsPerson(tab));
+  const working = !waits && session.tabs.some((tab) => tab.status === "in_progress" || goesOnByItself(tab));
   const pipelineNote = session.pipeline?.note && !(working && session.pipeline.group === "needs") ? session.pipeline.note : null;
   if (!waits && pipelineNote) return pipelineNote;
   if (isCloud(session) || isMachine(session)) return column === "needs" ? remoteWait(session) : null;

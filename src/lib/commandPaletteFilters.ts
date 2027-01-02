@@ -23,6 +23,7 @@ const NEEDS_STATUS_IDS = new Set([
   "needs_answer",
   "review_plan",
   "setup_failed",
+  "turn_failed",
   "needs_attention",
   "merge_conflict",
   "checks_failing",
@@ -33,6 +34,7 @@ const PULL_REQUEST_TROUBLE_IDS = new Set(["merge_conflict", "checks_failing"]);
 const WORKING_STATUS_IDS = new Set([
   "stopping",
   "setting_up",
+  "going_on",
   "working",
   "background",
 ]);

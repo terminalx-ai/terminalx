@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { tabNeedsPerson } from "@terminalx/portable/goesOn";
 import { openWaits, type OpenAsk } from "@/components/dashboard/askInPlace";
 import { useTabLogEvents } from "@/lib/agentEvents";
 import { DEV_SCOPE_NOTICE, EXPIRED_DECISION_NOTE, LIVE_NOT_CONNECTED, decideCloudAgent, decisionFor, expiredDecisionFor, getCloudAgents, followCloudAgentTab, isDevScope, readCloudAgentTab, takesLiveCommands, useCloudAgents } from "@/lib/cloudAgents";
@@ -67,7 +68,7 @@ export function cloudAccessBlocked(session: Pick<CloudDashboardSession, "orgId" 
 /** The oldest open request of a remote session's waiting tab; null until it is read, and where it cannot be. */
 export function useRemoteAsk(session: RemoteSession | null): OpenAsk | null {
   const sessionId = session?.sessionId ?? "";
-  const tab = session?.tabs.find((candidate) => candidate.status === "waiting");
+  const tab = session?.tabs.find((candidate) => tabNeedsPerson(candidate));
   // A VM that needs recovery waits for no answer.
   const tabId = tab && !("failure" in tab && tab.failure) ? tab.tabId : "";
   const client = useSyncExternalStore(subscribeConnections, () => (session ? clientOf(session) : null), () => null);

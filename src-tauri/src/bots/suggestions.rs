@@ -32,8 +32,8 @@ use crate::store::index;
 pub const DIR: &str = "bot-suggestions";
 /// The event the window reads a bot's suggestions again on.
 pub const CHANGED_EVENT: &str = "bot_suggestions_changed";
-const TITLE_CHARS: usize = 200;
-const WHY_CHARS: usize = 400;
+pub(crate) const TITLE_CHARS: usize = 200;
+pub(crate) const WHY_CHARS: usize = 400;
 /// The most suggestions waiting on the owner at once.
 pub const MAX_OPEN: usize = 20;
 /// The most suggestions one look around makes.

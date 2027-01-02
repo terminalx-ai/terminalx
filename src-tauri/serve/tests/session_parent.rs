@@ -49,6 +49,14 @@ fn a_lead_lists_and_stops_the_workers_it_started_and_nothing_else() {
     assert_eq!(serve.try_control("sessions.create", json!({ "project": world.project, "agent": "claude", "prompt": "echo:no", "useWorktree": true, "parent": "no-such-session" }))["error"]["code"], "parent_not_found");
     assert_eq!(running(), [&lead, &in_worktree, &on_main, &bystander].map(tab).into());
 
+    // No window is open here to name a chat, so it takes its first words, and the branch made for it follows.
+    let show = |created: &Value| serve.control("sessions.show", json!({ "session": created["sessionId"] }));
+    let in_worktree = wait_until("the worker's branch to be named", || {
+        let now = show(&in_worktree);
+        (now["branch"] != in_worktree["branch"]).then(|| { let mut named = in_worktree.clone(); named["branch"] = now["branch"].clone(); named })
+    });
+    assert_eq!(in_worktree["branch"], "raccoon/echo-worker-one");
+
     // The lead's workers, each with what it runs and where.
     let listed = serve.control("sessions.children", json!({ "childrenOf": lead["sessionId"] }));
     let workers = listed["workers"].as_array().unwrap();

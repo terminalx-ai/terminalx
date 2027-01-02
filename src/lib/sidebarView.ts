@@ -1,3 +1,4 @@
+import { goesOnByItself, tabNeedsPerson } from "@terminalx/portable/goesOn";
 import type { AgentActivity, SessionStatusInput } from "@terminalx/portable/sessionStatus";
 import type { PipelineSummary } from "@terminalx/portable/pipelineSummary";
 import { isUnread, type DashboardTabStatus } from "@/lib/dashboard";
@@ -84,6 +85,10 @@ export const SIDEBAR_STATUS_GROUP_LABELS: Record<SidebarStatusGroup, string> = {
 
 export interface SidebarStatusTab {
   status: DashboardTabStatus;
+  /** When it goes on by itself, in ms (`@terminalx/portable/goesOn`). */
+  goesOnAt?: number | null;
+  /** Its last turn failed and nobody has looked since. */
+  turnFailed?: boolean;
   title?: string | null;
   swarmWorker?: string | null;
   activity?: AgentActivity | null;
@@ -107,7 +112,8 @@ export interface SidebarStatusSession {
   lastMessageAt?: string | null;
 }
 
-const ACTIVITY_STATUS_GROUP: Record<AgentActivity, "needs_attention" | "running"> = {
+// A failed turn nobody has looked at is an unread one: it stays in that group, with its own mark.
+const ACTIVITY_STATUS_GROUP: Partial<Record<AgentActivity, "needs_attention" | "running">> = {
   needs_permission: "needs_attention",
   needs_answer: "needs_attention",
   review_plan: "needs_attention",
@@ -135,10 +141,10 @@ export function sidebarStatusOf(
 
   for (const tab of tabs) {
     const activityGroup = tab.activity ? ACTIVITY_STATUS_GROUP[tab.activity] : null;
-    if (tab.status === "waiting" || (tab.pendingApprovals ?? 0) > 0 || activityGroup === "needs_attention") {
+    if (tabNeedsPerson(tab) || (tab.pendingApprovals ?? 0) > 0 || activityGroup === "needs_attention") {
       return "needs_attention";
     }
-    if (tab.status === "in_progress") {
+    if (tab.status === "in_progress" || goesOnByItself(tab)) {
       activeTurn = true;
       running = true;
     } else if (activityGroup === "running") {
@@ -182,6 +188,7 @@ export function sidebarStatusOf(
       title: tab.title,
       swarmWorker: tab.swarmWorker,
       status: tab.unread === false && tab.status === "completed" ? "idle" : tab.status,
+      turnFailed: tab.unread === false ? false : tab.turnFailed,
       markedUnread: tab.markedUnread ?? tab.unread,
       hasMessages: tab.hasMessages,
       lastMessageAt: tab.lastMessageAt,

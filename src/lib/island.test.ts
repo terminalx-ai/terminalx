@@ -42,6 +42,14 @@ describe("what the island says", () => {
     expect(islandView(input({ sessions })).view).toMatchObject({ mark: "working", count: 2, list: { word: "2 working" } });
   });
 
+  it("counts a chat that goes on by itself as at work, and one whose turn failed as neither", () => {
+    const tab = (more: object) => ({ tabs: [{ id: "t", harness: "codex", status: "waiting", ...more }] }) as unknown as Partial<SessionEntry>;
+    const goesOn = session("a", "waiting", tab({ goesOnAt: Date.now() + 10_000 }));
+    const { view } = islandView(input({ sessions: [goesOn, session("b", "waiting", tab({ turnFailed: true }))] }));
+    expect(view).toMatchObject({ mark: "working", count: 1, list: { word: "1 working", rows: [{ id: "a", agent: "codex", state: "Working" }] } });
+    expect(view.card).toBeUndefined();
+  });
+
   it("offers the narrowest yes for a command, beside the whole of it", () => {
     const { view, request } = islandView(waiting(command("pnpm vitest run cart-drawer")));
     expect(view.card).toMatchObject({ word: "Needs you", title: "Run a command?", command: "pnpm vitest run cart-drawer" });

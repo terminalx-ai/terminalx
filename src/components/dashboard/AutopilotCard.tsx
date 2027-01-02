@@ -1,3 +1,4 @@
+import { tabNeedsPerson } from "@terminalx/portable/goesOn";
 import { sessionStatus, type SessionStatusInput } from "@terminalx/portable/sessionStatus";
 import type { PipelineHeadline, PipelineStagePart, PipelineSummary, PipelineTone, StageMark } from "@terminalx/portable/pipelineSummary";
 import type { ReactNode } from "react";
@@ -42,7 +43,7 @@ const ASKING = new Set(["needs_permission", "needs_answer", "review_plan", "setu
 
 /** What a waiting agent asks for, in the words its status has for it; null while no tab waits. */
 export function askingFor(session: SessionStatusInput & { rowStatus?: SessionStatusInput | null }): string | null {
-  if (!session.tabs.some((tab) => tab.status === "waiting")) return null;
+  if (!session.tabs.some((tab) => tabNeedsPerson(tab))) return null;
   // The tabs alone: what the branch's pull request is at is the pipeline's to say.
   const status = sessionStatus({ tabs: session.rowStatus?.tabs ?? session.tabs });
   return ASKING.has(status.id) ? status.detail : UNNAMED;

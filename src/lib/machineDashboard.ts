@@ -36,6 +36,8 @@ export interface MachineDashboardTab extends DashboardTab {
   waitingOn?: string | null;
   /** The status came from the connected machine, not the saved catalog. */
   live: boolean;
+  /** Its last turn ended in an error and nobody has looked since. */
+  turnFailed?: boolean;
 }
 
 export interface MachineDashboardSession extends DashboardSession, MessageActivity {
@@ -101,6 +103,7 @@ export function projectMachineSessions(input: MachineProjectionInput): MachineDa
           pendingApprovals: tab.pendingApprovals,
           ...(tab.waitingOn ? { waitingOn: tab.waitingOn } : {}),
           live,
+          ...(tab.turnFailed ? { turnFailed: true } : {}),
         };
       });
       out.push({
@@ -248,7 +251,7 @@ export function resetMachineDashboardForTests() {
 // ---- attention: which waits and finishes to raise --------------------------
 
 export interface MachineAttention {
-  kind: "waiting" | "done";
+  kind: "waiting" | "done" | "failed";
   session: MachineDashboardSession;
   tab: MachineDashboardTab;
 }
@@ -280,7 +283,7 @@ export function createMachineAttentionTracker() {
         lastStatus.set(tabKey, tab.status);
         if (!settled || session.archived) continue;
         if (tab.status === "waiting" && previous !== "waiting") out.push({ kind: "waiting", session, tab });
-        else if (tab.status === "completed" && previous === "in_progress") out.push({ kind: "done", session, tab });
+        else if (tab.status === "completed" && previous === "in_progress") out.push({ kind: tab.turnFailed ? "failed" : "done", session, tab });
       }
     }
     for (const tabKey of [...lastStatus.keys()]) if (!seenTabs.has(tabKey)) lastStatus.delete(tabKey);
