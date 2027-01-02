@@ -9117,6 +9117,21 @@ fn a_chat_that_a_restart_cut_off_says_so_and_not_that_its_connection_was_lost() 
     assert_eq!(waits_for(), lost, "after a restart");
 }
 
+/// Also where the runtime ended while its agent asked: opened, the chat says that the question has lapsed, and then that
+/// the restart cut it off, as its agent completed the turn without an answer.
+#[test]
+fn a_chat_that_asked_something_as_a_restart_cut_it_off_says_so_too() {
+    let mut chat = Killed::new("claude", PIPES, Some("conv-1"));
+    let seq = chat.sent("First task.");
+    writes_down("First task.", &index::now());
+    chat.logged(json!({ "type": "permission_requested", "requestId": "r1", "toolUseId": "call-1", "toolName": "Bash", "input": { "command": "make release" }, "options": [] }));
+    writes_line(json!({ "timestamp": index::now(), "type": "assistant", "uuid": "a-1", "isSidechain": false, "message": { "role": "assistant", "content": [{ "type": "text", "text": "It was not allowed." }], "stop_reason": "end_turn" } }));
+    assert_eq!(chat.recovery(&chat.manager), Some(RecoveryKind::PermissionExpired), "as somebody opens it");
+    assert!(!chat.tab().cut_off_by_restart());
+    assert_eq!(chat.starts(seq), (false, Some(RecoveryKind::Disconnected)));
+    assert!(chat.tab().cut_off_by_restart());
+}
+
 /// The window says it as soon as Home does: it is told with the tab's status, and told again when the warning is another
 /// one while the chat waits. Here the agent completed its turn without the runtime, so that no timer says anything.
 #[test]

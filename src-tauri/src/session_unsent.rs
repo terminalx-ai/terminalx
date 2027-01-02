@@ -539,7 +539,11 @@ impl SessionManager {
     pub(super) fn agent_can_go_on(&self, session_id: &str, tab_id: &str, events: &[AgentEvent], seq: Option<u64>, limited: bool) -> Result<bool> {
         let Some(instead) = self.asks_instead(session_id, tab_id, events, seq, limited)? else { return Ok(true) };
         let rt_arc = self.runtime(session_id, tab_id)?;
-        self.ask_instead(&mut rt_arc.lock().unwrap(), instead, None);
+        let mut rt = rt_arc.lock().unwrap();
+        self.ask_instead(&mut rt, instead, None);
+        // Read before this was known, the chat may have had another warning, as of a question nobody can answer any more:
+        // then nothing has noted yet whose end this is.
+        if seq.is_some() && rt.recovery == Some(RecoveryKind::Disconnected) { self.note_cut_off_by_restart(&rt, true); }
         Ok(false)
     }
 
