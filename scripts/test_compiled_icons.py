@@ -40,6 +40,9 @@ class CompiledIconsTest(unittest.TestCase):
             shutil.copytree(REPO / "mobile/plugins", project / "plugins")
         if (REPO / "mobile/modules").is_dir():
             shutil.copytree(REPO / "mobile/modules", project / "modules")
+        if (REPO / "node_modules").is_dir():
+            # pnpm workspace shims under mobile/node_modules/.bin resolve the root .pnpm store relatively.
+            (cls.root / "node_modules").symlink_to(REPO / "node_modules", target_is_directory=True)
         (project / "node_modules").symlink_to(REPO / "mobile/node_modules", target_is_directory=True)
         for variant in ("production", "development", "production"):
             env = {**os.environ, "APP_VARIANT": variant, "CI": "1"}
