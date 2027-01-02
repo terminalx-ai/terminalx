@@ -5351,6 +5351,40 @@ fn a_structured_agent_refused_its_sign_in_is_ended_so_the_next_prompt_starts_sig
     assert_eq!(ends, 1);
 }
 
+/// The team hears that the sign-in was refused, and not only that a turn failed: such an agent stays in it.
+#[test]
+fn a_team_hears_of_a_refused_sign_in_in_both_kinds_of_chat() {
+    use crate::structured_chat::{provider::{ProviderKind, StructuredEvent}, TabStructuredState};
+    use crate::swarm_board::{HeldWakeReason, SwarmManager};
+    const REFUSED: &str = "Not logged in · Please run /login";
+    for structured in [true, false] {
+        let rig = if structured { Rig::new() } else { Rig::working(CliKind::Claude) };
+        let tmp = tempfile::tempdir().unwrap();
+        let team = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        assert!(rig.manager.set_swarm_host(Arc::new(crate::swarm_host::SwarmHost::new(team.clone(), Arc::new(rig.manager.clone())))));
+        let id = team.register_or_get_coordinator(SESSION, TAB, tmp.path().to_string_lossy(), "Swarm", "Goal", None).unwrap().swarm_id;
+        if structured {
+            {
+                let mut rt = rig.rt.lock().unwrap();
+                rt.engine = Engine::StructuredStdio(TabStructuredState { session_key: format!("{SESSION}:{TAB}"), provider: ProviderKind::Claude, provider_session_id: None });
+                rt.open_turn();
+            }
+            let refused = StructuredEvent::AuthRequired { provider: "claude".into(), message: REFUSED.into(), retry_attempts: 1 };
+            rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &refused, &Mutex::new(String::new()));
+        } else {
+            // As the terminal's log has it: an error of the provider, which the last words repeat.
+            let hash: [u8; 32] = Sha256::digest(REFUSED).into();
+            rig.rt.lock().unwrap().provider_diagnostics.insert(hash, RecoveryKind::SignedOut);
+            rig.hook("Stop", json!({ "last_assistant_message": REFUSED }));
+        }
+        // It is told on a thread of its own.
+        let held = || team.get_member(&id, "coordinator").unwrap().unwrap().held_wake.map(|held| held.reason);
+        let until = Instant::now() + Duration::from_secs(10);
+        while held().is_none() && Instant::now() < until { std::thread::sleep(Duration::from_millis(20)); }
+        assert_eq!(held(), Some(HeldWakeReason::SignedOut), "structured: {structured}");
+    }
+}
+
 #[test]
 fn a_prompt_queued_behind_a_refused_sign_in_is_not_sent_to_the_refused_agent() {
     use crate::structured_chat::{provider::{ProviderKind, StructuredEvent}, TabStructuredState};
@@ -8496,6 +8530,48 @@ fn clearing_deferred_status_reconciles_stale_in_progress_on_cold_and_warm_tabs()
         *rig.observer.statuses.lock().unwrap(),
         vec![(key_of(SESSION, TAB), TabStatus::Completed)]
     );
+}
+
+/// A chat that was opened and closed again with nothing written in it has
+/// no command that could still be running.
+#[test]
+fn stopping_an_agent_that_was_never_asked_anything_does_not_warn_of_its_commands() {
+    let closed = |rig: &Rig| rig.events().iter()
+        .filter(|event| matches!(&event.payload, Payload::Status { text, .. } if text == recovery::SESSION_CLOSED_MESSAGE)).count();
+
+    let rig = Rig::on(CliKind::Claude, "opus", Some("medium"));
+    rig.hook("StatusLine", serde_json::from_str(STATUS_FRAMES.lines().next().unwrap()).unwrap());
+    assert!(rig.kinds().iter().any(|kind| kind == "context_window_changed"), "{:?}", rig.kinds());
+    rig.manager.stop(SESSION, TAB).unwrap();
+    assert!(rig.released(), "it is stopped all the same");
+    assert_eq!(closed(&rig), 0, "{:?}", rig.kinds());
+    drop(rig);
+
+    // A command typed into its terminal that the chat was not told of yet.
+    let rig = Rig::on(CliKind::Claude, "opus", Some("medium"));
+    std::fs::write(&rig.transcript, "{\"type\":\"user\"}\n").unwrap();
+    rig.manager.stop(SESSION, TAB).unwrap();
+    assert_eq!(closed(&rig), 1, "{:?}", rig.kinds());
+    drop(rig);
+
+    // Codex without its hooks: nothing names its transcript, so what was typed into its terminal is not known.
+    for (notice, lines) in [(None, 0), (Some("Codex could not install its hooks here."), 1)] {
+        let rig = Rig::on(CliKind::Codex, "", None);
+        {
+            let mut rt = rig.rt.lock().unwrap();
+            let Engine::Cli(cli) = &mut rt.engine else { unreachable!() };
+            cli.tail = Arc::new(tui::Tail::unknown(codex::rollout::decode_line));
+            if let Some(text) = notice { rig.manager.publish(&mut rt, Payload::Status { text: text.into(), handoff: None }, None); }
+        }
+        rig.manager.stop(SESSION, TAB).unwrap();
+        assert_eq!(closed(&rig), lines, "{:?}", rig.kinds());
+    }
+
+    // One that was at work may have left something running.
+    let rig = Rig::on(CliKind::Claude, "opus", Some("medium"));
+    rig.start_turn();
+    rig.manager.stop(SESSION, TAB).unwrap();
+    assert_eq!(closed(&rig), 1, "{:?}", rig.kinds());
 }
 
 /// A headless agent the host no longer lists is ended through the process the

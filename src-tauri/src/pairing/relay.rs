@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
@@ -12,6 +12,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValue, Message};
 
 use crate::account::AccountContext;
+use crate::clock::{self, Moment};
 
 use super::cloud::{self, RelayAssignment};
 use super::crypto::{answer_relay_challenge, HostKeypair, RelayProofContext};
@@ -25,8 +26,8 @@ const BACKOFF_MS: [u64; 8] = [500, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 6
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(45);
 /// How often the control loop rechecks the account and the socket's liveness.
 const CONTROL_TICK: Duration = Duration::from_secs(2);
-/// Wall time beyond monotonic time between two ticks. macOS stops the
-/// monotonic clock in sleep, so this much more wall time means the Mac slept.
+/// Wall time beyond the time the computer ran between two ticks
+/// ([`crate::clock`]): this much more of it means that it slept.
 const SLEEP_GAP: Duration = Duration::from_secs(10);
 /// Kernel probes on an idle control socket: about 45 s to a reset, like the silence timeout.
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
@@ -59,15 +60,15 @@ impl Default for ControlTiming {
 struct Liveness {
     local_ip: Option<IpAddr>,
     last_frame: Instant,
-    last_tick: (Instant, SystemTime),
+    last_tick: Moment,
 }
 
 impl Liveness {
-    fn new(local_ip: Option<IpAddr>, now: Instant, wall: SystemTime) -> Self {
+    fn new(local_ip: Option<IpAddr>, now: Instant, tick: Moment) -> Self {
         Self {
             local_ip,
             last_frame: now,
-            last_tick: (now, wall),
+            last_tick: tick,
         }
     }
 
@@ -79,15 +80,14 @@ impl Liveness {
     fn check(
         &mut self,
         now: Instant,
-        wall: SystemTime,
+        tick: Moment,
         silence: Duration,
         address_assigned: impl FnOnce(IpAddr) -> bool,
     ) -> Option<Category> {
-        let (tick, tick_wall) = std::mem::replace(&mut self.last_tick, (now, wall));
+        let last_tick = std::mem::replace(&mut self.last_tick, tick);
         // A clock set backwards reads as no sleep; one set forwards by more
         // than the gap costs a single reconnect.
-        let wall_elapsed = wall.duration_since(tick_wall).unwrap_or_default();
-        if wall_elapsed.saturating_sub(now.saturating_duration_since(tick)) > SLEEP_GAP {
+        if tick.asleep_since(&last_tick) > SLEEP_GAP {
             return Some(Category::Woke);
         }
         if self.local_ip.is_some_and(|ip| !address_assigned(ip)) {
@@ -1073,7 +1073,7 @@ async fn control_loop(
     timing: ControlTiming,
 ) -> Result<()> {
     let local_ip = control_tcp(&socket).local_addr().ok().map(|address| address.ip());
-    let mut liveness = Liveness::new(local_ip, Instant::now(), SystemTime::now());
+    let mut liveness = Liveness::new(local_ip, Instant::now(), clock::now());
     // One timer for the whole session: a per-pass timeout restarts on every
     // pass, so a loop woken every tick never times out.
     let mut tick = tokio::time::interval_at(Instant::now() + timing.tick, timing.tick);
@@ -1262,7 +1262,7 @@ async fn control_loop(
                 if manager.account_context().as_ref().map(|next| &next.user_id) != Some(&context.user_id) {
                     return Ok(());
                 }
-                if let Some(category) = liveness.check(Instant::now(), SystemTime::now(), timing.silence, address_assigned) {
+                if let Some(category) = liveness.check(Instant::now(), clock::now(), timing.silence, address_assigned) {
                     return Err(anyhow!(category));
                 }
             }
@@ -1474,22 +1474,22 @@ mod tests {
     #[test]
     fn liveness_spans_ticks_and_notices_a_lost_address_or_a_sleep() {
         let start = Instant::now();
-        let wall = SystemTime::now();
+        let tick = clock::now();
         let source: IpAddr = "192.168.0.246".parse().unwrap();
-        let at = |seconds: u64| (start + Duration::from_secs(seconds), wall + Duration::from_secs(seconds));
-        let check = |liveness: &mut Liveness, (now, wall): (Instant, SystemTime)| {
-            liveness.check(now, wall, SILENCE_TIMEOUT, |_| true)
+        let at = |seconds: u64| (start + Duration::from_secs(seconds), tick.later(Duration::from_secs(seconds), Duration::ZERO));
+        let check = |liveness: &mut Liveness, (now, tick): (Instant, Moment)| {
+            liveness.check(now, tick, SILENCE_TIMEOUT, |_| true)
         };
 
         // Ticks alone never count as frames (#666): 45 s of them pass, 46 s is silence.
-        let mut liveness = Liveness::new(Some(source), start, wall);
+        let mut liveness = Liveness::new(Some(source), start, tick);
         for seconds in (2..=44).step_by(2) {
             assert_eq!(check(&mut liveness, at(seconds)), None);
         }
         assert_eq!(check(&mut liveness, at(46)), Some(Category::Timeout));
 
         // Frames, such as the cell's pings, keep it alive indefinitely.
-        let mut liveness = Liveness::new(Some(source), start, wall);
+        let mut liveness = Liveness::new(Some(source), start, tick);
         for seconds in (2..=600).step_by(2) {
             if seconds % 20 == 0 {
                 liveness.frame(at(seconds).0);
@@ -1498,22 +1498,27 @@ mod tests {
         }
 
         // The Wi-Fi now has another address.
-        let mut liveness = Liveness::new(Some(source), start, wall);
-        let (now, wall_now) = at(2);
+        let mut liveness = Liveness::new(Some(source), start, tick);
+        let (now, tick_now) = at(2);
         assert_eq!(
-            liveness.check(now, wall_now, SILENCE_TIMEOUT, |ip| ip != source),
+            liveness.check(now, tick_now, SILENCE_TIMEOUT, |ip| ip != source),
             Some(Category::NetworkChanged)
         );
 
         // An hour asleep: wall time moves on and the monotonic clock does not.
-        let mut liveness = Liveness::new(Some(source), start, wall);
+        let mut liveness = Liveness::new(Some(source), start, tick);
         assert_eq!(check(&mut liveness, at(2)), None);
-        let asleep = (start + Duration::from_secs(4), wall + Duration::from_secs(3_604));
+        let asleep = (start + Duration::from_secs(4), tick.later(Duration::from_secs(4), Duration::from_secs(3_600)));
+        assert_eq!(check(&mut liveness, asleep), Some(Category::Woke));
+        // On Windows the clock of the ticks goes on in a sleep: that is a sleep too, and no silence.
+        let mut liveness = Liveness::new(Some(source), start, tick);
+        let asleep = (start + Duration::from_secs(3_604), tick.later(Duration::from_secs(4), Duration::from_secs(3_600)));
         assert_eq!(check(&mut liveness, asleep), Some(Category::Woke));
 
         // A wall clock set back is not a sleep.
-        let mut liveness = Liveness::new(Some(source), start, wall);
-        let set_back = (start + Duration::from_secs(2), wall - Duration::from_secs(3_600));
+        let mut liveness = Liveness::new(Some(source), start, tick);
+        let mut set_back = at(2);
+        set_back.1.wall -= Duration::from_secs(3_600);
         assert_eq!(check(&mut liveness, set_back), None);
     }
 

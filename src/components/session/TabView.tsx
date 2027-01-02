@@ -31,7 +31,7 @@ import { confirmInApp } from "@/lib/confirm";
 import { changeRange, useChanges } from "@/lib/changes";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { localSessionBackend, RESEND_ATTACHMENTS, terminalViewOf, type HandoffActions, type SessionBackend } from "@/lib/sessionBackend";
-import { applyLiveTab, closeCloudAgentTab, syncLiveTabs } from "@/lib/cloudAgents";
+import { applyLiveTab, closeCloudAgentTab, cloudTabMovedOn, syncLiveTabs } from "@/lib/cloudAgents";
 import { machineAgentScope } from "@/lib/machineCatalog";
 import { CloudOutbox, SignInNotice, commandError as cloudCommandError, useCloudSignInAction } from "@/components/cloud/CloudAgents";
 import { openCloudAntigravitySignInDialog } from "@/components/cloud/CloudAntigravitySignInDialog";
@@ -107,7 +107,7 @@ import { CutOffTurnNotice } from "./CutOffTurnNotice";
 import { noteSecretApproved } from "@/lib/secretApprovals";
 import { CodexProjectNotice } from "./CodexProjectNotice";
 import { UnsavedChatNotice } from "./UnsavedChatNotice";
-import { DEFAULT_AUTO_RESUME_SNOOZE_MS, isAutoResumePending, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
+import { isAutoResumePending, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
 import { switchTarget, useOrgLoginOwner, type OrgLimit } from "./OrgUsageLimitCard";
 import { getAccount, useAccount } from "@/lib/account";
 import { cloudSessionWebUrl } from "@/lib/cloudWorkspaceLinks";
@@ -2334,21 +2334,22 @@ export function TabView({
     onFire: async (prompt) => {
       await backend.send(tab.id, prompt, []);
     },
-    canFire: () => recoveryRef.current === "usage_limit" && remoteAutoResumeCanFireRef.current,
+    // With another chat in front nothing is read into this one, so the list of chats is asked as well.
+    canFire: () => recoveryRef.current === "usage_limit" && remoteAutoResumeCanFireRef.current && !cloudTabMovedOn(tab.id),
   });
-  const autoArmedUsageTurnRef = useRef<string | null>(null);
+  const { follow: followRemoteLimit, end: endRemoteLimit } = remoteAutoResumeState;
+  const refusedTurn = lastTurn?.key;
+  const refusedAt = lastTurn?.completed?.ts ?? lastTurn?.ts;
+  const turnWentWell = !recovery && lastTurn?.completed?.status === "ok";
+  const limitResetsAt = transcript.rateLimit?.resetsAt ?? null;
+  const limitWindow = transcript.rateLimit?.window;
   useEffect(() => {
     if (local) return;
-    if (recovery !== "usage_limit" || !remoteAutoResumeCanFire) {
-      autoArmedUsageTurnRef.current = null;
-      return;
+    if (turnWentWell) endRemoteLimit();
+    else if (recovery === "usage_limit" && remoteAutoResumeCanFire && refusedTurn && refusedAt) {
+      followRemoteLimit({ turn: refusedTurn, hitAtMs: Date.parse(refusedAt), resetsAtMs: limitResetsAt, window: limitWindow });
     }
-    const turnMarker = `${tab.id}:${lastTurn?.key ?? "usage_limit"}`;
-    if (autoArmedUsageTurnRef.current === turnMarker) return;
-    if (remoteAutoResumeState.entry) return;
-    autoArmedUsageTurnRef.current = turnMarker;
-    remoteAutoResumeState.arm(Date.now() + DEFAULT_AUTO_RESUME_SNOOZE_MS);
-  }, [local, recovery, remoteAutoResumeCanFire, tab.id, lastTurn?.key, remoteAutoResumeState]);
+  }, [local, recovery, turnWentWell, remoteAutoResumeCanFire, refusedTurn, refusedAt, limitResetsAt, limitWindow, followRemoteLimit, endRemoteLimit]);
   const autoResumeState = local ? localAutoResumeState : remoteAutoResumeState;
   // Security invariant (D5): NEVER auto-switch org-owned accounts on cloud workspaces.
   // Another account helps against a limit, not against a connection that was lost.

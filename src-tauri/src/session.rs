@@ -21,83 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// Monotonic clock for turn durations that excludes OS suspend/sleep time on
-/// Windows (`QueryUnbiasedInterruptTime`), matching Linux `CLOCK_MONOTONIC` and
-/// macOS `mach_absolute_time` (which already pause during OS sleep).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct ActiveInstant {
-    #[cfg(windows)]
-    ticks_100ns: u64,
-    #[cfg(not(windows))]
-    inner: Instant,
-}
-
-impl ActiveInstant {
-    pub fn now() -> Self {
-        #[cfg(windows)]
-        {
-            #[link(name = "kernel32")]
-            extern "system" {
-                fn QueryUnbiasedInterruptTime(unbiased_time: *mut u64) -> i32;
-            }
-            let mut ticks_100ns: u64 = 0;
-            // SAFETY: `QueryUnbiasedInterruptTime` writes one `u64` to the valid
-            // out-pointer; available on all Windows 7+ systems.
-            let ok = unsafe { QueryUnbiasedInterruptTime(&mut ticks_100ns) };
-            debug_assert_ne!(ok, 0, "QueryUnbiasedInterruptTime failed");
-            // It counts from boot. A test puts a turn back by more than a build
-            // machine has been up, so theirs has been up for a day already.
-            #[cfg(test)]
-            let ticks_100ns = ticks_100ns + 24 * 60 * 60 * 10_000_000;
-            Self { ticks_100ns }
-        }
-        #[cfg(not(windows))]
-        {
-            Self { inner: Instant::now() }
-        }
-    }
-
-    pub fn elapsed(&self) -> Duration {
-        Self::now().saturating_duration_since(*self)
-    }
-
-    pub fn saturating_duration_since(&self, earlier: Self) -> Duration {
-        #[cfg(windows)]
-        {
-            let diff_100ns = self.ticks_100ns.saturating_sub(earlier.ticks_100ns);
-            Duration::from_nanos(diff_100ns.saturating_mul(100))
-        }
-        #[cfg(not(windows))]
-        {
-            self.inner.saturating_duration_since(earlier.inner)
-        }
-    }
-
-    pub fn checked_sub(&self, duration: Duration) -> Option<Self> {
-        #[cfg(windows)]
-        {
-            let sub_100ns = u64::try_from(duration.as_nanos() / 100).ok()?;
-            self.ticks_100ns.checked_sub(sub_100ns).map(|ticks_100ns| Self { ticks_100ns })
-        }
-        #[cfg(not(windows))]
-        {
-            self.inner.checked_sub(duration).map(|inner| Self { inner })
-        }
-    }
-
-    #[cfg(all(windows, test))]
-    pub(crate) fn from_ticks_100ns(ticks_100ns: u64) -> Self {
-        Self { ticks_100ns }
-    }
-}
-
-impl std::ops::Sub<Duration> for ActiveInstant {
-    type Output = Self;
-
-    fn sub(self, rhs: Duration) -> Self::Output {
-        self.checked_sub(rhs).expect("overflow when subtracting duration from ActiveInstant")
-    }
-}
+pub use crate::clock::ActiveInstant;
 
 /// Format `value` as a single-line TOML basic string (`"..."`) suitable for use
 /// as a TOML table key. Unlike `toml::Value::String`'s `Display`, which emits a
@@ -5969,8 +5893,8 @@ impl SessionManager {
             for mut payload in payloads {
                 // Providers on this path report no duration. Without one the chat
                 // falls back to wall-clock time from prompt to end, which counts
-                // hours the machine slept. The turn's monotonic clock does not on
-                // Linux, where cloud and local VMs run (on Windows it does).
+                // hours the machine slept. The turn's own clock (`ActiveInstant`)
+                // does not, on any system.
                 if let Payload::TurnCompleted { duration_ms: duration_ms @ None, .. } = &mut payload {
                     *duration_ms = rt.turn_started_at.filter(|_| rt.turn_open).map(|t| t.elapsed().as_millis() as u64);
                 }
@@ -5987,6 +5911,7 @@ impl SessionManager {
                     status,
                     ref detail,
                     ref final_text,
+                    auth_failed,
                     ..
                 } = payload
                 {
@@ -6001,6 +5926,7 @@ impl SessionManager {
                             .unwrap_or_else(|| "turn failed".to_string())
                     };
                     let outcome = match status {
+                        TurnStatus::Ok | TurnStatus::Error if auth_failed => crate::swarm_board::SwarmTurnOutcome::SignedOut(error_text()),
                         // Stopped by a signal from outside (the runtime restarting, a
                         // kill): not the person's choice, so the coordinator hears of a
                         // failure it can recover from, with the exit as its reason.
@@ -14116,7 +14042,12 @@ impl SessionManager {
         rt.stopping = false;
         rt.stopping_process = None;
         rt.stopping_child = None;
-        if closes || process.is_some() {
+        // An agent that was never asked anything left no command behind. What
+        // is typed into its own terminal may be in its transcript alone.
+        let transcript = rt.left_at.as_ref().map(|(transcript, _)| transcript);
+        let asked = || !unsent::only_started(&rt.log_path, rt.seq, transcript.is_none_or(|path| !path.as_os_str().is_empty()))
+            || transcript.is_some_and(|path| std::fs::metadata(path).is_ok_and(|file| file.len() > 0));
+        if (closes || process.is_some()) && asked() {
             self.publish(&mut rt, Payload::Status { text: recovery::SESSION_CLOSED_MESSAGE.into(), handoff: None }, None);
         }
         Ok(())
@@ -19504,6 +19435,7 @@ impl SessionManager {
         drop(rt);
         let swarm_outcome = match &result {
             Ok(_) => crate::swarm_board::SwarmTurnOutcome::Completed,
+            Err(RecoveryKind::SignedOut) => crate::swarm_board::SwarmTurnOutcome::SignedOut(RecoveryKind::SignedOut.message().to_string()),
             Err(kind) => crate::swarm_board::SwarmTurnOutcome::Failed(kind.message().to_string()),
         };
         match result {
@@ -20530,11 +20462,11 @@ impl SessionManager {
         let swarm_turn_outcome = if main {
             use crate::swarm_board::SwarmTurnOutcome;
             match &payload {
+                Payload::TurnCompleted { auth_failed: true, detail, .. } => {
+                    Some(SwarmTurnOutcome::SignedOut(detail.clone().unwrap_or_else(|| "authentication failed".to_string())))
+                }
                 Payload::TurnCompleted { status: TurnStatus::Error, detail, .. } => {
                     Some(SwarmTurnOutcome::Failed(detail.clone().unwrap_or_else(|| "turn failed".to_string())))
-                }
-                Payload::TurnCompleted { auth_failed: true, detail, .. } => {
-                    Some(SwarmTurnOutcome::Failed(detail.clone().unwrap_or_else(|| "authentication failed".to_string())))
                 }
                 // A stopped turn is the person's choice, not a failure.
                 Payload::TurnCompleted { status: TurnStatus::Aborted, .. } => Some(SwarmTurnOutcome::Stopped { as_error: None }),

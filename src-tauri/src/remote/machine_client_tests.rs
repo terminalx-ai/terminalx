@@ -123,6 +123,9 @@ fn a_wake_is_the_wall_clock_running_more_than_three_seconds_ahead() {
     assert!(!woke(Duration::from_secs(1), Duration::from_secs(5)), "the wall clock set back");
     let mut detector = WakeDetector::default();
     assert!(!detector.check());
+    let _asleep = crate::clock::pretend_sleep(Duration::from_secs(600));
+    assert!(detector.check(), "through the clock the app asks");
+    assert!(!detector.check(), "once");
 }
 
 #[test]

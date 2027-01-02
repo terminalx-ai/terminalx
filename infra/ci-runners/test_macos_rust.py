@@ -187,7 +187,7 @@ class MacosRustSelection(Fixture):
 
     def test_blobless_partial_clone_batches_missing_promisor_blobs_in_one_fetch(self):
         origin = Path(self.temp.name) / "origin.git"
-        self.git("init", "-q", "--bare", str(origin))
+        self.git("init", "-q", "--bare", "--initial-branch=main", str(origin))
         self.git("-C", str(origin), "config", "uploadpack.allowFilter", "true")
         self.git("-C", str(origin), "config", "uploadpack.allowAnySHA1InWant", "true")
         self.git("remote", "add", "origin", f"file://{origin}")

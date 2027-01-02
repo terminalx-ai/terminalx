@@ -64,6 +64,7 @@ import { TabView } from "./TabView";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { applyEvent } from "@/lib/agentEvents";
 import { getSessionStore, removeSessions, upsertSession, useSessionStore, selectSession } from "@/lib/sessions";
+import { resetRemoteSessionAutoResumes } from "@/lib/sessionAutoResume";
 import { localSessionBackend, type SessionBackend } from "@/lib/sessionBackend";
 
 let seq = 0;
@@ -162,5 +163,52 @@ describe("the organization's usage-limit card in a cloud tab (PRO-200)", () => {
     hitLimit();
     expect(screen.queryByText("Usage limit reached")).toBeNull();
     expect(screen.queryByTestId("org-usage-limit")).toBeNull();
+  });
+});
+
+describe("going on by itself after the limit, in a cloud tab", () => {
+  const HOUR = 3_600_000;
+  const send = vi.fn(async () => ({ queued: false, events: [] }));
+  const backend = () => ({ ...cloudBackend("organization"), send }) as unknown as SessionBackend;
+  const refused = (resetsAt: number | null) => {
+    emit({ type: "user_message", text: "Go on", queued: false });
+    emit({ type: "turn_started" });
+    if (resetsAt !== null) emit({ type: "rate_limited", status: "rejected", window: "five_hour", resetsAt });
+    emit({ type: "turn_completed", status: "error", authFailed: false });
+    emit({ type: "recovery", kind: "usage_limit" });
+  };
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] }); send.mockClear(); });
+  afterEach(() => { resetRemoteSessionAutoResumes(); vi.useRealTimers(); });
+
+  it("sends one prompt half a minute after the reset the card names, and none before", async () => {
+    render(<Harness backend={backend()} />);
+    refused(Date.now() + 2 * HOUR);
+    await wait(2 * HOUR + 20_000);
+    expect(send).not.toHaveBeenCalled();
+    await wait(20_000);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends none when the chat went on by then, and sets a timer for the next limit", async () => {
+    render(<Harness backend={backend()} />);
+    refused(Date.now() + HOUR);
+    await wait(HOUR);
+    emit({ type: "user_message", text: "Continue where you left off.", queued: false });
+    emit({ type: "turn_started" });
+    emit({ type: "turn_completed", status: "ok", authFailed: false });
+    await wait(HOUR);
+    expect(send).not.toHaveBeenCalled();
+    refused(Date.now() + HOUR);
+    await wait(HOUR + 40_000);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends none into a chat that is opened after its reset", async () => {
+    refused(Date.now() - HOUR);
+    render(<Harness backend={backend()} />);
+    await wait(2 * HOUR);
+    expect(send).not.toHaveBeenCalled();
   });
 });

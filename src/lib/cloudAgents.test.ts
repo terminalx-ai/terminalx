@@ -16,6 +16,7 @@ import {
   dropCloudAgents,
   changeCloudFollowUp,
   changesFollowUps,
+  cloudTabMovedOn,
   FOLLOW_UPS_OLD_RUNTIME,
   FOLLOW_UPS_OLD_SERVICE,
   settledStatus,
@@ -58,6 +59,7 @@ import {
 } from "./cloudAgents";
 import { getTabLog, mergeTabEvents, subscribeTabLog } from "./agentEvents";
 import { getDraft, setDraft } from "./drafts";
+import { armRemoteSessionAutoResume, getRemoteSessionAutoResume } from "./sessionAutoResume";
 import { buildTranscript } from "./transcript";
 import { projectCloudSessions } from "./cloudDashboard";
 import { bucketSessions } from "./dashboard";
@@ -2186,5 +2188,29 @@ describe("pending local reads on offline/reconnect and viewed live updates", () 
 
     expect(client.markAgentTabRead).not.toHaveBeenCalled();
     expect(getCloudAgents(scope).tabs[0]!.unread).toBe(true);
+  });
+});
+
+describe("the timer of a chat that stands at its limit", () => {
+  const said = (seq: number): AgentEvent => ({ id: `e${seq}`, seq, sessionId: "s-1", tabId: "t-1", harness: "claude", ts: "2026-12-01T00:00:00Z", payload: { type: "assistant_text", text: "x" } });
+
+  it("is told that a chat nobody looks at went on, by its turn or by what came after its transcript here", () => {
+    mergeTabEvents("s-1", "t-1", [said(1), said(2)]);
+    applyLiveTabs(scope, [tabInfo({ lastSeq: 2 })]);
+    expect(cloudTabMovedOn("t-1")).toBe(false);
+    applyLiveTabs(scope, [tabInfo({ lastSeq: 5 })]);
+    expect(cloudTabMovedOn("t-1")).toBe(true);
+    applyLiveTabs(scope, [tabInfo({ tabId: "t-2", lastSeq: 0, status: "in_progress" })]);
+    expect(cloudTabMovedOn("t-2")).toBe(true);
+  });
+
+  it("ends when the chat's tab is closed, and only that one", () => {
+    applyLiveTabs(scope, [tabInfo({ lastSeq: 1 }), tabInfo({ tabId: "t-2", lastSeq: 1 })]);
+    for (const tabId of ["t-1", "t-2"]) armRemoteSessionAutoResume({ sessionId: "cloud:org-1:ws-1:s-1", tabId, resetsAtMs: Date.now() + 60_000, onFire: () => {} });
+    applyLiveTabs(scope, [tabInfo({ tabId: "t-2", lastSeq: 1 })]);
+    expect(getRemoteSessionAutoResume("cloud:org-1:ws-1:s-1", "t-1")).toBeNull();
+    expect(getRemoteSessionAutoResume("cloud:org-1:ws-1:s-1", "t-2")?.status).toBe("armed");
+    dropCloudAgents(scope);
+    expect(getRemoteSessionAutoResume("cloud:org-1:ws-1:s-1", "t-2")).toBeNull();
   });
 });

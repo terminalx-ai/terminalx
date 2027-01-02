@@ -448,6 +448,16 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     expect(groupOf("queued")).toBe("Working3");
   });
 
+  it("says on an agent's row that it is signed out, and does not call it ready for more", () => {
+    const worker = { ...mockBoardState.workers[2], id: "a", name: "prices", state: "waiting" as const };
+    const board = (unread: number): SwarmBoardState => ({ ...mockBoardState, workers: [mockBoardState.workers[0], { ...worker, heldWake: { since: "2026-12-03T18:20:00Z", unread, reason: "signedOut" } }] });
+    const { rerender } = render(<SwarmBoardView state={board(0)} initialTab="members" />);
+    expect(screen.getByTestId("swarm-worker-held-prices").textContent).toBe("Signed out");
+    expect(screen.getByTestId("swarm-member-row-prices").closest("section")?.querySelector("h3")?.textContent).toBe("Held up1");
+    rerender(<SwarmBoardView state={board(2)} initialTab="members" />);
+    expect(screen.getByTestId("swarm-worker-held-prices").textContent).toBe("Signed out2 messages unread");
+  });
+
   it("says of an agent that it could not finish or is stuck, wherever it works, and lets the person ask it to try again", async () => {
     const [lead, like] = mockBoardState.workers;
     const agent = (name: string, state: "waiting" | "working" | "killed" = "waiting") => ({ ...like, id: `m-${name}`, name, state, heldWake: null });

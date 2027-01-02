@@ -787,6 +787,7 @@ fn a_guest_s_steer_interrupts_and_goes_next_to_the_same_process() {
 #[test]
 fn a_session_says_that_it_closed_once_for_each_time_it_did() {
     let rig = Rig::with_live_pane();
+    rig.start_turn();
     let closed = || rig.events().iter().filter(|e| matches!(&e.payload, Payload::Status { text, .. } if text == recovery::SESSION_CLOSED_MESSAGE)).count();
     for _ in 0..3 { rig.manager.stop(SESSION, TAB).unwrap(); }
     assert_eq!(closed(), 1);

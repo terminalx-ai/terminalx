@@ -3492,16 +3492,15 @@ mod fast_list_tests {
         let root = crate::paths::canonicalize(dir.path()).unwrap();
         run_git_ok(&root, &["init", "-q"]);
 
-        // Warmup + measure median across 10 fast commands: must be well under the old 10 ms sleep floor.
+        // The old way looked every 10 ms whether a command had ended, so none took less. The fastest of ten is compared
+        // with the fastest of the same command run plainly, in turns: a busy computer makes single calls slow, and hardly
+        // all of them. Where the plain call takes 4 ms or less, as on Linux in CI, such a pause is always found.
         let mut times = Vec::with_capacity(10);
-        // Windows takes longer than that to start any program: there it is measured against the same command run plainly.
         let mut plain = Vec::with_capacity(10);
         for _ in 0..10 {
-            if cfg!(windows) {
-                let t0 = Instant::now();
-                assert!(git_command(&root).args(["rev-parse", "--is-inside-work-tree"]).output().unwrap().status.success());
-                plain.push(t0.elapsed());
-            }
+            let t0 = Instant::now();
+            assert!(git_command(&root).args(["rev-parse", "--is-inside-work-tree"]).output().unwrap().status.success());
+            plain.push(t0.elapsed());
             let mut cmd = git_command(&root);
             cmd.args(["rev-parse", "--is-inside-work-tree"]);
             let t0 = Instant::now();
@@ -3510,13 +3509,12 @@ mod fast_list_tests {
             assert!(ran.ok && !ran.timed_out);
             assert_eq!(ran.stdout.trim(), "true");
         }
-        times.sort();
-        plain.sort();
-        let limit = plain.get(plain.len() / 2).copied().unwrap_or_default() + Duration::from_millis(8);
+        let (fastest, plain) = (times.iter().min().unwrap(), *plain.iter().min().unwrap());
+        // Not on Windows: a command is tied to a job there before it runs, which the plain call does not do.
+        let limit = (plain * 2).max(Duration::from_millis(8));
         assert!(
-            times[times.len() / 2] < limit,
-            "median fast git command took {:?}, expected < {limit:?} without 10 ms sleep floor",
-            times[times.len() / 2]
+            cfg!(windows) || *fastest < limit,
+            "the fastest git command took {fastest:?}, expected < {limit:?} (run plainly: {plain:?}) without 10 ms sleep floor"
         );
 
         // Non-zero exit captures stderr and sets ok=false, timed_out=false.

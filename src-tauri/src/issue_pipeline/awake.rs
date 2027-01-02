@@ -28,6 +28,8 @@ use anyhow::Result;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::clock::{self, ActiveInstant};
+
 /// Missing time below this is a slow machine or a corrected clock.
 const SLEPT_AFTER: TimeDelta = TimeDelta::seconds(30);
 /// The same while this runtime holds still for a stop it was told of. The
@@ -61,8 +63,8 @@ struct Beat {
     /// Signs of life are written, for the process after this one.
     signs: bool,
     wall: DateTime<Utc>,
-    mono: Instant,
-    written: Instant,
+    ran: ActiveInstant,
+    written: ActiveInstant,
 }
 
 /// Whether this runtime holds still because the workspace is about to stop.
@@ -118,22 +120,22 @@ fn sign(at: DateTime<Utc>) {
 /// since the last process of this workspace gave a sign of life as a sleep.
 pub fn begin(holding: Holding) {
     *HOLDING.lock().unwrap_or_else(|error| error.into_inner()) = Some(holding);
-    let now = Utc::now();
+    let clock::Moment { wall, ran } = clock::now();
+    let now = DateTime::from(wall);
     let last = sign_path().and_then(|path| crate::store::read_json::<Sign>(&path)).ok().flatten();
     if let Some(sleep) = last.and_then(|last| gap(last.at, now, Duration::ZERO, SLEPT_AFTER)) {
         woke(sleep);
     }
     sign(now);
-    let mono = Instant::now();
-    *BEAT.lock().unwrap_or_else(|error| error.into_inner()) = Some(Beat { signs: true, wall: now, mono, written: mono });
+    *BEAT.lock().unwrap_or_else(|error| error.into_inner()) = Some(Beat { signs: true, wall: now, ran, written: ran });
 }
 
 /// Begin to watch on a computer. It is asked only whether it slept while a
 /// turn went on, in this process. What a restart cut off is known by other
 /// means (`automations::taken_up`), so nothing is written every few seconds.
 pub fn begin_on_a_computer() {
-    let mono = Instant::now();
-    *BEAT.lock().unwrap_or_else(|error| error.into_inner()) = Some(Beat { signs: false, wall: Utc::now(), mono, written: mono });
+    let clock::Moment { wall, ran } = clock::now();
+    *BEAT.lock().unwrap_or_else(|error| error.into_inner()) = Some(Beat { signs: false, wall: wall.into(), ran, written: ran });
 }
 
 /// Whether the machine slept at any time between two moments.
@@ -148,11 +150,12 @@ pub fn beat() {
     let least = if holding() { STOPPED_AFTER } else { SLEPT_AFTER };
     let mut last = BEAT.lock().unwrap_or_else(|error| error.into_inner());
     let Some(beat) = last.as_mut() else { return };
-    let (wall, mono) = (Utc::now(), Instant::now());
-    let slept = gap(beat.wall, wall, mono.duration_since(beat.mono), least);
-    (beat.wall, beat.mono) = (wall, mono);
-    if beat.signs && (slept.is_some() || mono.duration_since(beat.written) >= WRITE_EVERY) {
-        beat.written = mono;
+    let clock::Moment { wall, ran } = clock::now();
+    let wall = DateTime::from(wall);
+    let slept = gap(beat.wall, wall, ran.saturating_duration_since(beat.ran), least);
+    (beat.wall, beat.ran) = (wall, ran);
+    if beat.signs && (slept.is_some() || ran.saturating_duration_since(beat.written) >= WRITE_EVERY) {
+        beat.written = ran;
         sign(wall);
     }
     if let Some(sleep) = slept {
@@ -268,6 +271,19 @@ mod tests {
         beat();
         assert_eq!(wakes(), before);
         *HOLDING.lock().unwrap() = None;
+        *BEAT.lock().unwrap() = None;
+    }
+
+    /// Through the clock the app asks, on every system: a clock that goes on in a sleep would show none.
+    #[test]
+    fn a_computer_that_slept_in_a_turn_is_known_to_have() {
+        let _home = crate::store::temp_home();
+        begin_on_a_computer();
+        let began = Utc::now();
+        beat();
+        assert!(!slept(began, Utc::now()));
+        let _asleep = clock::pretend_sleep(Duration::from_secs(3_600));
+        assert!(slept(began, clock::now().wall.into()));
         *BEAT.lock().unwrap() = None;
     }
 

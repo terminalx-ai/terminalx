@@ -262,7 +262,8 @@ pub(super) fn ipc(root: &Path, managed: bool, runtime: &tokio::runtime::Runtime)
             let cwd = f.cwd.to_string_lossy().into_owned();
             let parent = f.cwd.parent().unwrap().join(format!("ipc-clone-{sequence}")).to_string_lossy().into_owned();
             async move {
-                if action == "branch" { crate::commands::branch_fetch(cwd).await.unwrap() }
+                // Refused, it says why instead of a plain no.
+                if action == "branch" { crate::commands::branch_fetch(cwd).await.unwrap_or(false) }
                 else {
                     crate::project_start::clone_queued(format!("ipc-{sequence}"), "git@github.com:privacy/fixture.git".into(), parent,
                         move |event| progress.lock().unwrap().push(event)).await.is_ok()

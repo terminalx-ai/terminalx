@@ -706,8 +706,7 @@ fn retry_backoff(attempt: usize) {
 }
 
 fn is_retryable_transport(transport: &ureq::Transport) -> bool {
-    let lower = transport.to_string().to_ascii_lowercase();
-    if lower.contains("timed out") || lower.contains("timeout") {
+    if timed_out(transport) {
         return false;
     }
     matches!(
@@ -719,10 +718,23 @@ fn is_retryable_transport(transport: &ureq::Transport) -> bool {
     )
 }
 
+/// Whether the server took too long. Known by the kind of the error under it:
+/// each system has words of its own for that, and Windows' do not say "timed out".
+fn timed_out(transport: &ureq::Transport) -> bool {
+    let mut cause = std::error::Error::source(transport);
+    while let Some(error) = cause {
+        if error.downcast_ref::<std::io::Error>().is_some_and(|error| error.kind() == std::io::ErrorKind::TimedOut) {
+            return true;
+        }
+        cause = error.source();
+    }
+    let said = transport.to_string().to_ascii_lowercase();
+    said.contains("timed out") || said.contains("timeout")
+}
+
 fn map_transport_error(op: &str, transport: &ureq::Transport) -> ComputerError {
     let detail = transport.to_string();
-    let lower = detail.to_ascii_lowercase();
-    if lower.contains("timed out") || lower.contains("timeout") {
+    if timed_out(transport) {
         ComputerError::new("action_timeout", format!("SkyCUA {op} timed out: {detail}"))
     } else {
         ComputerError::new(
@@ -2398,6 +2410,17 @@ mod tests {
             SkyCuaHttpClient::new(&slow_server.endpoint, Duration::from_millis(80), 0).unwrap();
         let err = timeout_client.act(&req).unwrap_err();
         assert_eq!(err.code, "action_timeout", "unexpected error: {err}");
+    }
+
+    #[test]
+    fn a_time_out_is_known_by_its_kind_whatever_the_system_calls_it() {
+        let failed = |kind, said: &str| ureq::Error::from(std::io::Error::new(kind, said)).into_transport().unwrap();
+        let slow = failed(std::io::ErrorKind::TimedOut, "the connected party did not properly respond after a period of time");
+        assert_eq!(map_transport_error("POST /v1/cua/act", &slow).code, "action_timeout");
+        assert!(!is_retryable_transport(&slow), "the server may be at it still");
+        let lost = failed(std::io::ErrorKind::ConnectionReset, "the connection was closed by the other side");
+        assert_eq!(map_transport_error("POST /v1/cua/act", &lost).code, "skycua_connection_error");
+        assert!(is_retryable_transport(&lost));
     }
 
     #[test]

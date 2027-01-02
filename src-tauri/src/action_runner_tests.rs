@@ -312,7 +312,8 @@ fn run_after_setup_starts_once_per_workspace() {
     rig.actions(vec![RepositoryActionEntry { run_after_setup: true, concurrent: true, ..action("watch", "printf w >> runs; exec sleep 60") }]);
     after_setup(&rig.manager, &entry.id);
     after_setup(&rig.manager, &entry.id);
-    wait_until("the first start", || cwd.join("runs").exists());
+    // The shell makes the file first and writes into it a moment later.
+    wait_until("the first start", || std::fs::read(cwd.join("runs")).is_ok_and(|runs| !runs.is_empty()));
     std::thread::sleep(Duration::from_millis(120));
     assert_eq!(std::fs::read_to_string(cwd.join("runs")).unwrap(), "w", "a second call starts nothing, even for an action that may run several at once");
     assert_eq!(rig.states(&entry.id).len(), 1);
