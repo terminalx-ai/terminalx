@@ -385,7 +385,7 @@ fn look_fingerprint(bot: &Bot) -> String {
             hash.update("\n");
         }
     }
-    if let Ok(list) = super::items::read(&bot.id) {
+    if let Ok(list) = super::items::read_cached(&bot.id) {
         for item in list.items.iter().filter(|item| !item.state.closed()) {
             hash.update(format!("item {} {} {}\n", item.number, item.state.as_str(), item.modified));
         }

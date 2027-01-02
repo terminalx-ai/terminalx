@@ -1144,7 +1144,8 @@ pub fn note_slack(bot_id: &str, event: SlackEvent) -> Result<bool> {
 /// hand-off's work chat (PRO-503), followed up to a bound; or none.
 pub fn hops_of_session(entry: &crate::store::index::SessionEntry) -> u32 {
     let mut entry = entry.clone();
-    let handoffs = super::handoffs::read().map(|store| store.handoffs).unwrap_or_default();
+    let store = super::handoffs::read_cached().ok();
+    let handoffs = store.as_deref().map(|store| store.handoffs.as_slice()).unwrap_or(&[]);
     for _ in 0..16 {
         if let Some(handoff) = handoffs.iter().find(|handoff| handoff.to_session.as_deref() == Some(entry.id.as_str())) {
             return handoff.hops;

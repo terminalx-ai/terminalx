@@ -163,10 +163,15 @@ fn list(manager: &SessionManager, only: Option<&BTreeSet<String>>) -> Result<Val
         .bots
         .iter()
         .map(|bot| {
-            let working = items::read(&bot.id)
+            let working = items::read_cached(&bot.id)
                 .ok()
-                .and_then(|list| list.items.into_iter().filter(|item| item.state == ItemState::InProgress).max_by(|a, b| a.modified.cmp(&b.modified)))
-                .map(|item| (item.title, item.modified))
+                .and_then(|list| {
+                    list.items
+                        .iter()
+                        .filter(|item| item.state == ItemState::InProgress)
+                        .max_by(|a, b| a.modified.cmp(&b.modified))
+                        .map(|item| (item.title.clone(), item.modified.clone()))
+                })
                 .or_else(|| super::pause::running_now(manager, bot, sessions_slice));
             json!({
                 "botId": bot.id,
