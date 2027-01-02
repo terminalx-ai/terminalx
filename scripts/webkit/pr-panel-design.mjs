@@ -53,6 +53,8 @@ function setup(mode) {
     pr_associations: [association], pr_list: [pr], pr_details: pr, pr_landed: { safe: true, head: "abc", branch },
     pr_conversation: () => structuredClone(conversation),
     pr_review_threads: { threads: [], viewer: "paresh", canResolve: true },
+    // Merge waits until it is known whether the pull request stands in a stack; this one does not.
+    pr_stack: null,
     pr_link_candidates: { repository: "terminalx-ai/terminalx", total: 1, prs: [{ ...pr, number: 788, url: "https://github.com/terminalx-ai/terminalx/pull/788", title: "Render apply_patch as a diff in approval cards", headLabel: "raccoon/approval-cards-diff", head: "raccoon/approval-cards-diff" }], here: [], elsewhere: [] },
     merged_cleanup_settings: { enabled: true, projects: {}, deleteConversations: false, graceMinutes: 10 },
     merged_cleanup_sweep: () => ({ unreadable: [], statuses: state === "MERGED" ? [{ projectPath: "/repos/terminalx", path: cwd, name: "org-events", branch, pr: { number: 14, title: pr.title, url: pr.url, head: branch }, phase: "kept", reason: "Terminal 2 is still running a process", detail: "A process is running in Terminal 2.", due: null, fresh: false, sessions: ["org"], record: null }] : [] }),
