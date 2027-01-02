@@ -57,3 +57,15 @@ What the copy differs in, and that it differs in nothing else:
     scripts/check-vendored-ureq.sh
 
 The regression test is src-tauri/tests/ureq_closed_socket.rs.
+
+# Bounded highlight cache in `@streamdown/code@1.1.1`
+
+`@streamdown__code@1.1.1.patch` bounds the module-global `p = new Map()` token
+cache in `@streamdown/code/dist/index.js` to 64 LRU entries and detaches its
+100-character prefix and suffix key slices from the parent source string.
+
+Why: upstream `@streamdown/code@1.1.1` inserts every cache miss into `p` with no
+eviction and builds cache keys with `code.slice(0, 100)` and `code.slice(-100)`,
+which retains the full parent code string in V8 and JavaScriptCore. Combined
+with `src/lib/codeHighlight.ts` appending a unique call counter to avoid hash
+collisions, every streaming highlight permanently leaked several kilobytes.

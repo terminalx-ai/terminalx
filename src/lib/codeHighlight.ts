@@ -24,6 +24,8 @@ interface Block {
  * block longer than this stays plain.
  */
 export const MAX_KEPT_CODE = 500_000;
+/** Also cap block count so thousands of short snippets cannot accumulate unboundedly under `MAX_KEPT_CODE`. */
+export const MAX_KEPT_BLOCKS = 256;
 /** What is coloured in one go. The window stands still meanwhile, for up to 1.5 ms a line. */
 export const PIECE_LINES = 50;
 export const PIECE_CODE = 10_000;
@@ -133,13 +135,20 @@ export function withOwnStore(base: CodeHighlighterPlugin): CodeHighlighterPlugin
   let blocks: Block[] = [];
 
   const colour = (lines: string[], options: HighlightOptions) => new Promise<HighlightResult>((resolve) => {
-    // A last line of its own makes each call a new one to the library's store. It changes no line before it.
-    base.highlight({ ...options, code: `${lines.join("\n")}\n${++calls}` }, (kept) => {
+    let settled = false;
+    const finish = (kept: HighlightResult) => {
+      if (settled) return;
+      settled = true;
       const result = { ...kept, tokens: kept.tokens.slice(0, -1) };
-      // The library holds on to its result for good, so nothing is left in it.
+      // Clear retained payloads on the library's cached object so even its bounded LRU entries stay empty.
       kept.tokens.length = 0;
+      kept.tokens = [];
+      kept.grammarState = undefined;
       resolve(result);
-    });
+    };
+    // A last line of its own makes each call a new one to the library's store. It changes no line before it.
+    const sync = base.highlight({ ...options, code: `${lines.join("\n")}\n${++calls}` }, finish);
+    if (sync) finish(sync);
   });
 
   const run = async (block: Block, options: HighlightOptions) => {
@@ -175,7 +184,7 @@ export function withOwnStore(base: CodeHighlighterPlugin): CodeHighlighterPlugin
       if (last || lines.length > LONG_LINES) {
         // What was coloured before it grew keeps its colours until its turn comes again.
         const rest = last ? { tokens } : { tokens: coloured(block.done ?? { code: "", result: { tokens: [[]] } }, code).tokens.slice(end) };
-        show(block, { code, result: { ...piece, tokens: [...block.finished, ...rest.tokens] }, partly: !last });
+        show(block, { code, result: { ...piece, grammarState: undefined, tokens: [...block.finished, ...rest.tokens] }, partly: !last });
       }
       at = end;
       if (last) break;
@@ -190,7 +199,7 @@ export function withOwnStore(base: CodeHighlighterPlugin): CodeHighlighterPlugin
       if (lead) block.lead = lead;
       me.startedAt = performance.now();
     }
-    if (block.done?.code !== code || block.done.partly) show(block, { code, result: { ...block.done?.result, tokens: [...block.finished, ...lines.slice(block.finished.length).map(plain)] }, partly: false });
+    if (block.done?.code !== code || block.done.partly) show(block, { code, result: { ...block.done?.result, grammarState: undefined, tokens: [...block.finished, ...lines.slice(block.finished.length).map(plain)] }, partly: false });
     block.run = undefined;
     const took = performance.now() - me.startedAt;
     block.timer = setTimeout(() => {
@@ -212,7 +221,7 @@ export function withOwnStore(base: CodeHighlighterPlugin): CodeHighlighterPlugin
     let kept = 0;
     blocks = blocks.reduceRight<Block[]>((list, block) => {
       kept += block.latest.length;
-      if (!list.length || kept <= MAX_KEPT_CODE || block.asked.length) list.unshift(block);
+      if (!list.length || (kept <= MAX_KEPT_CODE && list.length < MAX_KEPT_BLOCKS) || block.asked.length) list.unshift(block);
       return list;
     }, []);
   };
